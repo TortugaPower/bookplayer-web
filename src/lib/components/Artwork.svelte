@@ -1,0 +1,82 @@
+<script lang="ts">
+	import { getArtwork, onArtworkChange } from '$lib/core/library/repository';
+	import type { LibraryItem } from '$lib/core/types';
+
+	/** `fill` makes the artwork size to its container instead of a fixed square. */
+	let {
+		item,
+		size = 56,
+		fill = false
+	}: { item: LibraryItem; size?: number; fill?: boolean } = $props();
+	let url = $state<string | null>(null);
+
+	$effect(() => {
+		let objectUrl: string | null = null;
+		let cancelled = false;
+		const uuid = item.uuid;
+		const remote = item.artworkURL;
+		const load = () => {
+			getArtwork(uuid).then((blob) => {
+				if (cancelled) return;
+				if (objectUrl) URL.revokeObjectURL(objectUrl);
+				objectUrl = null;
+				if (blob) {
+					objectUrl = URL.createObjectURL(blob);
+					url = objectUrl;
+				} else {
+					url = remote;
+				}
+			});
+		};
+		load();
+		// Reload when this item's artwork is replaced or removed.
+		const off = onArtworkChange((changed) => {
+			if (changed === uuid) load();
+		});
+		return () => {
+			cancelled = true;
+			off();
+			if (objectUrl) URL.revokeObjectURL(objectUrl);
+		};
+	});
+</script>
+
+<div
+	class="art"
+	class:fill
+	style:width={fill ? undefined : `${size}px`}
+	style:height={fill ? undefined : `${size}px`}
+	aria-hidden="true"
+>
+	{#if url}
+		<img
+			src={url}
+			alt=""
+			loading="lazy"
+			onerror={() => {
+				// A remote cover that fails to load shows the gradient, not a broken-image icon.
+				url = null;
+			}}
+		/>
+	{/if}
+</div>
+
+<style>
+	.art {
+		flex: none;
+		border-radius: 8px;
+		background: linear-gradient(#37398c, #537bc4);
+		overflow: hidden;
+	}
+	.art.fill {
+		width: 100%;
+		height: 100%;
+		border-radius: 0;
+	}
+	img {
+		width: 100%;
+		height: 100%;
+		object-fit: cover;
+		display: block;
+	}
+</style>

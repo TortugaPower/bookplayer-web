@@ -1,0 +1,915 @@
+/**
+ * Playback engine over one HTMLAudioElement. Owns the whole-book timeline,
+ * the save cadence, smart rewind, the sleep timer, autoplay, media session and
+ * the volume boost gain node. Framework-agnostic: the UI subscribes to
+ * `onChange` and renders `state`.
+ */
+import { getSettings, updateSettings } from '../settings';
+import { ItemType, type Bookmark, type LibraryItem, BookmarkType } from '../types';
+import { isVideoFile } from '../paths';
+import { clamp } from '../time';
+import * as repo from '../library/repository';
+import { getFiles } from '../storage/files';
+import { appFetch } from '../net';
+import { audioExists, audioRead, audioUrl } from '../library/audio';
+import { ensureVideoArtwork } from '../library/thumbnail';
+import { freshRemoteURL, queueUpdate, rollupAndQueue } from '../sync/engine';
+import { parseRemote, syntheticChapter } from '../library/metadata';
+import { addMarker } from '../library/bookmarks';
+import {
+	buildTimeline,
+	chapterIndexAt,
+	clampedSkipTarget,
+	fileIndexAt,
+	isFinishedAt,
+	percentFor,
+	smartRewindAmount,
+	type Timeline
+} from './timeline';
+import { loadAccount } from '../auth/session';
+import { can } from '../auth/tier';
+import { Tier } from '../types';
+
+export type SleepMode =
+	| { kind: 'off' }
+	| { kind: 'countdown'; endsAt: number }
+	| { kind: 'chapter'; bookUuid: string; chapterIndex: number };
+
+export type ProblemReason = 'missing' | 'unsupported' | 'playback' | 'refused' | 'unreachable';
+
+export interface PlaybackProblem {
+	/** The book that was being loaded. */
+	item: LibraryItem;
+	/** The file that failed (differs from `item` inside a bound book). */
+	file: LibraryItem;
+	reason: ProblemReason;
+	/** HTTP status for `refused`, host for `unreachable`. */
+	detail?: string;
+	/** True when playback moved on to the next book. */
+	skipped: boolean;
+}
+
+export interface PlayerState {
+	item: LibraryItem | null;
+	problem: PlaybackProblem | null;
+	/** True when the current file carries video. */
+	isVideo: boolean;
+	timeline: Timeline | null;
+	/** Whole-book seconds. */
+	position: number;
+	duration: number;
+	chapterIndex: number;
+	playing: boolean;
+	loading: boolean;
+	speed: number;
+	volume: number;
+	sleep: SleepMode;
+	/** Seconds left on a countdown, for the bottom bar. */
+	sleepRemaining: number | null;
+	error: string | null;
+	storageFull: boolean;
+	hasNext: boolean;
+	hasPrevious: boolean;
+}
+
+type Listener = (s: PlayerState) => void;
+
+const SAVE_INTERVAL_MS = 10_000;
+
+export class PlayerEngine {
+	state: PlayerState = {
+		item: null,
+		problem: null,
+		isVideo: false,
+		timeline: null,
+		position: 0,
+		duration: 0,
+		chapterIndex: -1,
+		playing: false,
+		loading: false,
+		speed: getSettings().playback_speed,
+		volume: getSettings().playback_volume,
+		sleep: { kind: 'off' },
+		sleepRemaining: null,
+		error: null,
+		storageFull: false,
+		hasNext: false,
+		hasPrevious: false
+	};
+
+	private audio: HTMLVideoElement | null = null;
+	private ctx: AudioContext | null = null;
+	private gain: GainNode | null = null;
+	private listeners = new Set<Listener>();
+	private fileIndex = -1;
+	private objectUrl: string | null = null;
+	/** The remote URL the element is playing, or null for a local file. */
+	private remoteSource: string | null = null;
+	/** The remote file already re-signed once after a failure in this load. */
+	private resignedFor: string | null = null;
+	private lastSaveAt = 0;
+	private pausedAt: number | null = null;
+	private tickTimer: number | null = null;
+	private loadToken = 0;
+	private siblings: LibraryItem[] = [];
+	private seekingTo: number | null = null;
+
+	constructor() {
+		// Edits made elsewhere (title, author, artwork, files) must show up in the
+		// player and must not be overwritten by the next progress save.
+		if (typeof window !== 'undefined') {
+			repo.onLibraryChange(() => void this.refreshItem());
+			repo.onArtworkChange((uuid) => {
+				if (this.state.item?.uuid === uuid) void this.updateMediaSessionMetadata();
+			});
+		}
+	}
+
+	/** Pull the latest metadata for the loaded item, keeping the live playback fields. */
+	private async refreshItem(): Promise<void> {
+		const current = this.state.item;
+		if (!current) return;
+		const fresh = await repo.getItem(current.uuid);
+		if (!fresh || this.state.item?.uuid !== current.uuid) return;
+		const merged: LibraryItem = {
+			...fresh,
+			currentTime: current.currentTime,
+			percentCompleted: current.percentCompleted,
+			isFinished: current.isFinished,
+			lastPlayDate: current.lastPlayDate
+		};
+		const changed = (Object.keys(merged) as (keyof LibraryItem)[]).some(
+			(k) => merged[k] !== current[k]
+		);
+		if (!changed) return;
+		this.emit({ item: merged });
+		void this.updateMediaSessionMetadata();
+	}
+
+	onChange(l: Listener): () => void {
+		this.listeners.add(l);
+		l(this.state);
+		return () => this.listeners.delete(l);
+	}
+
+	private emit(patch: Partial<PlayerState> = {}) {
+		this.state = { ...this.state, ...patch };
+		for (const l of this.listeners) l(this.state);
+	}
+
+	/**
+	 * The one media element. It is a <video> so video books can show their
+	 * picture; the UI moves it between a hidden stash, the floating panel and
+	 * the book page without interrupting playback.
+	 */
+	get media(): HTMLVideoElement {
+		return this.ensureAudio();
+	}
+
+	private ensureAudio(): HTMLVideoElement {
+		if (this.audio) return this.audio;
+		const a = document.createElement('video');
+		a.preload = 'auto';
+		a.playsInline = true;
+		a.setAttribute('playsinline', '');
+		a.preservesPitch = true;
+		a.addEventListener('timeupdate', () => this.onTimeUpdate());
+		a.addEventListener('ended', () => void this.onEnded());
+		a.addEventListener('play', () => this.emit({ playing: true, loading: false }));
+		a.addEventListener('pause', () => {
+			if (this.state.playing) this.emit({ playing: false });
+		});
+		a.addEventListener('waiting', () => this.emit({ loading: true }));
+		a.addEventListener('playing', () => this.emit({ loading: false }));
+		a.addEventListener('error', () => void this.onMediaError());
+		a.addEventListener('durationchange', () => void this.healDuration());
+		this.audio = a;
+		this.installMediaSession();
+		return a;
+	}
+
+	// ---------- loading ----------
+
+	/**
+	 * Load a book or bound book, paused at its saved position. `silent` loads
+	 * (restore, sync re-arm) never surface errors.
+	 */
+	async load(
+		item: LibraryItem,
+		opts: { autoplay?: boolean; silent?: boolean; siblings?: LibraryItem[] } = {}
+	): Promise<void> {
+		if (item.type === ItemType.FOLDER) return;
+		const token = ++this.loadToken;
+		this.resignedFor = null;
+		await this.saveProgress(true);
+		this.clearSleepIfChapterArmed(item);
+		// If this load fails before a source is set, the previous book stays loaded.
+		const snapshot = this.snapshot();
+		this.emit({
+			loading: true,
+			error: null,
+			item,
+			position: item.currentTime,
+			duration: item.duration
+		});
+		this.siblings = opts.siblings ?? this.siblings;
+
+		const account = await loadAccount();
+		const tier = account?.tier ?? Tier.FREE;
+
+		const files =
+			item.type === ItemType.BOUND
+				? (await repo.childrenOf(item.relativePath))
+						.filter((c) => c.type === ItemType.BOOK)
+						.sort((a, b) => a.orderRank - b.orderRank)
+				: [item];
+		if (files.length === 0) {
+			this.emit({ loading: false, error: opts.silent ? null : 'empty' });
+			return;
+		}
+		// Every file must be on this device or have a cloud copy the account may stream.
+		for (const f of files) {
+			if (await audioExists(f)) {
+				if (!f.hasLocalFile) await repo.putItem({ ...f, hasLocalFile: true });
+				continue;
+			}
+			if (token !== this.loadToken) return;
+			const hasCloudCopy = !!f.remoteURL || f.synced;
+			if (f.hasLocalFile) await repo.putItem({ ...f, hasLocalFile: false });
+			if (hasCloudCopy) {
+				if (can.streamCloud(tier)) continue;
+				this.restore(snapshot);
+				this.emit({ error: opts.silent ? null : 'tier' });
+				return;
+			}
+			await this.reportAndSkip('missing', item, f, opts.autoplay ?? false, snapshot);
+			return;
+		}
+		const chaptersByFile = await Promise.all(files.map((f) => this.chaptersFor(f)));
+		if (token !== this.loadToken) return;
+		const timeline = buildTimeline(files, chaptersByFile);
+		const duration = timeline.duration || item.duration;
+		const position = clamp(item.currentTime, 0, duration);
+		updateSettings({ last_item_uuid: item.uuid });
+		this.fileIndex = -1;
+		this.emit({
+			timeline,
+			duration,
+			position,
+			chapterIndex: chapterIndexAt(timeline, position),
+			hasNext: this.neighbor(1) !== null,
+			hasPrevious: this.neighbor(-1) !== null
+		});
+		try {
+			await this.loadFileAt(position, opts.autoplay ?? false, token);
+		} catch (err) {
+			if (token !== this.loadToken) return;
+			console.warn('load failed', err);
+			this.emit({ loading: false, error: opts.silent ? null : 'playback' });
+		}
+	}
+
+	private async chaptersFor(file: LibraryItem) {
+		let chapters = await repo.chaptersOf(file.uuid);
+		if (chapters.length > 0) return chapters;
+		// Nothing stored: parse once. Local from the blob, remote over Range.
+		try {
+			const local = await audioRead(file);
+			if (local) {
+				const { parseLocal } = await import('../library/metadata');
+				const meta = await parseLocal(local);
+				chapters = meta.chapters.length
+					? meta.chapters.map((c) => ({ ...c, bookUuid: file.uuid }))
+					: [syntheticChapter(file.uuid, file.title, file.duration)];
+				if (meta.artwork && !(await repo.getArtwork(file.uuid)))
+					await repo.putArtwork(file.uuid, meta.artwork);
+			} else {
+				const url = await freshRemoteURL(file);
+				const meta = url ? await parseRemote(url, file.duration) : null;
+				chapters =
+					meta && meta.chapters.length > 1
+						? meta.chapters.map((c) => ({ ...c, bookUuid: file.uuid }))
+						: [syntheticChapter(file.uuid, file.title, file.duration)];
+			}
+		} catch {
+			chapters = [syntheticChapter(file.uuid, file.title, file.duration)];
+		}
+		await repo.putChapters(file.uuid, chapters);
+		return chapters;
+	}
+
+	private async sourceFor(file: LibraryItem, forceResign = false): Promise<string> {
+		const files = await getFiles();
+		const local = await audioUrl(file);
+		if (local) {
+			if (this.objectUrl) files.releaseUrl(this.objectUrl);
+			this.objectUrl = local;
+			this.remoteSource = null;
+			return local;
+		}
+		const url = await freshRemoteURL(file, forceResign);
+		if (!url) throw new Error('No playable URL');
+		this.remoteSource = url;
+		return url;
+	}
+
+	/**
+	 * A failed remote stream is usually a stale or refused link, which the
+	 * browser reports as a format error. Re-sign it once and resume at the
+	 * same position; if that fails too, find out why before reporting.
+	 */
+	private async onMediaError(): Promise<void> {
+		const code = this.audio?.error?.code;
+		const current = this.currentFile();
+		const file = current?.item ?? this.state.item;
+		const position = this.state.position;
+		this.stopTicks();
+		if (this.remoteSource && file && this.resignedFor !== file.uuid) {
+			this.resignedFor = file.uuid;
+			const wasPlaying = this.state.playing;
+			try {
+				const url = await this.sourceFor(file, true);
+				const a = this.ensureAudio();
+				a.src = url;
+				a.load();
+				await this.seekElement(Math.max(0, position - (current?.start ?? 0)));
+				if (wasPlaying) await a.play();
+				return;
+			} catch {
+				/* fall through to diagnosis */
+			}
+		}
+		let reason: ProblemReason = code === 4 ? 'unsupported' : 'playback';
+		let detail: string | undefined;
+		if (this.remoteSource) {
+			const diag = await diagnoseRemote(this.remoteSource);
+			reason = diag.reason;
+			detail = diag.detail;
+		}
+		await this.reportAndSkip(reason, this.state.item, file, undefined, undefined, detail);
+	}
+
+	private async loadFileAt(position: number, autoplay: boolean, token: number): Promise<void> {
+		const t = this.state.timeline!;
+		const idx = fileIndexAt(t, position);
+		const file = t.files[idx];
+		const a = this.ensureAudio();
+		if (idx !== this.fileIndex) {
+			const src = await this.sourceFor(file.item);
+			if (token !== this.loadToken) return;
+			this.fileIndex = idx;
+			a.src = src;
+			a.load();
+		}
+		a.playbackRate = this.state.speed;
+		this.applyVolume();
+		const video = isVideoFile(file.item.originalFileName ?? file.item.relativePath);
+		this.emit({ isVideo: video });
+		if (video) void ensureVideoArtwork(file.item);
+		const local = clamp(position - file.start, 0, Math.max(0, file.duration));
+		await this.seekElement(local);
+		if (token !== this.loadToken) return;
+		this.emit({ loading: false, position, chapterIndex: chapterIndexAt(t, position) });
+		this.updateMediaSessionMetadata();
+		if (autoplay) await this.play();
+	}
+
+	private seekElement(local: number): Promise<void> {
+		const a = this.audio!;
+		return new Promise((resolve) => {
+			const done = () => {
+				a.removeEventListener('seeked', done);
+				a.removeEventListener('loadedmetadata', onMeta);
+				resolve();
+			};
+			const clampToFile = (t: number) =>
+				Number.isFinite(a.duration) && t >= a.duration - 0.5 ? Math.max(0, a.duration - 1) : t;
+			const onMeta = () => {
+				a.currentTime = clampToFile(local);
+			};
+			if (a.readyState >= 1) {
+				a.currentTime = clampToFile(local);
+				if (Math.abs(a.currentTime - clampToFile(local)) < 0.25) return resolve();
+				a.addEventListener('seeked', done, { once: true });
+			} else {
+				a.addEventListener('loadedmetadata', onMeta, { once: true });
+				a.addEventListener('seeked', done, { once: true });
+				setTimeout(resolve, 3000);
+			}
+		});
+	}
+
+	// ---------- transport ----------
+
+	async play(): Promise<void> {
+		if (!this.state.item || !this.audio) return;
+		if (await (await getFiles()).storageCritical()) {
+			this.emit({ storageFull: true, playing: false });
+			return;
+		}
+		if (this.state.item.isFinished && isFinishedAt(this.state.position, this.state.duration)) {
+			await this.seek(0);
+		}
+		if (this.pausedAt !== null && getSettings().smart_rewind) {
+			const pause = (Date.now() - this.pausedAt) / 1000;
+			const back = smartRewindAmount(pause, getSettings().smart_rewind_limit);
+			if (back > 0) await this.seek(Math.max(0, this.state.position - back));
+		}
+		this.pausedAt = null;
+		this.emit({ loading: true, storageFull: false });
+		try {
+			if (this.ctx?.state === 'suspended') await this.ctx.resume();
+			await this.audio.play();
+			this.emit({ playing: true, loading: false, error: null });
+			this.startTicks();
+			void addMarker(this.state.item, this.state.position, BookmarkType.PLAY);
+			await this.saveProgress();
+		} catch (err) {
+			console.warn('play() rejected', err);
+			this.emit({ playing: false, loading: false, error: 'playback' });
+		}
+	}
+
+	async pause(): Promise<void> {
+		if (!this.audio) return;
+		this.audio.pause();
+		this.pausedAt = Date.now();
+		this.emit({ playing: false });
+		this.stopTicks();
+		await this.saveProgress(true);
+	}
+
+	async toggle(): Promise<void> {
+		if (this.state.playing) await this.pause();
+		else await this.play();
+	}
+
+	/** Seek to a whole-book time. Crosses files inside a bound book. */
+	async seek(position: number): Promise<void> {
+		const t = this.state.timeline;
+		if (!t || !this.audio) return;
+		position = clamp(position, 0, this.state.duration);
+		const wasPlaying = this.state.playing;
+		this.seekingTo = position;
+		this.emit({ position, chapterIndex: chapterIndexAt(t, position) });
+		const token = this.loadToken;
+		await this.loadFileAt(position, false, token);
+		this.seekingTo = null;
+		if (wasPlaying) {
+			await this.audio.play().catch(() => undefined);
+			this.emit({ playing: true });
+		}
+		this.checkChapterSleep();
+		await this.saveProgress(true);
+	}
+
+	async rewind(): Promise<void> {
+		await this.skipBy(-getSettings().rewind_interval);
+	}
+
+	async forward(): Promise<void> {
+		await this.skipBy(getSettings().forward_interval);
+	}
+
+	async skipBy(delta: number): Promise<void> {
+		const t = this.state.timeline;
+		if (!t || !this.state.item) return;
+		const target = clampedSkipTarget(t, this.state.position, delta);
+		void addMarker(this.state.item, this.state.position, BookmarkType.SKIP);
+		await this.seek(target);
+	}
+
+	async seekToChapter(index: number): Promise<void> {
+		const t = this.state.timeline;
+		if (!t) return;
+		const ch = t.chapters[clamp(index, 0, t.chapters.length - 1)];
+		if (ch) await this.seek(ch.start);
+	}
+
+	async nextChapter(): Promise<void> {
+		const t = this.state.timeline;
+		if (!t) return;
+		if (this.state.chapterIndex >= t.chapters.length - 1) return this.nextBook();
+		await this.seekToChapter(this.state.chapterIndex + 1);
+	}
+
+	async previousChapter(): Promise<void> {
+		if (this.state.chapterIndex <= 0) return this.previousBook();
+		await this.seekToChapter(this.state.chapterIndex - 1);
+	}
+
+	private snapshot() {
+		const { item, timeline, position, duration, chapterIndex, playing } = this.state;
+		return { item, timeline, position, duration, chapterIndex, playing, fileIndex: this.fileIndex };
+	}
+
+	/** Put the previously loaded book back after a load that failed before touching the audio element. */
+	private restore(snap: ReturnType<PlayerEngine['snapshot']>) {
+		this.fileIndex = snap.fileIndex;
+		this.emit({
+			item: snap.item,
+			timeline: snap.timeline,
+			position: snap.position,
+			duration: snap.duration,
+			chapterIndex: snap.chapterIndex,
+			playing: snap.playing,
+			loading: false
+		});
+	}
+
+	/**
+	 * A file imported without a known length (no duration in its tags) is
+	 * stored as 0. Once the element knows the real length, save it, stretch the
+	 * chapter that ends at the file's end, and rebuild the timeline.
+	 */
+	private async healDuration(): Promise<void> {
+		const a = this.audio;
+		const current = this.currentFile();
+		const t = this.state.timeline;
+		if (!a || !current || !t || current.item.duration > 0) return;
+		const d = a.duration;
+		if (!Number.isFinite(d) || d <= 0) return;
+		const stored = await repo.getItem(current.item.uuid);
+		if (!stored) return;
+		const updated: LibraryItem = { ...stored, duration: d };
+		await repo.putItem(updated);
+		const chapters = await repo.chaptersOf(updated.uuid);
+		const fixed = chapters.length
+			? chapters.map((c, i) =>
+					i === chapters.length - 1 && c.duration <= 0
+						? { ...c, duration: Math.max(0, d - c.start) }
+						: c
+				)
+			: [syntheticChapter(updated.uuid, updated.title, d)];
+		await repo.putChapters(updated.uuid, fixed);
+		if (this.currentFile() !== current) return;
+		const files = t.files.map((f) => (f.item.uuid === updated.uuid ? updated : f.item));
+		const timeline = buildTimeline(
+			files,
+			await Promise.all(files.map((f) => repo.chaptersOf(f.uuid)))
+		);
+		const item = this.state.item;
+		this.emit({
+			timeline,
+			duration: timeline.duration,
+			chapterIndex: chapterIndexAt(timeline, this.state.position),
+			item: item && item.uuid === updated.uuid ? { ...item, duration: d } : item
+		});
+		await queueUpdate(updated);
+		if (item && item.uuid !== updated.uuid) await rollupAndQueue(updated);
+	}
+
+	private currentFile() {
+		const t = this.state.timeline;
+		return t && this.fileIndex >= 0 ? t.files[this.fileIndex] : null;
+	}
+
+	/**
+	 * Surface a playback problem and, when there is a next book, continue with
+	 * it. The problem stays in state until the UI dismisses it.
+	 */
+	private async reportAndSkip(
+		reason: ProblemReason,
+		item: LibraryItem | null,
+		file: LibraryItem | null,
+		autoplay = this.state.playing,
+		snapshot?: ReturnType<PlayerEngine['snapshot']>,
+		detail?: string
+	): Promise<void> {
+		if (!item) return;
+		const playable = this.siblings.filter((s) => s.type !== ItemType.FOLDER);
+		const i = playable.findIndex((s) => s.uuid === item.uuid);
+		const next = i === -1 ? null : (playable[i + 1] ?? null);
+		this.emit({
+			problem: { item, file: file ?? item, reason, detail, skipped: !!next },
+			loading: false,
+			error: null
+		});
+		if (next) {
+			await this.load(next, { autoplay, silent: true });
+			return;
+		}
+		if (snapshot && snapshot.item && snapshot.item.uuid !== item.uuid) {
+			// Nothing to move on to: keep whatever was playing before.
+			this.restore(snapshot);
+			return;
+		}
+		// The failed book was the one loaded: unload it so the next tap retries.
+		this.loadToken++;
+		this.audio?.pause();
+		this.audio?.removeAttribute('src');
+		this.stopTicks();
+		this.fileIndex = -1;
+		this.emit({
+			item: null,
+			timeline: null,
+			position: 0,
+			duration: 0,
+			chapterIndex: -1,
+			playing: false
+		});
+	}
+
+	clearProblem(): void {
+		this.emit({ problem: null, error: null });
+	}
+
+	private neighbor(dir: 1 | -1): LibraryItem | null {
+		const item = this.state.item;
+		if (!item) return null;
+		const playable = this.siblings.filter((s) => s.type !== ItemType.FOLDER);
+		const i = playable.findIndex((s) => s.uuid === item.uuid);
+		if (i === -1) return null;
+		return playable[i + dir] ?? null;
+	}
+
+	async nextBook(): Promise<void> {
+		const n = this.neighbor(1);
+		if (n) await this.load(n, { autoplay: this.state.playing });
+	}
+
+	/** Previous book in the folder; with none, restart the current one from the top. */
+	async previousBook(): Promise<void> {
+		const p = this.neighbor(-1);
+		if (p) await this.load(p, { autoplay: this.state.playing });
+		else await this.seek(0);
+	}
+
+	setSpeed(speed: number): void {
+		const s = Math.round(clamp(speed, 0.5, 4.0) * 100) / 100;
+		updateSettings({ playback_speed: s });
+		if (this.audio) this.audio.playbackRate = s;
+		this.emit({ speed: s });
+	}
+
+	setVolume(volume: number): void {
+		const v = clamp(volume, 0, 1);
+		updateSettings({ playback_volume: v });
+		this.emit({ volume: v });
+		this.applyVolume();
+	}
+
+	setBoost(on: boolean): void {
+		updateSettings({ volume_boost: on });
+		this.applyVolume();
+	}
+
+	private applyVolume(): void {
+		if (!this.audio) return;
+		const boost = getSettings().volume_boost;
+		this.audio.volume = this.state.volume;
+		if (boost) {
+			try {
+				if (!this.ctx) {
+					this.ctx = new AudioContext();
+					const src = this.ctx.createMediaElementSource(this.audio);
+					this.gain = this.ctx.createGain();
+					src.connect(this.gain).connect(this.ctx.destination);
+				}
+				// +10 dB
+				this.gain!.gain.value = Math.pow(10, 10 / 20);
+			} catch (err) {
+				// Cross-origin media without CORS cannot be boosted; silent no-op.
+				console.warn('Volume boost unavailable', err);
+			}
+		} else if (this.gain) {
+			this.gain.gain.value = 1;
+		}
+	}
+
+	// ---------- ticks, saves, end ----------
+
+	private onTimeUpdate(): void {
+		if (!this.audio || !this.state.timeline || this.seekingTo !== null || this.fileIndex < 0)
+			return;
+		const file = this.state.timeline.files[this.fileIndex];
+		const position = file.start + this.audio.currentTime;
+		const chapterIndex = chapterIndexAt(this.state.timeline, position);
+		this.emit({ position, chapterIndex });
+		this.checkChapterSleep();
+		if (this.state.playing && Date.now() - this.lastSaveAt > SAVE_INTERVAL_MS)
+			void this.saveProgress();
+	}
+
+	private async onEnded(): Promise<void> {
+		const t = this.state.timeline;
+		if (!t) return;
+		if (this.fileIndex < t.files.length - 1) {
+			// Bound book: next file.
+			const next = t.files[this.fileIndex + 1];
+			const wasPlaying = this.state.playing;
+			await this.loadFileAt(next.start, false, this.loadToken);
+			this.checkChapterSleep();
+			if (wasPlaying && this.state.sleep.kind !== 'off' && this.state.playing === false) return;
+			if (wasPlaying) await this.audio!.play().catch(() => undefined);
+			return;
+		}
+		// Natural end of the book.
+		this.emit({ position: this.state.duration, playing: false });
+		this.stopTicks();
+		await this.saveProgress(true, true);
+		updateSettings({ ask_review: true });
+		if (this.state.sleep.kind === 'chapter') {
+			this.emit({ sleep: { kind: 'off' }, sleepRemaining: null });
+			return;
+		}
+		if (getSettings().autoplay_library) await this.autoplayNext();
+	}
+
+	private async autoplayNext(): Promise<void> {
+		const restart = getSettings().autoplay_restart_finished;
+		let n = this.neighbor(1);
+		while (n && !restart && n.isFinished) {
+			const idx = this.siblings.findIndex((s) => s.uuid === n!.uuid);
+			n = this.siblings.slice(idx + 1).find((s) => s.type !== ItemType.FOLDER) ?? null;
+		}
+		if (!n) return;
+		const start = n.isFinished
+			? { ...n, currentTime: 0, isFinished: false, percentCompleted: 0 }
+			: n;
+		await this.load(start, { autoplay: true });
+	}
+
+	private startTicks(): void {
+		this.stopTicks();
+		this.tickTimer = window.setInterval(() => this.tick(), 1000);
+	}
+
+	private stopTicks(): void {
+		if (this.tickTimer !== null) window.clearInterval(this.tickTimer);
+		this.tickTimer = null;
+	}
+
+	private tick(): void {
+		const s = this.state.sleep;
+		if (s.kind === 'countdown') {
+			const remaining = Math.max(0, Math.ceil((s.endsAt - Date.now()) / 1000));
+			this.emit({ sleepRemaining: remaining });
+			if (remaining <= 0) void this.fireSleep();
+		}
+	}
+
+	/** Save currentTime, isFinished, percentCompleted, lastPlayDate; queue the cloud update and folder rollup. */
+	async saveProgress(force = false, forceFinished = false): Promise<void> {
+		const item = this.state.item;
+		if (!item || !this.state.timeline) return;
+		if (!force && Date.now() - this.lastSaveAt < SAVE_INTERVAL_MS) return;
+		this.lastSaveAt = Date.now();
+		const duration = this.state.duration;
+		const finished = forceFinished || isFinishedAt(this.state.position, duration);
+		// Start from the stored row so edits made since the load are kept.
+		const base = (await repo.getItem(item.uuid)) ?? item;
+		const updated: LibraryItem = {
+			...base,
+			currentTime: this.state.position,
+			duration: duration || item.duration,
+			isFinished: finished,
+			percentCompleted: percentFor(this.state.position, duration, finished),
+			lastPlayDate: Date.now()
+		};
+		this.state.item = updated;
+		await repo.putItem(updated);
+		if (finished && !item.isFinished) {
+			const store = await (await import('../db')).getStore();
+			await store.put('book_completions', {
+				id: crypto.randomUUID(),
+				bookUuid: item.uuid,
+				completedAt: Date.now()
+			});
+		}
+		await queueUpdate(updated);
+		await rollupAndQueue(updated);
+	}
+
+	// ---------- sleep timer ----------
+
+	setSleep(mode: 'off' | 'chapter' | number): void {
+		if (mode === 'off') {
+			this.emit({ sleep: { kind: 'off' }, sleepRemaining: null });
+		} else if (mode === 'chapter') {
+			if (!this.state.item) return;
+			this.emit({
+				sleep: {
+					kind: 'chapter',
+					bookUuid: this.state.item.uuid,
+					chapterIndex: this.state.chapterIndex
+				},
+				sleepRemaining: null
+			});
+		} else {
+			const endsAt = Date.now() + mode * 1000;
+			this.emit({ sleep: { kind: 'countdown', endsAt }, sleepRemaining: mode });
+			if (this.state.playing) this.startTicks();
+		}
+	}
+
+	private clearSleepIfChapterArmed(next: LibraryItem): void {
+		const s = this.state.sleep;
+		// Switching books re-arms to the new chapter instead of firing.
+		if (s.kind === 'chapter' && s.bookUuid !== next.uuid)
+			this.emit({ sleep: { kind: 'chapter', bookUuid: next.uuid, chapterIndex: 0 } });
+	}
+
+	private checkChapterSleep(): void {
+		const s = this.state.sleep;
+		if (s.kind !== 'chapter' || !this.state.item) return;
+		if (
+			s.bookUuid === this.state.item.uuid &&
+			this.state.chapterIndex !== s.chapterIndex &&
+			this.state.playing
+		)
+			void this.fireSleep();
+	}
+
+	private async fireSleep(): Promise<void> {
+		if (this.state.item) void addMarker(this.state.item, this.state.position, BookmarkType.SLEEP);
+		this.emit({ sleep: { kind: 'off' }, sleepRemaining: null });
+		await this.pause();
+	}
+
+	// ---------- media session ----------
+
+	private installMediaSession(): void {
+		if (!('mediaSession' in navigator)) return;
+		const ms = navigator.mediaSession;
+		ms.setActionHandler('play', () => void this.play());
+		ms.setActionHandler('pause', () => void this.pause());
+		ms.setActionHandler('seekbackward', () => void this.rewind());
+		ms.setActionHandler('seekforward', () => void this.forward());
+		ms.setActionHandler('seekto', (d) => {
+			if (d.seekTime !== undefined && this.state.timeline && this.fileIndex >= 0)
+				void this.seek(this.state.timeline.files[this.fileIndex].start + d.seekTime);
+		});
+		// Standard next/previous are withheld so the OS keeps the custom rewind/forward buttons.
+		try {
+			ms.setActionHandler('previoustrack', null);
+			ms.setActionHandler('nexttrack', null);
+		} catch {
+			/* ignore */
+		}
+	}
+
+	private async updateMediaSessionMetadata(): Promise<void> {
+		if (!('mediaSession' in navigator) || !this.state.item) return;
+		const item = this.state.item;
+		const art = await repo.getArtwork(item.uuid);
+		const artwork = art
+			? [{ src: URL.createObjectURL(art), type: art.type }]
+			: item.artworkURL
+				? [{ src: item.artworkURL }]
+				: [];
+		navigator.mediaSession.metadata = new MediaMetadata({
+			title: item.title,
+			artist: item.author ?? '',
+			album: item.title,
+			artwork
+		});
+	}
+
+	async bookmarksForCurrent(): Promise<Bookmark[]> {
+		return this.state.item ? repo.bookmarksOf(this.state.item.uuid) : [];
+	}
+
+	async unload(): Promise<void> {
+		await this.saveProgress(true);
+		this.loadToken++;
+		this.audio?.pause();
+		if (this.audio) this.audio.removeAttribute('src');
+		this.stopTicks();
+		this.emit({
+			item: null,
+			timeline: null,
+			position: 0,
+			duration: 0,
+			chapterIndex: -1,
+			playing: false,
+			loading: false,
+			error: null
+		});
+	}
+}
+
+export const player = new PlayerEngine();
+
+if (typeof window !== 'undefined') {
+	window.addEventListener('beforeunload', () => {
+		void player.saveProgress(true);
+	});
+}
+
+/** Why a remote file failed: the server refused it, it was unreachable, or it loaded but cannot be decoded. */
+async function diagnoseRemote(url: string): Promise<{ reason: ProblemReason; detail?: string }> {
+	let host = url;
+	try {
+		host = new URL(url).host;
+	} catch {
+		/* keep the raw value */
+	}
+	try {
+		const res = await appFetch(url, { headers: { Range: 'bytes=0-1' } });
+		if (res.status >= 400) return { reason: 'refused', detail: String(res.status) };
+		return { reason: 'unsupported' };
+	} catch {
+		return { reason: 'unreachable', detail: host };
+	}
+}

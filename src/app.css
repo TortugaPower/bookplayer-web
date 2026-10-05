@@ -1,0 +1,355 @@
+/*
+ * Design tokens. Colors follow the app's theme JSON (see core/themes.ts); the
+ * values here are the light "Default / Dark" palette and are overridden at
+ * runtime by applyPalette(). Typography follows the Inter type scale.
+ */
+:root {
+	--font: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+
+	/* Theme palette (light defaults) */
+	--primary: #242320;
+	--secondary: #8f8e95;
+	--accent: #3488d1;
+	--separator: #dcdcdc;
+	--system-background: #fafafa;
+	--secondary-system-background: #fcfbfc;
+	--tertiary-system-background: #e8e7e9;
+	--system-grouped-background: #efeef0;
+	--system-fill: #87a0ba;
+	--secondary-system-fill: #acaab1;
+	--tertiary-system-fill: #3488d1;
+	--quaternary-system-fill: #3488d1;
+	--success: #61e28d;
+	--error: #ff554c;
+
+	/* Derived shades from the palette sheet */
+	--accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
+	--accent-highlight: color-mix(in srgb, var(--accent) 36%, var(--system-background));
+	--accent-secondary-darker: color-mix(
+		in srgb,
+		var(--accent) 24%,
+		var(--primary) 32%,
+		var(--system-background)
+	);
+	--nav-title: color-mix(in srgb, var(--accent) 16%, var(--primary));
+	--pie-progress: color-mix(in srgb, var(--system-background) 27%, var(--secondary));
+	--pie-border: color-mix(in srgb, var(--system-background) 51%, var(--secondary));
+	--pie-background: color-mix(in srgb, var(--system-background) 90%, var(--secondary));
+	--grouped-table: color-mix(
+		in srgb,
+		var(--accent) 3%,
+		var(--system-background) 90%,
+		var(--primary)
+	);
+	--import-bar: color-mix(in srgb, var(--system-background) 83%, var(--secondary));
+
+	/* Semantic aliases used by components */
+	--bg: var(--system-background);
+	--bg-elev: var(--secondary-system-background);
+	--bg-sunken: var(--tertiary-system-background);
+	--bg-grouped: var(--system-grouped-background);
+	--fg: var(--primary);
+	--fg-muted: var(--secondary);
+	--border: var(--separator);
+	--accent-fg: #ffffff;
+	--accent-track: var(--system-fill);
+	--folder: var(--system-fill);
+	--danger: var(--error);
+	--shadow: 0 8px 24px rgba(20, 20, 40, 0.08), 0 2px 6px rgba(20, 20, 40, 0.06);
+	--shadow-header: 0 2px 8px rgba(0, 0, 0, 0.06);
+	--radius: 12px;
+	--focus: 0 0 0 3px var(--accent-soft), 0 0 0 1.5px var(--accent);
+	--player-height: 112px;
+	--control-h: 40px;
+
+	/* Type scale: Inter. Weights: 600 semi bold, 700 bold, 800 extra bold. */
+	--text-display: 600 40px/1.15 var(--font);
+	--text-h1: 600 28px/1.2 var(--font);
+	--text-h2: 600 24px/1.2 var(--font);
+	--text-h3: 600 18px/1.3 var(--font);
+	--text-h4: 600 15px/1.3 var(--font);
+	--text-subheading: 400 15px/1.4 var(--font);
+	--text-paragraph-1: 400 12px/1.4 var(--font);
+	--text-paragraph-2: 400 14px/1.45 var(--font);
+	--text-caption: 400 11px/1.3 var(--font);
+	--tracking-tight: -0.01em;
+}
+
+:root[data-scheme='dark'] {
+	--shadow: 0 10px 15px rgba(0, 0, 0, 0.4), 0 4px 6px rgba(0, 0, 0, 0.3);
+	--shadow-header: 0 2px 8px rgba(0, 0, 0, 0.4);
+}
+
+* {
+	box-sizing: border-box;
+}
+
+html,
+body {
+	margin: 0;
+	min-height: 100%;
+	background: var(--bg);
+	color: var(--fg);
+	font: var(--text-paragraph-2);
+	-webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+h4 {
+	letter-spacing: var(--tracking-tight);
+	margin: 0;
+}
+h1 {
+	font: var(--text-h1);
+}
+h2 {
+	font: var(--text-h2);
+}
+h3 {
+	font: var(--text-h3);
+}
+h4 {
+	font: var(--text-h4);
+}
+
+.t-display {
+	font: var(--text-display);
+	letter-spacing: var(--tracking-tight);
+}
+.t-h1 {
+	font: var(--text-h1);
+	letter-spacing: var(--tracking-tight);
+}
+.t-h2 {
+	font: var(--text-h2);
+	letter-spacing: var(--tracking-tight);
+}
+.t-h3 {
+	font: var(--text-h3);
+}
+.t-h4 {
+	font: var(--text-h4);
+}
+.t-subheading {
+	font: var(--text-subheading);
+}
+.t-p1 {
+	font: var(--text-paragraph-1);
+}
+.t-p2 {
+	font: var(--text-paragraph-2);
+}
+.t-caption {
+	font: var(--text-caption);
+}
+.w-bold {
+	font-weight: 700;
+}
+.w-xbold {
+	font-weight: 800;
+}
+
+a {
+	color: inherit;
+}
+
+button,
+input,
+select,
+textarea {
+	font: inherit;
+	color: inherit;
+}
+
+button {
+	cursor: pointer;
+	border: 0;
+	background: none;
+	padding: 0;
+}
+
+:focus-visible {
+	outline: none;
+	box-shadow: var(--focus);
+	border-radius: 6px;
+}
+
+.visually-hidden {
+	position: absolute !important;
+	width: 1px;
+	height: 1px;
+	padding: 0;
+	margin: -1px;
+	overflow: hidden;
+	clip: rect(0, 0, 0, 0);
+	white-space: nowrap;
+	border: 0;
+}
+
+.btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	padding: 8px 16px;
+	border-radius: 999px;
+	background: var(--bg-sunken);
+	color: var(--fg);
+	font: var(--text-paragraph-2);
+	font-weight: 500;
+	min-height: 38px;
+	text-decoration: none;
+}
+.btn.chip {
+	background: var(--bg-elev);
+	border: 1px solid var(--border);
+	height: var(--control-h);
+	min-height: 0;
+	padding: 0 20px;
+	font-size: 15px;
+	color: var(--primary);
+}
+.btn.chip.icon-only {
+	width: var(--control-h);
+	padding: 0;
+}
+.btn.chip[aria-pressed='true'] {
+	border-color: var(--primary);
+	font-weight: 600;
+}
+.btn:hover {
+	background: var(--border);
+}
+.btn.primary {
+	background: var(--accent);
+	color: var(--accent-fg);
+}
+.btn.primary:hover {
+	filter: brightness(1.08);
+}
+.btn.danger {
+	color: var(--danger);
+}
+.btn:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+.btn.icon {
+	padding: 8px;
+	min-width: 40px;
+	border-radius: 999px;
+	background: transparent;
+}
+.btn.icon:hover {
+	background: var(--bg-sunken);
+}
+
+.field {
+	display: grid;
+	gap: 6px;
+}
+.field label {
+	font: var(--text-paragraph-1);
+	color: var(--fg-muted);
+}
+.field input,
+.field select,
+.field textarea {
+	padding: 10px 12px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	background: var(--bg-elev);
+	min-height: 40px;
+}
+
+.card {
+	background: var(--bg-elev);
+	border-radius: var(--radius);
+	box-shadow: 0 1px 3px rgba(20, 20, 40, 0.06);
+}
+input[type='range'] {
+	accent-color: var(--accent);
+}
+h1.page-title {
+	font: var(--text-h2);
+	letter-spacing: var(--tracking-tight);
+}
+
+.muted {
+	color: var(--fg-muted);
+}
+
+/*
+ * Range sliders (seek and volume), as in the player row: a 5px rounded track
+ * in the tertiary background, the played portion in the system fill, and no
+ * thumb until the slider is hovered, focused or dragged. Set `--fill` to the
+ * played percentage.
+ */
+input[type='range'].bp-range {
+	-webkit-appearance: none;
+	appearance: none;
+	width: 100%;
+	height: 20px;
+	margin: 0;
+	background: transparent;
+	cursor: pointer;
+	--fill: 0%;
+	--track: var(--tertiary-system-background);
+	--played: var(--system-fill);
+}
+.bp-range:focus-visible {
+	box-shadow: none;
+}
+.bp-range::-webkit-slider-runnable-track {
+	height: 5px;
+	border-radius: 999px;
+	background: linear-gradient(to right, var(--played) 0 var(--fill), var(--track) var(--fill) 100%);
+}
+.bp-range::-webkit-slider-thumb {
+	-webkit-appearance: none;
+	appearance: none;
+	width: 14px;
+	height: 14px;
+	margin-top: -4.5px;
+	border-radius: 50%;
+	border: 2px solid var(--bg-elev);
+	background: var(--played);
+	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+	opacity: 0;
+	transition: opacity 0.12s;
+}
+.bp-range:hover::-webkit-slider-thumb,
+.bp-range:focus-visible::-webkit-slider-thumb,
+.bp-range:active::-webkit-slider-thumb {
+	opacity: 1;
+}
+.bp-range::-moz-range-track {
+	height: 5px;
+	border-radius: 999px;
+	background: var(--track);
+}
+.bp-range::-moz-range-progress {
+	height: 5px;
+	border-radius: 999px;
+	background: var(--played);
+}
+.bp-range::-moz-range-thumb {
+	width: 14px;
+	height: 14px;
+	border: 2px solid var(--bg-elev);
+	border-radius: 50%;
+	background: var(--played);
+	opacity: 0;
+	transition: opacity 0.12s;
+}
+.bp-range:hover::-moz-range-thumb,
+.bp-range:focus-visible::-moz-range-thumb,
+.bp-range:active::-moz-range-thumb {
+	opacity: 1;
+}
+.bp-range:disabled {
+	cursor: default;
+	opacity: 0.6;
+}

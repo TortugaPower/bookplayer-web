@@ -1,5 +1,5 @@
 {
-	"name": "bookplayerweb",
+	"name": "bookplayer-web",
 	"private": true,
 	"version": "0.0.1",
 	"type": "module",
@@ -14,7 +14,11 @@
 		"format": "prettier --write .",
 		"test:unit": "vitest",
 		"test": "npm run test:unit -- --run && npm run test:e2e",
-		"test:e2e": "playwright install && playwright test"
+		"test:e2e": "playwright install && playwright test",
+		"tauri": "tauri",
+		"tauri:dev": "tauri dev",
+		"tauri:build": "tauri build",
+		"tauri:app": "tauri build --debug --bundles app"
 	},
 	"devDependencies": {
 		"@eslint/js": "^10.0.1",
@@ -37,5 +41,20 @@
 		"typescript-eslint": "^8.60.1",
 		"vite": "^8.0.16",
 		"vitest": "^4.1.8"
+	},
+	"dependencies": {
+		"@revenuecat/purchases-js": "^1.67.0",
+		"@tauri-apps/api": "^2.12.0",
+		"@tauri-apps/plugin-deep-link": "^2.6.1",
+		"@tauri-apps/plugin-fs": "^2.6.0",
+		"@tauri-apps/plugin-http": "^2.8.0",
+		"@tauri-apps/plugin-opener": "^2.7.0",
+		"@tauri-apps/plugin-sql": "^2.5.0",
+		"@tokenizer/http": "^0.9.2",
+		"idb": "^8.0.3",
+		"music-metadata": "^11.16.1"
+	},
+	"engines": {
+		"node": ">=22"
 	}
 }
