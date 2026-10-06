@@ -16,7 +16,8 @@
 		onopen,
 		onoptions,
 		ontoggle,
-		onplayfolder
+		onplayfolder,
+		badge
 	}: {
 		item: LibraryItem;
 		selectable?: boolean;
@@ -26,6 +27,8 @@
 		ontoggle: (item: LibraryItem) => void;
 		/** Play the first book inside a folder without opening it. */
 		onplayfolder?: (folder: LibraryItem) => void;
+		/** A short status pill under the other badges, e.g. "In library" on a server's book. */
+		badge?: string;
 	} = $props();
 
 	const isCurrent = $derived(playerView.s.item?.uuid === item.uuid);
@@ -52,6 +55,7 @@
 		[
 			isPlaying ? m.player_play() : '',
 			isVideo ? m.video_tag() : '',
+			badge ?? '',
 			item.isFinished ? m.library_finished() : '',
 			!item.hasLocalFile && item.synced && item.type === ItemType.BOOK ? m.library_cloud_only() : ''
 		]
@@ -100,6 +104,9 @@
 					<span class="video-tag" aria-hidden="true"
 						><Icon name="film" size={13} /> {m.video_tag()}</span
 					>
+				{/if}
+				{#if badge && !selectable}
+					<span class="video-tag" aria-hidden="true"><Icon name="check" size={13} /> {badge}</span>
 				{/if}
 				{#if !item.hasLocalFile && item.synced && item.type === ItemType.BOOK}
 					<span class="cloud" aria-hidden="true"><Icon name="cloud" size={14} /></span>

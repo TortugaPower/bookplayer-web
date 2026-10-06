@@ -11,10 +11,29 @@ import { can } from '../auth/tier';
 import { getStore } from '../db';
 import { extension, parentPath } from '../paths';
 import { decodeSort, encodeSort, getSort, setSort, sortKeyFor } from '../settings';
-import { ItemType, type LibraryItem, type SyncTask, type SyncableItem, Tier } from '../types';
+import {
+	ItemType,
+	type LibraryItem,
+	type QueueKey,
+	type SyncTask,
+	type SyncableItem,
+	Tier
+} from '../types';
+import {
+	allResources,
+	mergeResourcesFromWire,
+	queueResourceUpload
+} from '../integrations/external';
 import * as repo from '../library/repository';
 import { audioRead } from '../library/audio';
-import { configureOutbox, enqueue, hasActiveTasks, repointTasks, startOutbox } from './outbox';
+import {
+	ACCOUNTLESS_QUEUES,
+	configureOutbox,
+	enqueue,
+	hasActiveTasks,
+	repointTasks,
+	startOutbox
+} from './outbox';
 
 const fetchThrottle = new Map<string, number>();
 const FETCH_THROTTLE_MS = 30_000;
@@ -31,9 +50,9 @@ async function currentTier(): Promise<Tier> {
 	return (await loadAccount())?.tier ?? Tier.FREE;
 }
 
-/** Gate: no account means the worker pauses. */
-async function gate(): Promise<boolean> {
-	return !!(await loadAccount());
+/** Gate: no account means the worker pauses. Hardcover and media-server work needs none. */
+async function gate(queue: QueueKey): Promise<boolean> {
+	return ACCOUNTLESS_QUEUES.includes(queue) || !!(await loadAccount());
 }
 
 export function initSync(): void {
@@ -220,6 +239,23 @@ async function handleTask(task: SyncTask): Promise<void> {
 			return fetchPreferences();
 		case 'download_file':
 			return; // handled by the download module
+		case 'upload_external_resource':
+			await libraryApi.putExternal(
+				task.payload as unknown as Parameters<typeof libraryApi.putExternal>[0]
+			);
+			return;
+		case 'delete_external_resource':
+			await libraryApi.deleteExternal({
+				uuid: String(task.payload.uuid),
+				providerName: String(task.payload.providerName),
+				providerId: String(task.payload.providerId)
+			});
+			return;
+		case 'hardcover_auto_match':
+		case 'hardcover_update_status':
+			return (await import('../integrations/hardcover-sync')).runHardcoverTask(task);
+		case 'external_update':
+			return (await import('../integrations/media-sync')).runServerTask(task);
 	}
 }
 
@@ -241,6 +277,10 @@ async function fetchContents(relativePath: string, allowDelete: boolean): Promis
 		merged.push(item);
 	}
 	await repo.putItems(merged);
+	for (let i = 0; i < serverItems.length; i++) {
+		const links = serverItems[i].externalResources;
+		if (links) await mergeResourcesFromWire(merged[i].uuid, links);
+	}
 	if (allowDelete) {
 		const serverPaths = new Set(serverItems.map((w) => w.relativePath));
 		const locals = await repo.childrenOf(relativePath);
@@ -265,6 +305,8 @@ async function syncIdentifiers(): Promise<void> {
 		if (item.type === ItemType.BOOK && !item.hasLocalFile) continue;
 		await queueUploadMetadata(item, { withFile: item.hasLocalFile, withArtwork: true });
 	}
+	// Links made before subscribing, or while offline, reach the server here.
+	for (const r of await allResources()) await queueResourceUpload(r);
 }
 
 async function matchUuids(items: Record<string, string>): Promise<void> {

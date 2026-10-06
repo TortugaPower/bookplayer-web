@@ -13,7 +13,9 @@ export type Table =
 	| 'book_completions'
 	| 'accounts'
 	| 'sync_tasks'
-	| 'kv';
+	| 'kv'
+	| 'external_resources'
+	| 'connections';
 
 export interface TableDef {
 	key: string;
@@ -33,7 +35,10 @@ export const TABLES: Record<Table, TableDef> = {
 		key: 'id',
 		indexes: [{ field: 'taskID', unique: true }, { field: 'queueKey' }, { field: 'status' }]
 	},
-	kv: { key: 'key', indexes: [] }
+	kv: { key: 'key', indexes: [] },
+	external_resources: { key: 'id', indexes: [{ field: 'libraryItemUuid' }] },
+	/** Hardcover accounts and media servers. Kept on sign-out, like Android. */
+	connections: { key: 'id', indexes: [{ field: 'kind' }] }
 };
 
 export interface Store {

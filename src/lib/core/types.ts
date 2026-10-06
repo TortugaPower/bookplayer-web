@@ -108,9 +108,15 @@ export type JobType =
 	| 'upload_artwork'
 	| 'download_file'
 	| 'upload_preference'
-	| 'fetch_preferences';
+	| 'fetch_preferences'
+	| 'upload_external_resource'
+	| 'delete_external_resource'
+	| 'hardcover_auto_match'
+	| 'hardcover_update_status'
+	| 'external_update';
 
-export type QueueKey = 'sync' | 'file' | 'preferences';
+/** `hardcover` and `servers` run without a BookPlayer account, like on Android. */
+export type QueueKey = 'sync' | 'file' | 'preferences' | 'hardcover' | 'servers';
 
 export interface SyncTask {
 	id: string;
@@ -146,6 +152,34 @@ export interface SyncableItem {
 	/** Epoch seconds. */
 	lastPlayDateTimestamp?: number | null;
 	synced?: boolean;
+	/** Active links to other services. Absent on older payloads. */
+	externalResources?: ExternalResourceWire[];
+}
+
+/** A library item's link to another service: a Hardcover book or a media-server item. */
+export interface ExternalResource {
+	/** `<libraryItemUuid>:<providerName>`; one link per provider per item, as on Android. */
+	id: string;
+	libraryItemUuid: string;
+	/** `hardcover`, `jellyfin` or `audiobookshelf`. */
+	providerName: string;
+	providerId: string;
+	/** `stream`, `synced`, `downloaded`; Hardcover also uses `library`, `reading` and `read`. */
+	syncStatus: string;
+	/** Epoch milliseconds locally, ISO string on the wire. */
+	lastSyncedAt: number | null;
+	processedFile: boolean;
+	/** Media-server identity shared across devices. Null for Hardcover. */
+	hostId: string | null;
+}
+
+export interface ExternalResourceWire {
+	providerName: string;
+	providerId: string;
+	syncStatus: string;
+	lastSyncedAt: string | null;
+	processedFile: boolean;
+	hostId: string | null;
 }
 
 export interface ContentsResponse {

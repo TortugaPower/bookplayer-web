@@ -41,12 +41,19 @@
 		upload_artwork: m.job_upload_artwork,
 		download_file: m.job_download_file,
 		upload_preference: m.job_upload_preference,
-		fetch_preferences: m.job_fetch_preferences
+		fetch_preferences: m.job_fetch_preferences,
+		upload_external_resource: m.job_upload_external_resource,
+		delete_external_resource: m.job_delete_external_resource,
+		hardcover_auto_match: m.job_hardcover_auto_match,
+		hardcover_update_status: m.job_hardcover_update_status,
+		external_update: m.job_external_update
 	};
 	const queueLabel: Record<QueueKey, () => string> = {
 		sync: m.queue_name_sync,
 		file: m.queue_name_file,
-		preferences: m.queue_name_preferences
+		preferences: m.queue_name_preferences,
+		hardcover: m.queue_name_hardcover,
+		servers: m.queue_name_servers
 	};
 	const stateLabel: Record<QueueState, () => string> = {
 		idle: m.queue_state_idle,
@@ -59,8 +66,9 @@
 	/** What the task is about: the book's title, a path, or a preference key. */
 	async function subjectOf(t: SyncTask): Promise<string> {
 		const p = t.payload as Record<string, unknown>;
-		if (typeof p.uuid === 'string') {
-			const item = await getItem(p.uuid);
+		const itemUuid = p.uuid ?? p.itemUuid;
+		if (typeof itemUuid === 'string') {
+			const item = await getItem(itemUuid);
 			if (item) return item.title;
 		}
 		if (typeof p.relativePath === 'string') return p.relativePath || m.job_root();
@@ -174,12 +182,12 @@
 		gap: 12px;
 		font: var(--text-paragraph-2);
 	}
-	/* Three fixed slots: a queue gaining or losing tasks never moves the others. */
+	/* One fixed slot per queue: a queue gaining or losing tasks never moves the others. */
 	.scroll {
 		flex: 1 1 auto;
 		min-height: 0;
 		display: grid;
-		grid-template-rows: repeat(3, minmax(0, 1fr));
+		grid-template-rows: repeat(5, minmax(0, 1fr));
 		gap: 14px;
 	}
 	.queue {

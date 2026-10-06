@@ -18,6 +18,7 @@ import {
 	ItemType,
 	type Bookmark,
 	type Chapter,
+	type ExternalResource,
 	type LibraryItem,
 	type SortPreference,
 	type SyncableItem
@@ -187,6 +188,7 @@ export async function deleteItemDeep(uuid: string): Promise<LibraryItem[]> {
 		await store.deleteBlob(v.uuid);
 		await store.deleteByIndex('chapters', 'bookUuid', v.uuid);
 		await store.deleteByIndex('bookmarks', 'bookUuid', v.uuid);
+		await store.deleteByIndex('external_resources', 'libraryItemUuid', v.uuid);
 	}
 	await rollupPath(parentPath(item.relativePath));
 	notify();
@@ -467,6 +469,19 @@ export async function repointUuid(oldUuid: string, newUuid: string): Promise<voi
 		'bookmarks',
 		bookmarks.map((b) => ({ ...b, bookUuid: newUuid }))
 	);
+	const links = await store.getByIndex<ExternalResource>(
+		'external_resources',
+		'libraryItemUuid',
+		oldUuid
+	);
+	for (const l of links) {
+		await store.delete('external_resources', l.id);
+		await store.put('external_resources', {
+			...l,
+			id: `${newUuid}:${l.providerName}`,
+			libraryItemUuid: newUuid
+		});
+	}
 	const art = await store.getBlob(oldUuid);
 	if (art) {
 		await store.deleteBlob(oldUuid);

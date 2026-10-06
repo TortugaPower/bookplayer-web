@@ -47,6 +47,37 @@ function fromBase64(s: string): Uint8Array {
 	return out;
 }
 
+/**
+ * Protect a secret kept in a row, such as a connection token: encrypted with
+ * the session key in the browser, as is on desktop.
+ */
+export async function sealSecret(plain: string): Promise<string> {
+	if (await platformSecureKv()) return plain;
+	const iv = crypto.getRandomValues(new Uint8Array(12));
+	const data = await crypto.subtle.encrypt(
+		{ name: 'AES-GCM', iv },
+		await getKey(),
+		new TextEncoder().encode(plain) as BufferSource
+	);
+	return JSON.stringify({ iv: toBase64(iv), data: toBase64(new Uint8Array(data)) });
+}
+
+/** Reverse of `sealSecret`. Null when the secret cannot be read back. */
+export async function openSecret(sealed: string): Promise<string | null> {
+	if (await platformSecureKv()) return sealed;
+	try {
+		const stored = JSON.parse(sealed) as StoredToken;
+		const plain = await crypto.subtle.decrypt(
+			{ name: 'AES-GCM', iv: fromBase64(stored.iv) as BufferSource },
+			await getKey(),
+			fromBase64(stored.data) as BufferSource
+		);
+		return new TextDecoder().decode(plain);
+	} catch {
+		return null;
+	}
+}
+
 export async function storeToken(token: string): Promise<void> {
 	if (await platformSecureKv()) {
 		await kvSet(TOKEN_KEY, token);

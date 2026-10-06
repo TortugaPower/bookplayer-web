@@ -1,9 +1,22 @@
 <script lang="ts">
 	import Sheet from './Sheet.svelte';
 	import Icon from './Icon.svelte';
+	import FolderArt from './FolderArt.svelte';
 	import * as repo from '$lib/core/library/repository';
 	import { queueArtworkUpload, queueFullUpdate, queueRename } from '$lib/core/sync/engine';
 	import { ItemType, type LibraryItem } from '$lib/core/types';
+	import HardcoverPicker from './HardcoverPicker.svelte';
+	import { hardcoverAccounts } from '$lib/core/integrations/connections';
+	import {
+		authorsOf,
+		buildSearchString,
+		type HardcoverBook
+	} from '$lib/core/integrations/hardcover';
+	import {
+		linkHardcoverBook,
+		linkedHardcoverBook,
+		unlinkHardcoverBook
+	} from '$lib/core/integrations/hardcover-sync';
 	import { toast } from './toast.svelte';
 	import { m } from '$lib/paraglide/messages';
 
@@ -17,12 +30,31 @@
 	let busy = $state(false);
 	let fileInput = $state<HTMLInputElement>();
 
+	// Hardcover: a token to search with, the saved link, and the pending choice.
+	let hcToken = $state<string | null>(null);
+	let hcInitial = $state<HardcoverBook | null>(null);
+	let hcBook = $state<HardcoverBook | null>(null);
+	let picking = $state(false);
+	const hcChanged = $derived((hcBook?.id ?? null) !== (hcInitial?.id ?? null));
+
 	$effect(() => {
 		if (!open || !item) return;
 		title = item.title;
 		author = item.type === ItemType.BOOK ? (item.author ?? '') : '';
 		artworkFile = null;
 		removeArtwork = false;
+		picking = false;
+		hcToken = null;
+		hcInitial = hcBook = null;
+		if (item.type !== ItemType.FOLDER) {
+			const uuid = item.uuid;
+			void hardcoverAccounts().then(async (accounts) => {
+				if (!accounts.length || item?.uuid !== uuid) return;
+				hcToken = accounts[0].token;
+				const linked = await linkedHardcoverBook(uuid).catch(() => null);
+				if (item?.uuid === uuid) hcInitial = hcBook = linked;
+			});
+		}
 		let url: string | null = null;
 		let cancelled = false;
 		repo.getArtwork(item.uuid).then((blob) => {
@@ -66,6 +98,10 @@
 				await repo.putItem(updated);
 			}
 			await queueFullUpdate(updated);
+			if (hcChanged) {
+				if (hcBook) await linkHardcoverBook(updated, hcBook);
+				else await unlinkHardcoverBook(updated.uuid);
+			}
 			if (artworkFile) {
 				await repo.putArtwork(item.uuid, artworkFile);
 				await queueArtworkUpload(updated);
@@ -87,7 +123,23 @@
 </script>
 
 <Sheet bind:open title={m.edit_title()}>
-	{#if item}
+	{#if item && picking && hcToken}
+		<HardcoverPicker
+			token={hcToken}
+			initialQuery={buildSearchString(title, author)}
+			linked={hcBook}
+			onback={() => (picking = false)}
+			onselect={(book) => {
+				hcBook = book;
+				// Picking a book takes its title and authors, like Android.
+				if (book) {
+					title = book.title;
+					if (item?.type === ItemType.BOOK) author = authorsOf(book) || author;
+				}
+				picking = false;
+			}}
+		/>
+	{:else if item}
 		<form
 			class="form"
 			onsubmit={(e) => {
@@ -121,7 +173,7 @@
 					{#if preview && !removeArtwork}
 						<img src={preview} alt="" class="preview" />
 					{:else}
-						<div class="placeholder"><Icon name="library" size={40} /></div>
+						<div class="placeholder"><FolderArt kind="note" /></div>
 					{/if}
 				</div>
 				<div class="drop-actions">
@@ -147,6 +199,26 @@
 					onchange={(e) => pick((e.target as HTMLInputElement).files)}
 				/>
 			</div>
+
+			{#if hcToken}
+				<div class="hc">
+					<span class="hc-label">{m.hardcover_section()}</span>
+					<button type="button" class="hc-card" onclick={() => (picking = true)}>
+						{#if hcBook?.image?.url}
+							<img src={hcBook.image.url} alt="" />
+						{:else}
+							<span class="hc-cover"><Icon name="plus" size={20} /></span>
+						{/if}
+						<span class="hc-meta">
+							<span class="hc-title">{hcBook?.title ?? m.hardcover_link_book()}</span>
+							<span class="hc-sub"
+								>{hcBook ? authorsOf(hcBook) : m.hardcover_search_on_hardcover()}</span
+							>
+						</span>
+						<Icon name="chevron" size={18} />
+					</button>
+				</div>
+			{/if}
 
 			<button type="submit" class="btn primary wide" disabled={busy || !title.trim()}
 				>{m.edit_save()}</button
@@ -185,10 +257,7 @@
 		object-fit: cover;
 	}
 	.placeholder {
-		background: linear-gradient(#37398c, #537bc4);
-		display: grid;
-		place-items: center;
-		color: #fff;
+		background: var(--bg-sunken);
 	}
 	.drop-actions {
 		display: flex;
@@ -203,5 +272,59 @@
 	}
 	.wide {
 		width: 100%;
+	}
+	.hc {
+		display: grid;
+		gap: 6px;
+	}
+	.hc-label {
+		font: var(--text-paragraph-2);
+		color: var(--fg-muted);
+	}
+	.hc-card {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		padding: 8px 12px 8px 8px;
+		border: 1px solid var(--border);
+		border-radius: 12px;
+		text-align: left;
+		color: var(--fg);
+	}
+	.hc-card:hover {
+		background: var(--accent-soft);
+	}
+	.hc-card img,
+	.hc-cover {
+		width: 32px;
+		height: 48px;
+		border-radius: 4px;
+		object-fit: cover;
+		flex: none;
+	}
+	.hc-cover {
+		display: grid;
+		place-items: center;
+		background: var(--bg);
+		color: var(--accent);
+	}
+	.hc-meta {
+		flex: 1;
+		min-width: 0;
+		display: grid;
+		gap: 2px;
+	}
+	.hc-title {
+		font-weight: 600;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.hc-sub {
+		font: var(--text-paragraph-2);
+		color: var(--fg-muted);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 </style>

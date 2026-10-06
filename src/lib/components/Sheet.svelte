@@ -58,12 +58,14 @@
 		max-height: calc(100vh - 32px);
 	}
 	.sheet::backdrop {
-		background: rgba(0, 0, 0, 0.45);
+		background: var(--backdrop);
+		backdrop-filter: blur(2px);
 	}
 	.inner {
-		background: var(--bg-elev);
+		background: var(--bg-sheet);
 		color: var(--fg);
 		border-radius: 14px;
+		border: 1px solid var(--sheet-edge);
 		box-shadow: var(--shadow);
 		display: grid;
 		grid-template-rows: auto 1fr;

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { getArtwork, onArtworkChange } from '$lib/core/library/repository';
 	import type { LibraryItem } from '$lib/core/types';
+	import FolderArt from './FolderArt.svelte';
 
 	/** `fill` makes the artwork size to its container instead of a fixed square. */
 	let {
@@ -54,10 +55,12 @@
 			alt=""
 			loading="lazy"
 			onerror={() => {
-				// A remote cover that fails to load shows the gradient, not a broken-image icon.
+				// A remote cover that fails to load shows the note, not a broken-image icon.
 				url = null;
 			}}
 		/>
+	{:else}
+		<FolderArt kind="note" />
 	{/if}
 </div>
 
@@ -65,7 +68,8 @@
 	.art {
 		flex: none;
 		border-radius: 8px;
-		background: linear-gradient(#37398c, #537bc4);
+		/* No artwork: the music note on the same ground as folders. */
+		background: var(--bg-sunken);
 		overflow: hidden;
 	}
 	.art.fill {

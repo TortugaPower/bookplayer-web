@@ -1,5 +1,5 @@
 import { http } from './client';
-import type { ContentsResponse, SyncableItem } from '../types';
+import type { ContentsResponse, ExternalResourceWire, SyncableItem } from '../types';
 
 export interface UploadMetadataResponse {
 	content?: { url?: string };
@@ -59,6 +59,14 @@ export const libraryApi = {
 			'/library/uuids',
 			{ items }
 		),
+
+	/** PUT /library/external: link an item to another service. Idempotent per (item, provider, id). */
+	putExternal: (body: ExternalResourceWire & { uuid: string }) =>
+		http.put<unknown>('/library/external', body),
+
+	/** DELETE /library/external: drop one link. */
+	deleteExternal: (body: { uuid: string; providerName: string; providerId: string }) =>
+		http.delete<unknown>('/library/external', body),
 
 	lastPlayed: (sign = true) =>
 		http

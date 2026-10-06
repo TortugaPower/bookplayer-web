@@ -9,6 +9,9 @@
 	import EditItemSheet from '$lib/components/EditItemSheet.svelte';
 	import FolderPicker from '$lib/components/FolderPicker.svelte';
 	import Sheet from '$lib/components/Sheet.svelte';
+	import ServerIcon from '$lib/components/ServerIcon.svelte';
+	import { listServers } from '$lib/core/integrations/servers';
+	import { onConnectionsChange, type Connection } from '$lib/core/integrations/connections';
 	import { library } from '$lib/state/library.svelte';
 	import { session } from '$lib/state/session.svelte';
 	import { player, playerView } from '$lib/state/player.svelte';
@@ -19,6 +22,7 @@
 	import { parentPath } from '$lib/core/paths';
 	import { toast } from '$lib/components/toast.svelte';
 	import { m } from '$lib/paraglide/messages';
+	import { showIntegrations } from '$lib/state/integrations.svelte';
 	import { tick } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
 
@@ -27,6 +31,14 @@
 	let fileInput = $state<HTMLInputElement>();
 	let pendingFiles = $state<File[]>([]);
 	let showImport = $state(false);
+	let addMenu = $state(false);
+	let servers = $state<Connection[]>([]);
+
+	$effect(() => {
+		const load = async () => (servers = await listServers());
+		void load();
+		return onConnectionsChange(() => void load());
+	});
 	let showOptions = $state(false);
 	let showSort = $state(false);
 	let showNewFolder = $state(false);
@@ -258,9 +270,39 @@
 				<h1 class="page-title">{library.folder?.title ?? m.library_root()}</h1>
 			</div>
 			<div class="actions">
-				<button type="button" class="btn primary add" onclick={() => fileInput?.click()}
-					><Icon name="plus" size={18} />{m.library_add()}</button
-				>
+				<div class="add-wrap">
+					<button
+						type="button"
+						class="btn primary add"
+						aria-haspopup="menu"
+						aria-expanded={addMenu}
+						onclick={() => (addMenu = !addMenu)}
+						><Icon name="plus" size={18} />{m.library_add()}</button
+					>
+					{#if addMenu}
+						<div class="add-menu" role="menu">
+							<button
+								type="button"
+								role="menuitem"
+								onclick={() => {
+									addMenu = false;
+									fileInput?.click();
+								}}><Icon name="upload" size={18} />{m.library_add_from_computer()}</button
+							>
+							{#each servers as c (c.id)}
+								<a role="menuitem" href={resolve('/servers/[id]', { id: c.id })}
+									><ServerIcon kind={c.kind} size={26} />{m.library_add_from_server({
+										name: c.name
+									})}</a
+								>
+							{/each}
+							<hr />
+							<a role="menuitem" href={resolve('/settings')} onclick={() => showIntegrations()}
+								><Icon name="plus" size={18} />{m.library_connect_server()}</a
+							>
+						</div>
+					{/if}
+				</div>
 			</div>
 		</header>
 		<div class="toolbar">
@@ -567,9 +609,9 @@
 		margin: 0;
 		padding: 0;
 		display: grid;
-		/* Dense grid: cards stay around 170 to 190px on any window
-		   (~9 columns at 1900px, 7 at 1440px, 5 at 1000px, 2 on a phone). */
-		grid-template-columns: repeat(auto-fill, minmax(clamp(150px, 10vw, 175px), 1fr));
+		/* Dense grid: cards stay around 170 to 210px on any window
+		   (8 columns at 1900px, 7 at 1440px, 6 at 1280px, 5 at 1000px, 2 on a phone). */
+		grid-template-columns: repeat(auto-fill, minmax(clamp(165px, 11vw, 192px), 1fr));
 		gap: clamp(14px, 1.4vw, 22px);
 	}
 	.empty {
@@ -605,5 +647,46 @@
 		justify-content: flex-end;
 		gap: 8px;
 		margin-top: 16px;
+	}
+	.add-wrap {
+		position: relative;
+	}
+	.add-menu {
+		position: absolute;
+		top: calc(100% + 8px);
+		right: 0;
+		z-index: 10;
+		min-width: 260px;
+		display: grid;
+		padding: 6px;
+		border-radius: 14px;
+		background: var(--bg-sheet);
+		border: 1px solid var(--sheet-edge);
+		box-shadow:
+			0 12px 32px rgba(20, 20, 40, 0.18),
+			0 2px 6px rgba(20, 20, 40, 0.08);
+	}
+	.add-menu > button,
+	.add-menu > a {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		min-height: 44px;
+		padding: 0 12px;
+		border-radius: 10px;
+		color: var(--fg);
+		text-decoration: none;
+		text-align: left;
+		white-space: nowrap;
+	}
+	.add-menu > button:hover,
+	.add-menu > a:hover {
+		background: var(--accent-soft);
+	}
+	.add-menu hr {
+		border: 0;
+		height: 1px;
+		background: var(--border);
+		margin: 4px 8px;
 	}
 </style>

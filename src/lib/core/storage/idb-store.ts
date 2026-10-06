@@ -3,7 +3,7 @@ import { openDB, type IDBPDatabase } from 'idb';
 import { TABLES, type Store, type Table } from './store';
 
 const DB_NAME = 'bookplayer';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const BLOBS = 'artworks';
 const ALL: Table[] = [
 	'library_items',
@@ -12,18 +12,21 @@ const ALL: Table[] = [
 	'book_completions',
 	'accounts',
 	'sync_tasks',
-	'kv'
+	'kv',
+	'external_resources',
+	'connections'
 ];
 
 export async function createIdbStore(): Promise<Store> {
 	const db: IDBPDatabase = await openDB(DB_NAME, DB_VERSION, {
 		upgrade(db) {
 			for (const t of ALL) {
+				if (db.objectStoreNames.contains(t)) continue;
 				const def = TABLES[t];
 				const os = db.createObjectStore(t, { keyPath: def.key });
 				for (const ix of def.indexes) os.createIndex(ix.field, ix.field, { unique: !!ix.unique });
 			}
-			db.createObjectStore(BLOBS, { keyPath: 'uuid' });
+			if (!db.objectStoreNames.contains(BLOBS)) db.createObjectStore(BLOBS, { keyPath: 'uuid' });
 		}
 	});
 

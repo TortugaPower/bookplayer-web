@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onProgressSaved } from '$lib/core/integrations/progress';
 	import Sheet from './Sheet.svelte';
 	import * as repo from '$lib/core/library/repository';
 	import { queueDelete, queueFullUpdate, queueMove, queueRename } from '$lib/core/sync/engine';
@@ -82,6 +83,7 @@
 		};
 		await repo.putItem(updated);
 		await queueFullUpdate(updated);
+		await onProgressSaved(updated);
 		open = false;
 	}
 

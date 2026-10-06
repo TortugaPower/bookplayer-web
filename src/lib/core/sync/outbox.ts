@@ -34,21 +34,28 @@ const QUEUE_FOR: Record<JobType, QueueKey> = {
 	upload_artwork: 'file',
 	download_file: 'file',
 	upload_preference: 'preferences',
-	fetch_preferences: 'preferences'
+	fetch_preferences: 'preferences',
+	upload_external_resource: 'sync',
+	delete_external_resource: 'sync',
+	hardcover_auto_match: 'hardcover',
+	hardcover_update_status: 'hardcover',
+	external_update: 'servers'
 };
 
 let handler: TaskHandler | null = null;
-let gate: (() => Promise<boolean>) | null = null;
+let gate: ((queue: QueueKey) => Promise<boolean>) | null = null;
 const running = new Set<QueueKey>();
 
-export const QUEUES: QueueKey[] = ['sync', 'file', 'preferences'];
+export const QUEUES: QueueKey[] = ['sync', 'file', 'preferences', 'hardcover', 'servers'];
 
 /** What each queue's worker is doing right now, for the queue view. */
 export type QueueState = 'idle' | 'running' | 'retrying' | 'offline' | 'signed-out';
 const queueState: Record<QueueKey, QueueState> = {
 	sync: 'idle',
 	file: 'idle',
-	preferences: 'idle'
+	preferences: 'idle',
+	hardcover: 'idle',
+	servers: 'idle'
 };
 /** Wake-ups for workers sleeping through a retry backoff. */
 const wakers = new Map<QueueKey, () => void>();
@@ -89,7 +96,8 @@ let counter = 0;
 
 export function configureOutbox(opts: {
 	handler: TaskHandler;
-	gate?: () => Promise<boolean>;
+	/** Whether a queue may run now; false pauses it as signed out. */
+	gate?: (queue: QueueKey) => Promise<boolean>;
 }): void {
 	handler = opts.handler;
 	gate = opts.gate ?? null;
@@ -169,8 +177,14 @@ export async function repointTasks(oldUuid: string, newUuid: string): Promise<vo
 	await store.putMany('sync_tasks', changed);
 }
 
+/** Queues whose work belongs to other services, not the BookPlayer account. */
+export const ACCOUNTLESS_QUEUES: QueueKey[] = ['hardcover', 'servers'];
+
+/** Drop the account's tasks on sign-out. Hardcover and media-server work stays. */
 export async function clearOutbox(): Promise<void> {
-	await (await getStore()).clear('sync_tasks');
+	const store = await getStore();
+	for (const q of QUEUES)
+		if (!ACCOUNTLESS_QUEUES.includes(q)) await store.deleteByIndex('sync_tasks', 'queueKey', q);
 	await notify();
 }
 
@@ -182,10 +196,10 @@ export async function startOutbox(): Promise<void> {
 		'sync_tasks',
 		stuck.map((t) => ({ ...t, status: 'PENDING' as const }))
 	);
-	for (const q of ['sync', 'file', 'preferences'] as QueueKey[]) void kick(q);
+	for (const q of QUEUES) void kick(q);
 	if (typeof window !== 'undefined') {
 		window.addEventListener('online', () => {
-			for (const q of ['sync', 'file', 'preferences'] as QueueKey[]) void kick(q);
+			for (const q of QUEUES) void kick(q);
 		});
 	}
 }
@@ -206,7 +220,7 @@ async function kick(queue: QueueKey): Promise<void> {
 				setState(queue, 'offline');
 				break;
 			}
-			if (gate && !(await gate())) {
+			if (gate && !(await gate(queue))) {
 				setState(queue, 'signed-out');
 				break;
 			}

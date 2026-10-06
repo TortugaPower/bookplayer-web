@@ -9,6 +9,7 @@ import { ItemType, type Chapter, type LibraryItem } from '../types';
 import { audioWrite } from './audio';
 import { ensureVideoArtwork } from './thumbnail';
 import { parseLocal, syntheticChapter, probeDuration } from './metadata';
+import { queueAutoMatch } from '../integrations/hardcover-sync';
 import * as repo from './repository';
 import { queueUploadMetadata } from '../sync/engine';
 
@@ -123,6 +124,8 @@ export async function importFiles(
 		else await ensureVideoArtwork(item, file);
 		result.imported.push(item);
 		await queueUploadMetadata(item, { withFile: true, withArtwork: !!meta?.artwork });
+		// Like Android, only single books are matched, not books inside a bound folder.
+		if (placement.kind !== 'bound') await queueAutoMatch(item);
 	}
 	onProgress?.({ total: audio.length, done: audio.length, current: '' });
 	if (folderPath) {

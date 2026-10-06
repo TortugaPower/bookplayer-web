@@ -17,6 +17,7 @@
 	import { relinkFile } from '$lib/core/library/relink';
 	import { toast } from './toast.svelte';
 	import { m } from '$lib/paraglide/messages';
+	import { showIntegrations } from '$lib/state/integrations.svelte';
 
 	const s = $derived(playerView.s);
 	// The book detail page hosts its own controls, and the sign-in page has no
@@ -40,6 +41,10 @@
 		switch (p.reason) {
 			case 'missing':
 				return m.player_problem_missing();
+			case 'server_missing':
+				return m.player_problem_server_missing({
+					server: p.detail === 'audiobookshelf' ? 'Audiobookshelf' : 'Jellyfin'
+				});
 			case 'refused':
 				return m.player_problem_refused({ status: p.detail ?? '?' });
 			case 'unreachable':
@@ -222,7 +227,7 @@
 				{problemText}
 				{#if s.problem.skipped}{m.player_problem_skipped()}{/if}
 			</p>
-			{#if s.problem.reason !== 'unsupported'}
+			{#if s.problem.reason !== 'unsupported' && s.problem.reason !== 'server_missing'}
 				<p class="muted">
 					{m.player_problem_add_hint({
 						name: s.problem.file.originalFileName ?? s.problem.file.title
@@ -233,7 +238,18 @@
 				<button type="button" class="btn" onclick={() => player.clearProblem()}
 					>{m.common_dismiss()}</button
 				>
-				{#if s.problem.reason !== 'unsupported'}
+				{#if s.problem.reason === 'server_missing'}
+					<a
+						class="btn primary"
+						href={resolve('/settings')}
+						onclick={() => {
+							showIntegrations(
+								s.problem?.detail === 'audiobookshelf' ? 'audiobookshelf' : 'jellyfin'
+							);
+							player.clearProblem();
+						}}>{m.player_problem_connect()}</a
+					>
+				{:else if s.problem.reason !== 'unsupported'}
 					<button
 						type="button"
 						class="btn primary"

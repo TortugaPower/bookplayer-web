@@ -16,6 +16,8 @@ import { ensureVideoArtwork } from '../library/thumbnail';
 import { freshRemoteURL, queueUpdate, rollupAndQueue } from '../sync/engine';
 import { parseRemote, syntheticChapter } from '../library/metadata';
 import { addMarker } from '../library/bookmarks';
+import { onProgressSaved } from '../integrations/progress';
+import { streamSourceFor } from '../integrations/media-sync';
 import {
 	buildTimeline,
 	chapterIndexAt,
@@ -35,7 +37,14 @@ export type SleepMode =
 	| { kind: 'countdown'; endsAt: number }
 	| { kind: 'chapter'; bookUuid: string; chapterIndex: number };
 
-export type ProblemReason = 'missing' | 'unsupported' | 'playback' | 'refused' | 'unreachable';
+export type ProblemReason =
+	| 'missing'
+	| 'unsupported'
+	| 'playback'
+	| 'refused'
+	| 'unreachable'
+	/** A server book whose Jellyfin or Audiobookshelf server isn't connected here. */
+	| 'server_missing';
 
 export interface PlaybackProblem {
 	/** The book that was being loaded. */
@@ -43,7 +52,7 @@ export interface PlaybackProblem {
 	/** The file that failed (differs from `item` inside a bound book). */
 	file: LibraryItem;
 	reason: ProblemReason;
-	/** HTTP status for `refused`, host for `unreachable`. */
+	/** HTTP status for `refused`, host for `unreachable`, provider for `server_missing`. */
 	detail?: string;
 	/** True when playback moved on to the next book. */
 	skipped: boolean;
@@ -227,7 +236,8 @@ export class PlayerEngine {
 			this.emit({ loading: false, error: opts.silent ? null : 'empty' });
 			return;
 		}
-		// Every file must be on this device or have a cloud copy the account may stream.
+		// Every file must be on this device, on a connected media server, or have a
+		// cloud copy; streaming either needs Lite or Pro, like Android.
 		for (const f of files) {
 			if (await audioExists(f)) {
 				if (!f.hasLocalFile) await repo.putItem({ ...f, hasLocalFile: true });
@@ -236,7 +246,19 @@ export class PlayerEngine {
 			if (token !== this.loadToken) return;
 			const hasCloudCopy = !!f.remoteURL || f.synced;
 			if (f.hasLocalFile) await repo.putItem({ ...f, hasLocalFile: false });
-			if (hasCloudCopy) {
+			const server = await streamSourceFor(f);
+			if (server.kind === 'missing' && !hasCloudCopy) {
+				await this.reportAndSkip(
+					'server_missing',
+					item,
+					f,
+					opts.autoplay ?? false,
+					snapshot,
+					server.provider
+				);
+				return;
+			}
+			if (server.kind === 'url' || hasCloudCopy) {
 				if (can.streamCloud(tier)) continue;
 				this.restore(snapshot);
 				this.emit({ error: opts.silent ? null : 'tier' });
@@ -284,7 +306,8 @@ export class PlayerEngine {
 				if (meta.artwork && !(await repo.getArtwork(file.uuid)))
 					await repo.putArtwork(file.uuid, meta.artwork);
 			} else {
-				const url = await freshRemoteURL(file);
+				const server = await streamSourceFor(file);
+				const url = server.kind === 'url' ? server.url : await freshRemoteURL(file);
 				const meta = url ? await parseRemote(url, file.duration) : null;
 				chapters =
 					meta && meta.chapters.length > 1
@@ -307,7 +330,9 @@ export class PlayerEngine {
 			this.remoteSource = null;
 			return local;
 		}
-		const url = await freshRemoteURL(file, forceResign);
+		// A connected media server comes first; BookPlayer's cloud copy is the fallback.
+		const server = await streamSourceFor(file);
+		const url = server.kind === 'url' ? server.url : await freshRemoteURL(file, forceResign);
 		if (!url) throw new Error('No playable URL');
 		this.remoteSource = url;
 		return url;
@@ -779,6 +804,7 @@ export class PlayerEngine {
 		}
 		await queueUpdate(updated);
 		await rollupAndQueue(updated);
+		await onProgressSaved(updated);
 	}
 
 	// ---------- sleep timer ----------

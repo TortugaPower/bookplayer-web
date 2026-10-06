@@ -57,6 +57,10 @@
 	--danger: var(--error);
 	--shadow: 0 8px 24px rgba(20, 20, 40, 0.08), 0 2px 6px rgba(20, 20, 40, 0.06);
 	--shadow-header: 0 2px 8px rgba(0, 0, 0, 0.06);
+	/* Popups sit above the page: their own surface, edge and backdrop. */
+	--bg-sheet: var(--bg-elev);
+	--sheet-edge: transparent;
+	--backdrop: rgba(0, 0, 0, 0.45);
 	--radius: 12px;
 	--focus: 0 0 0 3px var(--accent-soft), 0 0 0 1.5px var(--accent);
 	--player-height: 112px;
@@ -78,6 +82,10 @@
 :root[data-scheme='dark'] {
 	--shadow: 0 10px 15px rgba(0, 0, 0, 0.4), 0 4px 6px rgba(0, 0, 0, 0.3);
 	--shadow-header: 0 2px 8px rgba(0, 0, 0, 0.4);
+	/* A dark page barely darkens, so lift the popup instead and edge it. */
+	--bg-sheet: color-mix(in srgb, var(--secondary-system-background) 90%, #ffffff);
+	--sheet-edge: rgba(255, 255, 255, 0.1);
+	--backdrop: rgba(0, 0, 0, 0.7);
 }
 
 * {
