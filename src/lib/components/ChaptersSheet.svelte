@@ -50,8 +50,8 @@
 		background: var(--bg-sunken);
 	}
 	.current {
-		background: var(--accent-soft);
-		color: var(--accent);
+		background: var(--accent-2-soft);
+		color: var(--accent-2);
 		font-weight: 600;
 	}
 	.t {

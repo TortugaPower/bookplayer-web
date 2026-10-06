@@ -7,7 +7,9 @@
 	import { m } from '$lib/paraglide/messages';
 	import { integrationsIntent } from '$lib/state/integrations.svelte';
 	import { tick } from 'svelte';
-	import { THEMES } from '$lib/core/themes';
+	import { THEMES, usableTheme } from '$lib/core/themes';
+	import { can } from '$lib/core/auth/tier';
+	import { session } from '$lib/state/session.svelte';
 	import Icon from '$lib/components/Icon.svelte';
 	import HardcoverAccountSheet from '$lib/components/HardcoverAccountSheet.svelte';
 	import AddServerSheet from '$lib/components/AddServerSheet.svelte';
@@ -36,7 +38,9 @@
 	const mb = (n: number) => `${(n / 1024 / 1024).toFixed(0)} MB`;
 	const gb = (n: number) =>
 		n > 1024 * 1024 * 1024 ? `${(n / 1024 / 1024 / 1024).toFixed(1)} GB` : mb(n);
-	const themes = THEMES.map((t) => t.title);
+	const themesUnlocked = $derived(can.themes(session.tier));
+	// What is actually showing: a locked theme falls back to the default.
+	const activeTheme = $derived(usableTheme(s.app_theme, themesUnlocked).title);
 
 	let hardcoverRows = $state<{ connection: Connection; readable: boolean }[]>([]);
 	let servers = $state<Connection[]>([]);
@@ -404,16 +408,6 @@
 	<h2>{m.settings_appearance()}</h2>
 	<div class="card group">
 		<div class="row">
-			<label for="theme">{m.settings_theme()}</label>
-			<select
-				id="theme"
-				value={s.app_theme}
-				onchange={(e) => settings.set('app_theme', (e.target as HTMLSelectElement).value)}
-			>
-				{#each themes as t (t)}<option value={t}>{t}</option>{/each}
-			</select>
-		</div>
-		<div class="row">
 			<label for="sysmode">{m.settings_system_mode()}</label>
 			<Switch
 				id="sysmode"
@@ -430,7 +424,44 @@
 				onchange={(v) => settings.set('theme_use_dark_variant', v)}
 			/>
 		</div>
+		<div class="row col">
+			<span id="theme-label">{m.settings_theme()}</span>
+			<!-- Every theme shows both of its versions: light on the left, dark on the right. -->
+			<div class="themes" role="radiogroup" aria-labelledby="theme-label">
+				{#each THEMES as t (t.title)}
+					{@const locked = t.locked && !themesUnlocked}
+					<button
+						type="button"
+						role="radio"
+						class="theme"
+						class:on={activeTheme === t.title}
+						aria-checked={activeTheme === t.title}
+						aria-disabled={locked}
+						title={locked ? m.settings_theme_locked() : undefined}
+						onclick={() => !locked && settings.set('app_theme', t.title)}
+					>
+						<span class="swatch" aria-hidden="true">
+							{#each [t.light, t.dark] as p, i (i)}
+								<span class="half" style:background={p.systemBackground}>
+									<span class="aa" style:color={p.primary}>Aa</span>
+									<span class="bars">
+										<span style:background={p.accent}></span>
+										<span style:background={p.accent2}></span>
+									</span>
+								</span>
+							{/each}
+						</span>
+						<span class="theme-name">
+							{t.title}
+							{#if locked}<Icon name="lock" size={14} />{/if}
+						</span>
+					</button>
+				{/each}
+			</div>
+		</div>
 	</div>
+
+	{#if !themesUnlocked}<p class="hint">{m.settings_theme_locked()}</p>{/if}
 
 	<h2>{m.settings_storage()}</h2>
 	<div class="card group">
@@ -676,5 +707,82 @@
 	progress {
 		width: 100%;
 		accent-color: var(--accent);
+	}
+	.themes {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+		gap: 14px;
+	}
+	.theme {
+		display: grid;
+		gap: 8px;
+		padding: 8px 8px 10px;
+		border-radius: 14px;
+		/* Inside the card: outlined, so the tiles read without a second card color. */
+		background: transparent;
+		border: 1px solid var(--separator);
+		outline: 1px solid transparent;
+		color: var(--fg);
+		text-align: left;
+	}
+	.theme:hover {
+		border-color: var(--secondary);
+	}
+	.theme.on {
+		border-color: var(--accent);
+		outline-color: var(--accent);
+	}
+	/* Locked themes keep their true colors; the lock and a muted name mark them. */
+	.theme[aria-disabled='true'] {
+		cursor: not-allowed;
+	}
+	.theme[aria-disabled='true'] .theme-name {
+		color: var(--fg-muted);
+	}
+	.swatch {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		height: 64px;
+		border-radius: 9px;
+		overflow: hidden;
+		/* A real border (an inset shadow sits under the halves) keeps a white
+		   light half visible on a light card. */
+		border: 1px solid var(--separator);
+	}
+	.half {
+		display: grid;
+		align-content: center;
+		gap: 6px;
+		padding: 0 10px;
+	}
+	.aa {
+		font: 600 17px/1 var(--font);
+	}
+	.bars {
+		display: grid;
+		gap: 4px;
+	}
+	.bars span {
+		height: 5px;
+		border-radius: 999px;
+	}
+	.bars span:first-child {
+		width: 70%;
+	}
+	.bars span:last-child {
+		width: 45%;
+	}
+	.theme-name {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 6px;
+		padding: 0 4px;
+		font: var(--text-paragraph-2);
+		font-weight: 500;
+	}
+	.theme-name :global(svg) {
+		color: var(--fg-muted);
+		flex: none;
 	}
 </style>

@@ -314,7 +314,7 @@
 		}
 	}
 	.current .title {
-		color: var(--accent);
+		color: var(--accent-2);
 	}
 	.current .sub {
 		color: var(--system-fill);
@@ -332,7 +332,7 @@
 	.fill {
 		display: block;
 		height: 100%;
-		background: var(--accent);
+		background: var(--accent-2);
 	}
 
 	/* Floating action at the cover's bottom-right corner. */
@@ -348,7 +348,7 @@
 		box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
 		display: grid;
 		place-items: center;
-		color: var(--accent);
+		color: var(--accent-2);
 	}
 	.fab .ring,
 	.fab .glyph {
@@ -371,14 +371,14 @@
 	}
 	.ring .progress {
 		fill: none;
-		stroke: var(--accent);
+		stroke: var(--accent-2);
 		stroke-width: 3;
 		stroke-linecap: round;
 	}
 	.ring-icon,
 	.ring-pct {
 		grid-area: 1 / 1;
-		color: var(--accent);
+		color: var(--accent-2);
 		font: var(--text-caption);
 		font-weight: 700;
 	}
@@ -405,19 +405,19 @@
 		opacity: 1;
 	}
 	.fab.playing {
-		background: var(--accent);
-		color: var(--accent-fg);
+		background: var(--accent-2);
+		color: var(--accent-2-fg);
 	}
-	/* Finished: a solid accent disc with a white check, no ring. */
+	/* Finished: a solid second-tone disc with a check, no ring. */
 	.fab.done {
-		background: var(--accent);
-		color: var(--accent-fg);
+		background: var(--accent-2);
+		color: var(--accent-2-fg);
 	}
 	.fab.done .ring > svg {
 		display: none;
 	}
 	.fab.done .ring-icon {
-		color: var(--accent-fg);
+		color: var(--accent-2-fg);
 	}
 	.ring-icon {
 		width: 100%;

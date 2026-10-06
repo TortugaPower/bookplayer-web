@@ -60,9 +60,15 @@ export async function resolveTier(appUserId: string, fallback: Tier): Promise<Ti
 }
 
 /** Capability gates from the tier table. */
+/**
+ * Every theme is free for now, on any tier. Set to false to lock the themes
+ * marked `locked` in Themes.json again (they then need Plus, Lite or Pro).
+ */
+export const ALL_THEMES_UNLOCKED = true;
+
 export const can = {
 	cloudSync: (t: Tier) => t === Tier.LITE || t === Tier.PRO,
 	streamCloud: (t: Tier) => t === Tier.LITE || t === Tier.PRO,
 	upload: (t: Tier) => t === Tier.PRO,
-	themes: (t: Tier) => t !== Tier.FREE
+	themes: (t: Tier) => ALL_THEMES_UNLOCKED || t !== Tier.FREE
 };

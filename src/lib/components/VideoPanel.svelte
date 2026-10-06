@@ -349,7 +349,7 @@
 	}
 	.fill {
 		height: 100%;
-		background: var(--accent);
+		background: var(--accent-2);
 	}
 	.footer {
 		padding: 10px 14px 12px;

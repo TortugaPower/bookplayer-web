@@ -19,7 +19,8 @@
 	import { mergeFromWire } from '$lib/core/library/repository';
 	import { getFiles } from '$lib/core/storage/files';
 	import { getLocale, setLocale } from '$lib/paraglide/runtime';
-	import { applyPalette, themeByTitle } from '$lib/core/themes';
+	import { applyPalette, usableTheme } from '$lib/core/themes';
+	import { can } from '$lib/core/auth/tier';
 	import { m } from '$lib/paraglide/messages';
 	import logo from '$lib/assets/logo.png';
 
@@ -31,7 +32,7 @@
 		const s = settings.value;
 		const mq = window.matchMedia('(prefers-color-scheme: dark)');
 		const apply = () => {
-			const theme = themeByTitle(s.app_theme);
+			const theme = usableTheme(s.app_theme, can.themes(session.tier));
 			const dark = s.theme_use_system_mode ? mq.matches : s.theme_use_dark_variant;
 			applyPalette(dark ? theme.dark : theme.light, dark);
 		};

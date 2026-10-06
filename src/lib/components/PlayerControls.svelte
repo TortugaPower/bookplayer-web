@@ -130,15 +130,15 @@
 	.play {
 		width: 44px;
 		height: 44px;
-		background: var(--accent);
-		color: var(--accent-fg);
+		background: var(--accent-2);
+		color: var(--accent-2-fg);
 	}
 	.large .play {
 		width: 64px;
 		height: 64px;
 	}
 	.play:hover {
-		color: var(--accent-fg);
+		color: var(--accent-2-fg);
 		filter: brightness(1.08);
 	}
 	.seek {

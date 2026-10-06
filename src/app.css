@@ -52,6 +52,10 @@
 	--fg-muted: var(--secondary);
 	--border: var(--separator);
 	--accent-fg: #ffffff;
+	/* Second tone (what's playing); set per theme by applyPalette. */
+	--accent-2: #d4552a;
+	--accent-2-fg: #ffffff;
+	--accent-2-soft: color-mix(in srgb, var(--accent-2) 16%, transparent);
 	--accent-track: var(--system-fill);
 	--folder: var(--system-fill);
 	--danger: var(--error);

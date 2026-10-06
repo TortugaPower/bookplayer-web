@@ -458,5 +458,6 @@
 	"job_external_update": "Update server progress",
 	"queue_name_servers": "Media servers",
 	"server_unreachable_detail": "Error:",
-	"server_not_found": "No Jellyfin or Audiobookshelf server answered at this address. Check the host, port and any path."
+	"server_not_found": "No Jellyfin or Audiobookshelf server answered at this address. Check the host, port and any path.",
+	"settings_theme_locked": "Locked themes come with BookPlayer Plus, Lite or Pro."
 }

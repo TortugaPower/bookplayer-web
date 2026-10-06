@@ -71,12 +71,13 @@
 	<nav class="crumbs" aria-label={m.detail_breadcrumb_library()}>
 		<a href={resolve('/library')}>{m.detail_breadcrumb_library()}</a>
 		{#each crumbs as c, i (i)}
-			<span aria-hidden="true">›</span><a href={crumbHref(i)}>{c}</a>
+			<span class="sep" aria-hidden="true">›</span><a href={crumbHref(i)}>{c}</a>
 		{/each}
-		<span aria-hidden="true">›</span><span>{book.title}</span>
-		{#if chapter && (s.timeline?.chapters.length ?? 0) > 1}<span aria-hidden="true">›</span><span
-				class="muted">{chapter.title}</span
-			>{/if}
+		<span class="sep" aria-hidden="true">›</span>
+		<span class="here" aria-current="page">{book.title}</span>
+		{#if chapter && (s.timeline?.chapters.length ?? 0) > 1}<span class="sep" aria-hidden="true"
+				>›</span
+			><span class="muted">{chapter.title}</span>{/if}
 	</nav>
 
 	<div class="detail">
@@ -219,20 +220,30 @@
 {/if}
 
 <style>
+	/* Same size as the library and server page titles: earlier steps muted,
+	   the book itself in the title color. */
 	.crumbs {
 		display: flex;
-		align-items: center;
-		gap: 6px;
-		font: var(--text-h4);
-		font-weight: 500;
-		margin: 4px 0 28px;
+		align-items: baseline;
+		gap: 2px 8px;
+		font: var(--text-h2);
+		letter-spacing: var(--tracking-tight);
+		margin: 0 0 24px;
 		flex-wrap: wrap;
+		min-height: var(--control-h);
 	}
 	.crumbs a {
+		color: var(--fg-muted);
 		text-decoration: none;
 	}
 	.crumbs a:hover {
-		text-decoration: underline;
+		color: var(--fg);
+	}
+	.crumbs .sep {
+		color: var(--fg-muted);
+	}
+	.here {
+		color: var(--fg);
 	}
 	.detail {
 		/* Design proportion: player card about 38% of the width, chapters 62%. */
@@ -447,7 +458,7 @@
 	}
 	.current .num,
 	.current .name {
-		color: var(--accent);
+		color: var(--accent-2);
 		font-weight: 600;
 	}
 	.dur {

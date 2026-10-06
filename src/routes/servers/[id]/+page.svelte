@@ -522,11 +522,12 @@
 	.crumb {
 		font: var(--text-h2);
 		letter-spacing: var(--tracking-tight);
+		color: var(--fg-muted);
 		text-decoration: none;
 		white-space: nowrap;
 	}
 	.crumb:hover {
-		text-decoration: underline;
+		color: var(--fg);
 	}
 	.sep {
 		font: var(--text-h2);
