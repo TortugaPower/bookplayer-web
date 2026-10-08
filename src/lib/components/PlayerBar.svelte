@@ -241,7 +241,7 @@
 				{#if s.problem.reason === 'server_missing'}
 					<a
 						class="btn primary"
-						href={resolve('/settings')}
+						href={resolve('/integrations')}
 						onclick={() => {
 							showIntegrations(
 								s.problem?.detail === 'audiobookshelf' ? 'audiobookshelf' : 'jellyfin'

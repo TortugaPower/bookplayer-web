@@ -26,7 +26,11 @@ export default defineConfig(({ mode }) => {
 				project: './project.inlang',
 				outdir: './src/lib/paraglide',
 				emitTsDeclarations: true,
-				strategy: ['localStorage', 'preferredLanguage', 'baseLocale']
+				strategy: ['localStorage', 'preferredLanguage', 'baseLocale'],
+				// One layout for dev and builds (the plugin's default differs between
+				// them), so a build never rewrites the files a running dev server
+				// uses. `npm run i18n` compiles with these same settings.
+				outputStructure: 'locale-modules'
 			})
 		],
 		// Tauri expects a fixed port and no HMR overlay stealing focus.

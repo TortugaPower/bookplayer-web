@@ -96,6 +96,19 @@
 	box-sizing: border-box;
 }
 
+/*
+ * No visible scrollbars anywhere (Windows would otherwise draw a permanent
+ * bar). Scrolling still works by wheel, trackpad, keyboard and touch.
+ * `scrollbar-width` covers Chromium/WebView2 and Firefox; the WebKit
+ * pseudo-element covers Safari and the macOS desktop app.
+ */
+* {
+	scrollbar-width: none;
+}
+*::-webkit-scrollbar {
+	display: none;
+}
+
 html,
 body {
 	margin: 0;

@@ -1,0 +1,180 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '../api/client';
+import { ItemType, type LibraryItem, type SyncTask } from '../types';
+
+const MiB = 1024 * 1024;
+
+// S3 and the API, faked: parts S3 holds, and what each call did.
+const s3 = { parts: new Set<number>(), putStatus: [] as (number | null)[], uploads: 0 };
+const calls: string[] = [];
+let completeErrors: (string | null)[] = [];
+let startAnswer: 'started' | 'exists' | 'item_not_found' = 'started';
+const saved: Record<string, unknown>[] = [];
+
+vi.mock('$env/static/public', () => ({ PUBLIC_API_BASE_URL: '', PUBLIC_WEB_APP_URL: '' }));
+vi.mock('../api/library', () => ({
+	libraryApi: {
+		uploadStart: vi.fn(async (b: { partSize: number }) => {
+			calls.push('start');
+			if (startAnswer === 'exists') return { status: 'exists' };
+			if (startAnswer === 'item_not_found')
+				throw new ApiError(404, 'item_not_found', 'no item', null);
+			s3.uploads++;
+			s3.parts.clear();
+			return {
+				status: 'started',
+				uploadId: `up-${s3.uploads}`,
+				partSize: b.partSize,
+				partCount: 0
+			};
+		}),
+		uploadedParts: vi.fn(async () => {
+			calls.push('list');
+			return [...s3.parts].map((partNumber) => ({ partNumber, size: 0 }));
+		}),
+		partUrls: vi.fn(async (b: { partNumbers: number[] }) => {
+			calls.push(`url:${b.partNumbers.join(',')}`);
+			return b.partNumbers.map((n) => ({ partNumber: n, url: `https://s3/${n}` }));
+		}),
+		uploadComplete: vi.fn(async () => {
+			calls.push('complete');
+			const err = completeErrors.shift();
+			if (err) throw new ApiError(409, err, err, null);
+			return { synced: true };
+		})
+	}
+}));
+vi.mock('../net', () => ({
+	resolveApiBase: (b: string) => b,
+	appFetch: vi.fn(async (url: string) => {
+		const n = Number(url.split('/').pop());
+		const status = s3.putStatus.length ? s3.putStatus.shift()! : 200;
+		calls.push(`put:${n}:${status}`);
+		if (status === null) throw new TypeError('network');
+		if (status >= 200 && status < 300) s3.parts.add(n);
+		return new Response(null, { status });
+	})
+}));
+vi.mock('./outbox', async () => {
+	class ParkedError extends Error {}
+	return {
+		ParkedError,
+		saveTaskPayload: vi.fn(async (_id: string, patch: Record<string, unknown>) => {
+			if (!('progress' in patch) || Object.keys(patch).length > 1) saved.push({ ...patch });
+		})
+	};
+});
+
+const { runUpload, REQUESTED_PART_SIZE } = await import('./multipart');
+
+const item = { uuid: 'book-1', type: ItemType.BOOK } as LibraryItem;
+/** A file of `parts` full parts plus a short last one. */
+const fileOf = (parts: number) =>
+	new Blob([new Uint8Array((parts - 1) * REQUESTED_PART_SIZE + MiB)]);
+const task = (payload: Record<string, unknown> = {}) =>
+	({ id: 't1', payload: { uuid: 'book-1', ...payload } }) as unknown as SyncTask;
+
+function deps(file: Blob) {
+	return {
+		readFile: vi.fn(async () => file),
+		markSynced: vi.fn(async () => undefined),
+		reregister: vi.fn(async () => undefined)
+	};
+}
+
+beforeEach(() => {
+	s3.parts.clear();
+	s3.putStatus = [];
+	s3.uploads = 0;
+	calls.length = 0;
+	saved.length = 0;
+	completeErrors = [];
+	startAnswer = 'started';
+});
+
+describe('multipart upload', () => {
+	it('starts, saves its state before any part, sends every part and lets the server confirm', async () => {
+		const d = deps(fileOf(3));
+		await runUpload(task(), item, d);
+		expect(calls[0]).toBe('start');
+		expect(saved[0]).toMatchObject({ uploadId: 'up-1', fileSize: fileOf(3).size });
+		expect([...s3.parts].sort()).toEqual([1, 2, 3]);
+		expect(calls.at(-1)).toBe('complete');
+		expect(d.markSynced).toHaveBeenCalledOnce();
+	});
+
+	it('resumes from the parts S3 holds, never from memory', async () => {
+		s3.uploads = 1;
+		s3.parts = new Set([1, 2]);
+		const f = fileOf(3);
+		await runUpload(
+			task({ uploadId: 'up-1', partSize: REQUESTED_PART_SIZE, fileSize: f.size }),
+			item,
+			deps(f)
+		);
+		expect(calls).not.toContain('start');
+		expect(calls.filter((c) => c.startsWith('put:'))).toEqual(['put:3:200']);
+	});
+
+	it('asks for a new URL when S3 refuses one (403) and resends', async () => {
+		s3.putStatus = [403];
+		await runUpload(task(), item, deps(fileOf(1)));
+		expect(calls.filter((c) => c.startsWith('url:1'))).toHaveLength(2);
+		expect(s3.parts.has(1)).toBe(true);
+	});
+
+	it('restarts when S3 lost the upload (404), counting it', async () => {
+		s3.putStatus = [404];
+		await runUpload(task(), item, deps(fileOf(1)));
+		expect(calls.filter((c) => c === 'start')).toHaveLength(2);
+		expect(saved.some((s) => s.uploadId === null && s.restartCount === 1)).toBe(true);
+	});
+
+	it('resends the gaps when complete reports parts missing', async () => {
+		completeErrors = ['parts_missing'];
+		await runUpload(task(), item, deps(fileOf(2)));
+		expect(calls.filter((c) => c === 'complete')).toHaveLength(2);
+		expect(calls.filter((c) => c === 'start')).toHaveLength(1);
+	});
+
+	it('is done at once when S3 already holds the file', async () => {
+		startAnswer = 'exists';
+		const d = deps(fileOf(2));
+		await runUpload(task(), item, d);
+		expect(calls).toEqual(['start']);
+		expect(d.markSynced).toHaveBeenCalledOnce();
+	});
+
+	it('forgets a held upload whose file changed size, without counting a restart', async () => {
+		await runUpload(
+			task({ uploadId: 'old', partSize: REQUESTED_PART_SIZE, fileSize: 123, restartCount: 2 }),
+			item,
+			deps(fileOf(1))
+		);
+		expect(saved[0]).toMatchObject({ uploadId: null, restartCount: 2 });
+		expect(calls[0]).toBe('start');
+	});
+
+	it('parks after the restart budget of 3', async () => {
+		s3.putStatus = [404, 404, 404, 404];
+		await expect(runUpload(task(), item, deps(fileOf(1)))).rejects.toThrow(/NoSuchUpload/);
+		expect(calls.filter((c) => c === 'start')).toHaveLength(4);
+		expect(saved.at(-1)).toMatchObject({ uploadId: null, restartCount: 0 });
+	});
+
+	it('re-registers a book the server no longer has, once per session', async () => {
+		startAnswer = 'item_not_found';
+		const d = deps(fileOf(1));
+		const other = { ...item, uuid: 'book-2' };
+		await runUpload(task(), other, d);
+		await runUpload(task(), other, d);
+		expect(d.reregister).toHaveBeenCalledOnce();
+	});
+
+	it('drops an empty file and parks one over 10 GiB', async () => {
+		await runUpload(task(), item, deps(new Blob([])));
+		expect(calls).toEqual([]);
+		const huge = { size: 10 * 1024 * MiB + 1 } as Blob;
+		await expect(runUpload(task(), item, deps(huge))).rejects.toThrow(/file_too_large/);
+	});
+});

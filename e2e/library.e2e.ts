@@ -33,7 +33,8 @@ test('import a local file, see it in the library, and play it', async ({ page })
 	]);
 	const importDialog = page.getByRole('dialog', { name: 'Import' });
 	await expect(importDialog).toBeVisible();
-	await importDialog.getByRole('button', { name: 'Import files' }).click();
+	await importDialog.getByRole('button', { name: /^Import \d+ files?$/ }).click();
+	await expect(importDialog).toBeHidden();
 
 	// Natural order: "Chapter 2" before "Chapter 10".
 	const rows = page.getByRole('list').getByRole('listitem');
@@ -78,13 +79,14 @@ test('select mode moves items into a folder', async ({ page }) => {
 		.setInputFiles([{ name: 'Dune.wav', mimeType: 'audio/wav', buffer: makeWav() }]);
 	await page
 		.getByRole('dialog', { name: 'Import' })
-		.getByRole('button', { name: 'Import files' })
+		.getByRole('button', { name: /^Import \d+ files?$/ })
 		.click();
+	await expect(page.getByRole('dialog', { name: 'Import' })).toBeHidden();
 	await expect(page.getByRole('list').getByRole('listitem')).toHaveCount(2);
 
 	await page.getByRole('button', { name: 'Select' }).click();
 	await page.getByRole('button', { name: /^Dune,/ }).click();
-	await expect(page.getByRole('heading', { name: '1 Selected' })).toBeVisible();
+	await expect(page.getByText('1 Selected', { exact: true })).toBeVisible();
 	await page.getByRole('button', { name: 'Move' }).click();
 	await page
 		.getByRole('dialog', { name: 'Select a Folder' })
@@ -110,8 +112,9 @@ test('edit changes the title and artwork, and both survive a reload', async ({ p
 		.setInputFiles([{ name: 'Draft.wav', mimeType: 'audio/wav', buffer: makeWav() }]);
 	await page
 		.getByRole('dialog', { name: 'Import' })
-		.getByRole('button', { name: 'Import files' })
+		.getByRole('button', { name: /^Import \d+ files?$/ })
 		.click();
+	await expect(page.getByRole('dialog', { name: 'Import' })).toBeHidden();
 
 	await page.getByRole('button', { name: 'Select' }).click();
 	await page.getByRole('button', { name: /^Draft,/ }).click();
@@ -146,8 +149,9 @@ test('a missing file is reported, playback moves on, and adding the file plays i
 	]);
 	await page
 		.getByRole('dialog', { name: 'Import' })
-		.getByRole('button', { name: 'Import files' })
+		.getByRole('button', { name: /^Import \d+ files?$/ })
 		.click();
+	await expect(page.getByRole('dialog', { name: 'Import' })).toBeHidden();
 	await expect(page.getByRole('list').getByRole('listitem')).toHaveCount(2);
 
 	// Remove Alpha's bytes from the browser's private file system behind the app's back.
@@ -195,8 +199,9 @@ test('editing the playing book updates the player and survives the next progress
 		.setInputFiles([{ name: 'Draft.wav', mimeType: 'audio/wav', buffer: makeWav(120) }]);
 	await page
 		.getByRole('dialog', { name: 'Import' })
-		.getByRole('button', { name: 'Import files' })
+		.getByRole('button', { name: /^Import \d+ files?$/ })
 		.click();
+	await expect(page.getByRole('dialog', { name: 'Import' })).toBeHidden();
 	await page.getByRole('button', { name: /^Draft,/ }).click();
 	const bar = page.getByRole('region', { name: 'BookPlayer' });
 	await bar.getByRole('button', { name: 'Pause' }).waitFor();
@@ -233,8 +238,9 @@ test('the play button on a folder starts its first book without opening it', asy
 	]);
 	await page
 		.getByRole('dialog', { name: 'Import' })
-		.getByRole('button', { name: 'Import files' })
+		.getByRole('button', { name: /^Import \d+ files?$/ })
 		.click();
+	await expect(page.getByRole('dialog', { name: 'Import' })).toBeHidden();
 	await page.getByRole('link', { name: 'Back' }).click();
 
 	const folderCard = page.locator('li.card-item', { hasText: 'Series' });
@@ -258,8 +264,9 @@ test('a book moved into a folder still plays from inside the folder', async ({ p
 		.setInputFiles([{ name: 'Moved.wav', mimeType: 'audio/wav', buffer: makeWav() }]);
 	await page
 		.getByRole('dialog', { name: 'Import' })
-		.getByRole('button', { name: 'Import files' })
+		.getByRole('button', { name: /^Import \d+ files?$/ })
 		.click();
+	await expect(page.getByRole('dialog', { name: 'Import' })).toBeHidden();
 
 	await page.getByRole('button', { name: 'Select' }).click();
 	await page.getByRole('button', { name: /^Moved,/ }).click();
@@ -288,8 +295,9 @@ test('a video book shows the floating panel; closing it keeps playing; the book 
 		.setInputFiles([{ name: 'Lecture.webm', mimeType: 'audio/wav', buffer: makeWav(30) }]);
 	await page
 		.getByRole('dialog', { name: 'Import' })
-		.getByRole('button', { name: 'Import files' })
+		.getByRole('button', { name: /^Import \d+ files?$/ })
 		.click();
+	await expect(page.getByRole('dialog', { name: 'Import' })).toBeHidden();
 	await expect(page.getByRole('button', { name: /^Lecture,.*Video/ })).toBeVisible();
 
 	await page.getByRole('button', { name: /^Lecture,/ }).click();
@@ -325,8 +333,9 @@ test('expand turns the area above the bar into the video and Escape returns to t
 		.setInputFiles([{ name: 'Talk.webm', mimeType: 'audio/wav', buffer: makeWav(30) }]);
 	await page
 		.getByRole('dialog', { name: 'Import' })
-		.getByRole('button', { name: 'Import files' })
+		.getByRole('button', { name: /^Import \d+ files?$/ })
 		.click();
+	await expect(page.getByRole('dialog', { name: 'Import' })).toBeHidden();
 	await page.getByRole('button', { name: /^Talk,/ }).click();
 	const panel = page.getByRole('region', { name: 'Video' });
 	await expect(panel).toBeVisible();

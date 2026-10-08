@@ -22,7 +22,6 @@
 	import { parentPath } from '$lib/core/paths';
 	import { toast } from '$lib/components/toast.svelte';
 	import { m } from '$lib/paraglide/messages';
-	import { showIntegrations } from '$lib/state/integrations.svelte';
 	import { tick } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
 
@@ -217,9 +216,58 @@
 		onFiles(e.dataTransfer?.files ?? null);
 	}}
 >
+	<header class="head">
+		<div class="crumbs">
+			{#if folderPath}
+				<a class="back" href={pathHref(parentPath(folderPath))} aria-label={m.library_back()}
+					><Icon name="back" /></a
+				>
+			{/if}
+			<h1 class="page-title">{library.folder?.title ?? m.library_root()}</h1>
+		</div>
+		<div class="actions">
+			{#if !selecting}
+				<div class="add-wrap">
+					<button
+						type="button"
+						class="btn primary add"
+						aria-haspopup="menu"
+						aria-expanded={addMenu}
+						onclick={() => (addMenu = !addMenu)}
+						><Icon name="plus" size={18} />{m.library_add()}</button
+					>
+					{#if addMenu}
+						<div class="add-menu" role="menu">
+							<button
+								type="button"
+								role="menuitem"
+								onclick={() => {
+									addMenu = false;
+									fileInput?.click();
+								}}><Icon name="upload" size={18} />{m.library_add_from_computer()}</button
+							>
+							{#each servers as c (c.id)}
+								<a role="menuitem" href={resolve('/servers/[id]', { id: c.id })}
+									><ServerIcon kind={c.kind} size={26} />{m.library_add_from_server({
+										name: c.name
+									})}</a
+								>
+							{/each}
+							<hr />
+							<a role="menuitem" href={resolve('/integrations')}
+								><Icon name="plus" size={18} />{m.library_connect_server()}</a
+							>
+						</div>
+					{/if}
+				</div>
+			{/if}
+		</div>
+	</header>
+	<!-- Selection swaps the filter row for the selection bar; both rows keep
+	     their height, so the grid never jumps. -->
 	{#if selecting}
-		<header class="head">
-			<h1 class="page-title" aria-live="polite">{m.library_selected({ count: selected.size })}</h1>
+		<div class="toolbar selection">
+			<span class="count" aria-live="polite">{m.library_selected({ count: selected.size })}</span>
 			<div class="actions">
 				<button
 					type="button"
@@ -258,53 +306,8 @@
 					}}>{m.library_done()}</button
 				>
 			</div>
-		</header>
+		</div>
 	{:else}
-		<header class="head">
-			<div class="crumbs">
-				{#if folderPath}
-					<a class="back" href={pathHref(parentPath(folderPath))} aria-label={m.library_back()}
-						><Icon name="back" /></a
-					>
-				{/if}
-				<h1 class="page-title">{library.folder?.title ?? m.library_root()}</h1>
-			</div>
-			<div class="actions">
-				<div class="add-wrap">
-					<button
-						type="button"
-						class="btn primary add"
-						aria-haspopup="menu"
-						aria-expanded={addMenu}
-						onclick={() => (addMenu = !addMenu)}
-						><Icon name="plus" size={18} />{m.library_add()}</button
-					>
-					{#if addMenu}
-						<div class="add-menu" role="menu">
-							<button
-								type="button"
-								role="menuitem"
-								onclick={() => {
-									addMenu = false;
-									fileInput?.click();
-								}}><Icon name="upload" size={18} />{m.library_add_from_computer()}</button
-							>
-							{#each servers as c (c.id)}
-								<a role="menuitem" href={resolve('/servers/[id]', { id: c.id })}
-									><ServerIcon kind={c.kind} size={26} />{m.library_add_from_server({
-										name: c.name
-									})}</a
-								>
-							{/each}
-							<hr />
-							<a role="menuitem" href={resolve('/settings')} onclick={() => showIntegrations()}
-								><Icon name="plus" size={18} />{m.library_connect_server()}</a
-							>
-						</div>
-					{/if}
-				</div>
-			</div>
-		</header>
 		<div class="toolbar">
 			<div class="chips" role="group" aria-label={m.library_sort()}>
 				<button
@@ -688,5 +691,12 @@
 		height: 1px;
 		background: var(--border);
 		margin: 4px 8px;
+	}
+	.selection {
+		min-height: var(--control-h);
+	}
+	.count {
+		font: var(--text-h4);
+		font-variant-numeric: tabular-nums;
 	}
 </style>

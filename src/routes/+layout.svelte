@@ -22,7 +22,7 @@
 	import { applyPalette, usableTheme } from '$lib/core/themes';
 	import { can } from '$lib/core/auth/tier';
 	import { m } from '$lib/paraglide/messages';
-	import logo from '$lib/assets/logo.png';
+	import AppIcon from '$lib/components/AppIcon.svelte';
 
 	let { children } = $props();
 
@@ -122,7 +122,7 @@
 <div class="shell" class:with-player={hasPlayer}>
 	<header class="top">
 		<a class="brand" href={resolve('/library')}>
-			<img src={logo} alt="" width="32" height="32" />
+			<AppIcon size={32} />
 			<span>{m.app_name()}</span>
 		</a>
 		<nav aria-label={m.app_name()}>
@@ -131,6 +131,11 @@
 			>
 			<a href={resolve('/settings')} aria-current={path === '/settings' ? 'page' : undefined}
 				><Icon name="settings" size={20} /><span>{m.nav_settings()}</span></a
+			>
+			<a
+				href={resolve('/integrations')}
+				aria-current={path === '/integrations' ? 'page' : undefined}
+				><Icon name="plug" size={20} /><span>{m.nav_integrations()}</span></a
 			>
 			{#if session.signedIn}
 				<a href={resolve('/account')} aria-current={path === '/account' ? 'page' : undefined}
@@ -221,9 +226,6 @@
 		text-decoration: none;
 		font: var(--text-h4);
 		font-weight: 700;
-	}
-	.brand img {
-		border-radius: 8px;
 	}
 	nav {
 		display: flex;

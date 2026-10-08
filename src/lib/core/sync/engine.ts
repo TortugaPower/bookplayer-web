@@ -26,6 +26,7 @@ import {
 } from '../integrations/external';
 import * as repo from '../library/repository';
 import { audioRead } from '../library/audio';
+import { runUpload } from './multipart';
 import {
 	ACCOUNTLESS_QUEUES,
 	configureOutbox,
@@ -195,7 +196,7 @@ async function handleTask(task: SyncTask): Promise<void> {
 		case 'upload_metadata':
 			return uploadMetadata(task);
 		case 'upload_file':
-			return uploadFile(String(task.payload.uuid));
+			return uploadFile(task);
 		case 'upload_artwork':
 			return uploadArtwork(String(task.payload.uuid));
 		case 'move':
@@ -320,10 +321,11 @@ async function matchUuids(items: Record<string, string>): Promise<void> {
 async function uploadMetadata(task: SyncTask): Promise<void> {
 	const item = await repo.getItem(String(task.payload.uuid));
 	if (!item) return;
-	const res = await libraryApi.uploadMetadata(repo.toWire(item));
-	const url = res.content?.url;
+	// The registration's single presigned URL is for old clients; files go
+	// through the multipart upload instead.
+	await libraryApi.uploadMetadata(repo.toWire(item));
 	if (task.payload.withFile && item.type === ItemType.BOOK) {
-		await enqueue('upload_file', { uuid: item.uuid, url }, `upload_file:${item.uuid}`);
+		await enqueue('upload_file', { uuid: item.uuid }, `upload_file:${item.uuid}`);
 	} else if (item.type !== ItemType.BOOK) {
 		await repo.putItem({ ...item, synced: true });
 	}
@@ -332,18 +334,20 @@ async function uploadMetadata(task: SyncTask): Promise<void> {
 	}
 }
 
-async function uploadFile(uuid: string): Promise<void> {
-	const item = await repo.getItem(uuid);
-	if (!item) return;
-	const file = await audioRead(item);
-	if (!file) return;
-	// Always fetch a fresh presigned PUT; the one from upload_metadata may have expired.
-	const res = await libraryApi.uploadMetadata(repo.toWire(item));
-	const url = res.content?.url;
-	if (!url) throw new Error('No presigned URL for file upload');
-	await putPresigned(url, file, file.type || mimeFor(item.relativePath));
-	await libraryApi.update({ uuid: item.uuid, relativePath: item.relativePath, synced: true });
-	await repo.putItem({ ...item, synced: true });
+/** Multipart upload to S3 (sync/multipart.ts); the server confirms with `complete`. */
+async function uploadFile(task: SyncTask): Promise<void> {
+	const item = await repo.getItem(String(task.payload.uuid));
+	if (!item || item.type !== ItemType.BOOK) return;
+	// PRO only; a tier that lapsed drops the task.
+	if (!can.upload(await currentTier())) return;
+	await runUpload(task, item, {
+		readFile: (i) => audioRead(i),
+		markSynced: async (i) => {
+			const fresh = (await repo.getItem(i.uuid)) ?? i;
+			await repo.putItem({ ...fresh, synced: true });
+		},
+		reregister: (i) => queueUploadMetadata(i, { withFile: true, withArtwork: true })
+	});
 }
 
 async function uploadArtwork(uuid: string): Promise<void> {

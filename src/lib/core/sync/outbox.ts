@@ -11,6 +11,27 @@ import type { JobType, QueueKey, SyncTask } from '../types';
 
 export type TaskHandler = (task: SyncTask) => Promise<void>;
 
+/**
+ * Thrown by a handler to park its task: it stays listed as failed and is not
+ * retried until the user presses Retry (an upload past its restart budget, a
+ * file too large to back up).
+ */
+export class ParkedError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'ParkedError';
+	}
+}
+
+/** Merge into a running task's payload, so state survives a failure or a reload. */
+export async function saveTaskPayload(id: string, patch: Record<string, unknown>): Promise<void> {
+	const store = await getStore();
+	const row = await store.get<SyncTask>('sync_tasks', id);
+	if (!row) return;
+	await store.put('sync_tasks', { ...row, payload: { ...row.payload, ...patch } });
+	await notify();
+}
+
 type Listener = (pending: number) => void;
 const listeners = new Set<Listener>();
 export function onOutboxChange(l: Listener): () => void {
@@ -88,9 +109,18 @@ export async function removeTask(id: string): Promise<void> {
 }
 
 /** Skip any retry backoff and start every queue that has work. */
+/** Skip any retry backoff, un-park failed tasks, and start every queue that has work. */
 export function wakeQueues(): void {
-	for (const w of wakers.values()) w();
-	for (const q of QUEUES) void kick(q);
+	void (async () => {
+		const store = await getStore();
+		const parked = await store.getByIndex<SyncTask>('sync_tasks', 'status', 'FAILED');
+		await store.putMany(
+			'sync_tasks',
+			parked.map((t) => ({ ...t, status: 'PENDING' as const }))
+		);
+		for (const w of wakers.values()) w();
+		for (const q of QUEUES) void kick(q);
+	})();
 }
 let counter = 0;
 
@@ -242,8 +272,20 @@ async function kick(queue: QueueKey): Promise<void> {
 			} catch (err) {
 				const message = err instanceof Error ? err.message : String(err);
 				console.warn(`[outbox] ${task.jobType} failed: ${message}`);
+				// The handler may have saved state into the payload while running: keep it.
+				const latest = (await store.get<SyncTask>('sync_tasks', task.id)) ?? task;
+				if (err instanceof ParkedError) {
+					await store.put('sync_tasks', {
+						...latest,
+						status: 'FAILED',
+						errorMessage: message,
+						attempts: task.attempts + 1
+					});
+					await notify();
+					continue;
+				}
 				await store.put('sync_tasks', {
-					...task,
+					...latest,
 					status: 'PENDING',
 					errorMessage: message,
 					attempts: task.attempts + 1

@@ -105,7 +105,7 @@ async function mockJellyfin(page: Page, seen: { auth: string[]; progress: unknow
 }
 
 async function addServer(page: Page, password = 'right') {
-	await page.goto('/settings');
+	await page.goto('/integrations');
 	await page.getByRole('button', { name: 'Add connection' }).click();
 	await page.getByRole('menuitem', { name: /Jellyfin server/ }).click();
 	const sheet = page.getByRole('dialog', { name: 'Add a server' });
@@ -182,7 +182,7 @@ test('add a Jellyfin server, browse it, download a book and play it', async ({ p
 
 test('Quick Connect shows the code from the server', async ({ page }) => {
 	await mockJellyfin(page, { auth: [], progress: [] });
-	await page.goto('/settings');
+	await page.goto('/integrations');
 	await page.getByRole('button', { name: 'Add connection' }).click();
 	await page.getByRole('menuitem', { name: /Jellyfin server/ }).click();
 	const sheet = page.getByRole('dialog', { name: 'Add a server' });
@@ -196,7 +196,7 @@ test('Quick Connect shows the code from the server', async ({ page }) => {
 
 test('an unreachable server explains why and how to fix it', async ({ page }) => {
 	await page.route('https://down.example.test/**', (r) => r.abort());
-	await page.goto('/settings');
+	await page.goto('/integrations');
 	await page.getByRole('button', { name: 'Add connection' }).click();
 	await page.getByRole('menuitem', { name: /Audiobookshelf server/ }).click();
 	const sheet = page.getByRole('dialog', { name: 'Add a server' });
@@ -234,7 +234,7 @@ test('picking the wrong server type switches to the right one', async ({ page })
 			});
 		return route.fulfill({ status: 404, headers: CORS_HEADERS, body: '<pre>Cannot GET</pre>' });
 	});
-	await page.goto('/settings');
+	await page.goto('/integrations');
 	await page.getByRole('button', { name: 'Add connection' }).click();
 	await page.getByRole('menuitem', { name: /Jellyfin server/ }).click();
 	const sheet = page.getByRole('dialog', { name: 'Add a server' });

@@ -16,6 +16,7 @@ import {
 } from './session';
 import { resolveTier } from './tier';
 import { clearOutbox, wakeQueues } from '../sync/outbox';
+import { cancelUploads } from '../sync/multipart';
 import { requestIdentifiersSync, requestPreferences } from '../sync/engine';
 
 type Listener = (account: Account | null) => void;
@@ -126,6 +127,7 @@ export const auth = {
 
 	/** Sign out: clear the token, account, outbox and cloud-only rows. Local files stay. */
 	async logout(): Promise<void> {
+		cancelUploads();
 		clearToken();
 		await clearAccount();
 		await clearOutbox();

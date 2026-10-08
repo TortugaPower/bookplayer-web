@@ -108,7 +108,7 @@
 		servers = await listServers();
 		const c = await getConnection(serverId);
 		if (!c || !isServerKind(c.kind)) {
-			await goto(resolve('/settings'));
+			await goto(resolve('/integrations'));
 			return;
 		}
 		server = c;
@@ -274,11 +274,37 @@
 <svelte:head><title>{server?.name ?? m.server_browse()} · {m.app_name()}</title></svelte:head>
 
 <div class="library">
+	<header class="head">
+		<!-- Breadcrumb in the title row, like the book page: Library › server. -->
+		<nav class="crumbs" aria-label={m.detail_breadcrumb_library()}>
+			<a class="crumb" href={resolve('/library')}>{m.detail_breadcrumb_library()}</a>
+			<span class="sep" aria-hidden="true">›</span>
+			{#if server}
+				<label class="title-switch">
+					<ServerIcon kind={server.kind} size={34} />
+					<select
+						class="page-title"
+						value={server.id}
+						aria-label={m.server_switch()}
+						onchange={(e) =>
+							goto(resolve('/servers/[id]', { id: (e.target as HTMLSelectElement).value }))}
+					>
+						{#each servers as s (s.id)}<option value={s.id}>{s.name}</option>{/each}
+					</select>
+				</label>
+			{/if}
+		</nav>
+		<div class="actions">
+			{#if working && !selecting}<span class="muted">{working}</span>{/if}
+		</div>
+	</header>
+
+	<!-- Selection swaps the filter row for the selection bar, as in the library. -->
 	{#if selecting}
-		<header class="head">
-			<h1 class="page-title" aria-live="polite">
-				{working ?? m.library_selected({ count: selected.size })}
-			</h1>
+		<div class="toolbar selection">
+			<span class="count" aria-live="polite"
+				>{working ?? m.library_selected({ count: selected.size })}</span
+			>
 			<div class="actions">
 				<button
 					type="button"
@@ -302,111 +328,86 @@
 				>
 				<button type="button" class="btn done" onclick={stopSelecting}>{m.library_done()}</button>
 			</div>
-		</header>
+		</div>
 	{:else}
-		<header class="head">
-			<!-- Breadcrumb in the title row, like the book page: Library › server. -->
-			<nav class="crumbs" aria-label={m.detail_breadcrumb_library()}>
-				<a class="crumb" href={resolve('/library')}>{m.detail_breadcrumb_library()}</a>
-				<span class="sep" aria-hidden="true">›</span>
-				{#if server}
-					<label class="title-switch">
-						<ServerIcon kind={server.kind} size={34} />
+		<div class="toolbar">
+			<div class="chips">
+				<button
+					type="button"
+					class="btn chip"
+					aria-pressed={tab === 'books'}
+					onclick={() => (tab = 'books')}>{m.server_tab_books()}</button
+				>
+				<button
+					type="button"
+					class="btn chip"
+					aria-pressed={tab === 'authors'}
+					onclick={() => (tab = 'authors')}>{m.server_tab_authors()}</button
+				>
+				{#if authorFilter && tab === 'books'}
+					<button
+						type="button"
+						class="btn chip"
+						aria-pressed="true"
+						onclick={() => (authorFilter = null)}
+						>{authorFilter} <Icon name="close" size={14} /></button
+					>
+				{/if}
+				{#if libraries.length > 1}
+					<label class="btn chip lib">
+						<span class="visually-hidden">{m.server_switch_library()}</span>
 						<select
-							class="page-title"
-							value={server.id}
-							aria-label={m.server_switch()}
-							onchange={(e) =>
-								goto(resolve('/servers/[id]', { id: (e.target as HTMLSelectElement).value }))}
+							value={libraryId}
+							onchange={(e) => switchLibrary((e.target as HTMLSelectElement).value)}
 						>
-							{#each servers as s (s.id)}<option value={s.id}>{s.name}</option>{/each}
+							{#each libraries as l (l.id)}<option value={l.id}>{l.name}</option>{/each}
 						</select>
 					</label>
 				{/if}
-			</nav>
-			<div class="actions">
-				{#if working}<span class="muted">{working}</span>{/if}
 			</div>
-		</header>
-	{/if}
-
-	<div class="toolbar">
-		<div class="chips">
-			<button
-				type="button"
-				class="btn chip"
-				aria-pressed={tab === 'books'}
-				onclick={() => (tab = 'books')}>{m.server_tab_books()}</button
-			>
-			<button
-				type="button"
-				class="btn chip"
-				aria-pressed={tab === 'authors'}
-				onclick={() => (tab = 'authors')}>{m.server_tab_authors()}</button
-			>
-			{#if authorFilter && tab === 'books'}
-				<button
-					type="button"
-					class="btn chip"
-					aria-pressed="true"
-					onclick={() => (authorFilter = null)}
-					>{authorFilter} <Icon name="close" size={14} /></button
-				>
-			{/if}
-			{#if libraries.length > 1}
-				<label class="btn chip lib">
-					<span class="visually-hidden">{m.server_switch_library()}</span>
-					<select
-						value={libraryId}
-						onchange={(e) => switchLibrary((e.target as HTMLSelectElement).value)}
+			<div class="tools">
+				{#if searching || query}
+					<label class="search">
+						<Icon name="search" size={20} />
+						<input
+							type="search"
+							bind:value={query}
+							placeholder={m.server_search()}
+							aria-label={m.server_search()}
+							onblur={() => {
+								if (!query.trim()) searching = false;
+							}}
+							onkeydown={(e) => {
+								if (e.key === 'Escape') {
+									query = '';
+									searching = false;
+								}
+							}}
+						/>
+					</label>
+				{:else}
+					<button
+						type="button"
+						class="plain"
+						onclick={async () => {
+							searching = true;
+							await tick();
+							document.querySelector<HTMLInputElement>('.search input')?.focus();
+						}}
+						aria-label={m.server_search()}><Icon name="search" size={24} /></button
 					>
-						{#each libraries as l (l.id)}<option value={l.id}>{l.name}</option>{/each}
-					</select>
-				</label>
-			{/if}
+				{/if}
+				{#if tab === 'books'}
+					<button
+						type="button"
+						class="btn chip"
+						onclick={() => (selecting = true)}
+						disabled={books.length === 0}>{m.library_select()}</button
+					>
+				{/if}
+			</div>
 		</div>
-		<div class="tools">
-			{#if searching || query}
-				<label class="search">
-					<Icon name="search" size={20} />
-					<input
-						type="search"
-						bind:value={query}
-						placeholder={m.server_search()}
-						aria-label={m.server_search()}
-						onblur={() => {
-							if (!query.trim()) searching = false;
-						}}
-						onkeydown={(e) => {
-							if (e.key === 'Escape') {
-								query = '';
-								searching = false;
-							}
-						}}
-					/>
-				</label>
-			{:else}
-				<button
-					type="button"
-					class="plain"
-					onclick={async () => {
-						searching = true;
-						await tick();
-						document.querySelector<HTMLInputElement>('.search input')?.focus();
-					}}
-					aria-label={m.server_search()}><Icon name="search" size={24} /></button
-				>
-			{/if}
-			{#if tab === 'books' && !selecting}
-				<button
-					type="button"
-					class="btn chip"
-					onclick={() => (selecting = true)}
-					disabled={books.length === 0}>{m.library_select()}</button
-				>
-			{/if}
-		</div>
-	</div>
+	{/if}
 
 	{#if problem === 'expired'}
 		<div class="notice">
@@ -706,5 +707,12 @@
 	.sub {
 		color: var(--fg-muted);
 		font: var(--text-paragraph-2);
+	}
+	.selection {
+		min-height: var(--control-h);
+	}
+	.count {
+		font: var(--text-h4);
+		font-variant-numeric: tabular-nums;
 	}
 </style>

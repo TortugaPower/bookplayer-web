@@ -77,8 +77,14 @@ async function request<T>(
 		}
 	}
 	if (!res.ok) {
-		const obj = (parsed ?? {}) as { message?: string; code?: string };
-		throw new ApiError(res.status, obj.code ?? null, obj.message ?? `HTTP ${res.status}`, parsed);
+		// Error bodies are `{message, error?}`; older routes used `code`.
+		const obj = (parsed ?? {}) as { message?: string; error?: string; code?: string };
+		throw new ApiError(
+			res.status,
+			obj.error ?? obj.code ?? null,
+			obj.message ?? `HTTP ${res.status}`,
+			parsed
+		);
 	}
 	return parsed as T;
 }

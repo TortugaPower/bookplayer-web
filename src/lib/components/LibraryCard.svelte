@@ -66,11 +66,6 @@
 		`${title}, ${subtitle}, ${formatDuration(item.duration)}${stateLabel ? ', ' + stateLabel : ''}`
 	);
 
-	// Progress ring geometry in a 56-unit viewBox; the SVG scales with the button.
-	const R = 25;
-	const C = 2 * Math.PI * R;
-	const dash = $derived(C * (1 - Math.min(1, Math.max(0, item.percentCompleted))));
-
 	async function action(e: MouseEvent) {
 		e.stopPropagation();
 		if (isFolder) onplayfolder?.(item);
@@ -114,7 +109,13 @@
 			</div>
 		</div>
 		<div class="text">
-			<div class="duration">{formatDuration(item.duration)}</div>
+			<div class="duration">
+				{formatDuration(
+					item.duration
+				)}{#if settings.value.show_progress_percentage && playable && pct > 0}<span class="pct">
+						· {pct}%</span
+					>{/if}
+			</div>
 			<div class="title">{title}</div>
 			<div class="sub">{subtitle}</div>
 		</div>
@@ -124,40 +125,24 @@
 	</button>
 
 	{#if (playable || onplayfolder) && !selectable}
-		<!-- Idle: progress ring. Hover: play. Playing: pause. Folders: play on hover only. -->
+		<!-- Idle: hidden (the bottom bar shows progress). Hover: play. Current: play/pause. Finished: a check. -->
 		<button
 			type="button"
 			class="fab"
 			class:playing={isPlaying}
 			class:active={isCurrent}
 			class:done={item.isFinished && !isCurrent && !isFolder}
-			class:empty={isFolder || (pct === 0 && !item.isFinished && !isCurrent)}
+			class:empty={isFolder || (!item.isFinished && !isCurrent)}
 			onclick={action}
 			aria-label={isPlaying ? m.player_pause() : m.player_play()}
 		>
-			<span class="ring" aria-hidden="true">
-				<svg viewBox="0 0 56 56">
-					<circle cx="28" cy="28" r={R} class="track" />
-					<circle
-						cx="28"
-						cy="28"
-						r={R}
-						class="progress"
-						stroke-dasharray={C}
-						stroke-dashoffset={dash}
-						transform="rotate(-90 28 28)"
-					/>
-				</svg>
-				{#if item.isFinished}
-					<span class="ring-icon">
-						<svg viewBox="0 0 24 24" class="check-glyph" aria-hidden="true">
-							<path d="M5 12.5l4.6 4.6L19 7.6" />
-						</svg>
-					</span>
-				{:else if settings.value.show_progress_percentage && pct > 0}
-					<span class="ring-pct">{pct}%</span>
-				{/if}
-			</span>
+			{#if item.isFinished}
+				<span class="ring" aria-hidden="true">
+					<svg viewBox="0 0 24 24" class="check-glyph" aria-hidden="true">
+						<path d="M5 12.5l4.6 4.6L19 7.6" />
+					</svg>
+				</span>
+			{/if}
 			<span class="glyph" aria-hidden="true">
 				<Icon name={isPlaying ? 'pause' : 'play'} size={22} />
 			</span>
@@ -359,29 +344,6 @@
 		height: 100%;
 		transition: opacity 0.12s;
 	}
-	.ring > svg {
-		grid-area: 1 / 1;
-		width: 100%;
-		height: 100%;
-	}
-	.ring .track {
-		fill: none;
-		stroke: var(--separator);
-		stroke-width: 3;
-	}
-	.ring .progress {
-		fill: none;
-		stroke: var(--accent-2);
-		stroke-width: 3;
-		stroke-linecap: round;
-	}
-	.ring-icon,
-	.ring-pct {
-		grid-area: 1 / 1;
-		color: var(--accent-2);
-		font: var(--text-caption);
-		font-weight: 700;
-	}
 	.fab .glyph {
 		opacity: 0;
 	}
@@ -395,7 +357,7 @@
 	.fab.active .glyph {
 		opacity: 1;
 	}
-	/* No progress yet: nothing shows until the card is hovered or focused. */
+	/* Progress shows in the bottom bar; the button appears on hover or focus. */
 	.fab.empty {
 		opacity: 0;
 		transition: opacity 0.12s;
@@ -408,22 +370,10 @@
 		background: var(--accent-2);
 		color: var(--accent-2-fg);
 	}
-	/* Finished: a solid second-tone disc with a check, no ring. */
+	/* Finished: a solid second-tone disc with a check. */
 	.fab.done {
 		background: var(--accent-2);
 		color: var(--accent-2-fg);
-	}
-	.fab.done .ring > svg {
-		display: none;
-	}
-	.fab.done .ring-icon {
-		color: var(--accent-2-fg);
-	}
-	.ring-icon {
-		width: 100%;
-		height: 100%;
-		display: grid;
-		place-items: center;
 	}
 	.check-glyph {
 		width: 60%;

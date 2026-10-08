@@ -5,7 +5,11 @@
 	import { auth } from '$lib/core/auth/service';
 	import { passkeysSupported } from '$lib/core/auth/webauthn';
 	import { googleConfigured, renderGoogleButton } from '$lib/core/auth/google';
-	import { appleConfigured, signInWithApplePopup } from '$lib/core/auth/apple';
+	import {
+		appleConfigured,
+		signInWithApplePopup,
+		AppleSignInCancelled
+	} from '$lib/core/auth/apple';
 	import { ApiError } from '$lib/core/api/client';
 	import { isTauri } from '$lib/core/platform';
 	import { buildHandoffUrl } from '$lib/core/auth/handoff';
@@ -13,7 +17,8 @@
 	import { loadAccount, loadToken } from '$lib/core/auth/session';
 	import { session } from '$lib/state/session.svelte';
 	import { m } from '$lib/paraglide/messages';
-	import logo from '$lib/assets/logo.png';
+	import AppIcon from '$lib/components/AppIcon.svelte';
+	import Icon from '$lib/components/Icon.svelte';
 
 	let email = $state('');
 	let code = $state('');
@@ -84,9 +89,9 @@
 			await auth.signInWithApple(idToken);
 			await afterSignIn();
 		} catch (err) {
-			// Apple reports a closed popup as an error; that is not worth a message.
-			const msg = err instanceof Error ? err.message : String(err);
-			if (!/popup_closed|user_cancelled|cancel/i.test(msg)) error = m.login_error({ message: msg });
+			// Closing Apple's popup is a cancel, not a failure: no message.
+			if (err instanceof AppleSignInCancelled) return;
+			error = m.login_error({ message: err instanceof Error ? err.message : String(err) });
 		} finally {
 			busy = false;
 		}
@@ -135,6 +140,9 @@
 		}
 	}
 
+	// Seconds for one full loop of each column's belt: slow, and never in step.
+	const BELT_SECONDS = [90, 110, 100, 120];
+
 	// The collage on the right: classic titles in the public domain, as on the original site.
 	const columns = [
 		[
@@ -180,6 +188,99 @@
 	];
 </script>
 
+{#snippet signInMethods()}
+	{#if !passkeysSupported()}
+		<p role="alert">{m.login_passkeys_unsupported()}</p>
+	{:else if step === 'email'}
+		<form
+			class="form"
+			onsubmit={(e) => {
+				e.preventDefault();
+				void signIn();
+			}}
+		>
+			<label class="visually-hidden" for="email">{m.login_email()}</label>
+			<input
+				id="email"
+				type="email"
+				autocomplete="username webauthn"
+				placeholder={m.login_email()}
+				bind:value={email}
+				required
+			/>
+			<button type="submit" class="cta" disabled={busy || !email}>
+				<svg
+					width="18"
+					height="18"
+					viewBox="0 0 24 24"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="2"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+					aria-hidden="true"
+					><path d="M7 11V7a5 5 0 0 1 10 0v4" /><rect
+						x="4"
+						y="11"
+						width="16"
+						height="10"
+						rx="2"
+					/></svg
+				>
+				{m.login_continue_passkey()}
+			</button>
+			<button type="button" class="link" onclick={startRegister} disabled={busy || !email}
+				>{m.login_create_passkey()}</button
+			>
+		</form>
+	{:else}
+		<form
+			class="form"
+			onsubmit={(e) => {
+				e.preventDefault();
+				void verify();
+			}}
+		>
+			<p>{m.login_code_sent({ email })}</p>
+			<label class="visually-hidden" for="code">{m.login_code()}</label>
+			<input
+				id="code"
+				inputmode="numeric"
+				pattern={'[0-9]{6}'}
+				autocomplete="one-time-code"
+				placeholder={m.login_code()}
+				bind:value={code}
+				required
+			/>
+			<button type="submit" class="cta" disabled={busy || code.length < 6}
+				>{m.login_verify()}</button
+			>
+			<button type="button" class="link" onclick={() => (step = 'email')}
+				>{m.common_cancel()}</button
+			>
+		</form>
+	{/if}
+
+	{#if error}<p class="error" role="alert">{error}</p>{/if}
+
+	{#if appleConfigured || googleConfigured}
+		<div class="or muted">{m.login_or()}</div>
+	{/if}
+	{#if appleConfigured}
+		<button type="button" class="cta apple" onclick={signInApple} disabled={busy}>
+			<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"
+				><path
+					d="M16.4 12.6c0-2.4 2-3.6 2.1-3.7-1.1-1.7-2.9-1.9-3.5-1.9-1.5-.2-2.9.9-3.7.9-.8 0-1.9-.9-3.2-.8-1.6 0-3.1 1-4 2.4-1.7 3-.4 7.3 1.2 9.7.8 1.2 1.8 2.5 3 2.4 1.2 0 1.7-.8 3.2-.8s1.9.8 3.2.8c1.3 0 2.2-1.2 3-2.4.9-1.3 1.3-2.6 1.3-2.7 0 0-2.6-1-2.6-3.9zM14 5.4c.7-.8 1.1-1.9 1-3-1 0-2.1.7-2.8 1.5-.6.7-1.2 1.8-1 2.9 1 .1 2.1-.6 2.8-1.4z"
+				/></svg
+			>
+			{m.login_apple()}
+		</button>
+	{/if}
+	{#if googleConfigured}
+		<div bind:this={googleEl} class="google"></div>
+	{/if}
+{/snippet}
+
 <svelte:head><title>{m.nav_sign_in()} · {m.app_name()}</title></svelte:head>
 
 <div class="login">
@@ -199,173 +300,116 @@
 		</p>
 	</div>
 
-	<div class="split">
-		<section class="left">
-			<div class="content">
-				<div class="logo"><img src={logo} alt="" width="80" height="80" /></div>
-				<h1>{m.login_welcome()}</h1>
-				<p class="muted">{m.login_subtitle()}</p>
-
+	{#if handoffState}
+		<!-- Opened by the desktop app: a minimal, centered page like a device sign-in. -->
+		<div class="device">
+			<AppIcon size={72} shadow />
+			<h1>{m.handoff_title()}</h1>
+			<div class="device-card">
 				{#if handoffLink}
-					<div class="handoff">
-						<p><strong>{m.handoff_returning()}</strong></p>
-						<p class="muted">{m.handoff_returning_hint()}</p>
-						<button
-							type="button"
-							class="cta"
-							onclick={() => {
-								if (handoffLink) window.location.href = handoffLink;
-							}}>{m.handoff_return()}</button
+					<span class="done-mark" aria-hidden="true"><Icon name="check" size={22} /></span>
+					<p><strong>{m.handoff_returning()}</strong></p>
+					<p class="muted">{m.handoff_returning_hint()}</p>
+					<button
+						type="button"
+						class="cta"
+						onclick={() => {
+							if (handoffLink) window.location.href = handoffLink;
+						}}>{m.handoff_return()}</button
+					>
+				{:else if session.signedIn}
+					<div class="who">
+						<span class="avatar" aria-hidden="true"
+							>{(session.account?.email ?? '?').slice(0, 1).toUpperCase()}</span
 						>
+						<span class="who-text">
+							<span class="muted">{m.handoff_signed_in_label()}</span>
+							<strong>{session.account?.email ?? ''}</strong>
+						</span>
 					</div>
-				{:else if handoffState && session.signedIn}
-					<div class="handoff">
-						<p>{m.handoff_signed_in_as({ email: session.account?.email ?? '' })}</p>
-						<button type="button" class="cta" onclick={handOff}>
-							{m.handoff_continue()}
-						</button>
-					</div>
-				{:else if desktopApp}
-					<div class="handoff">
-						{#if !browserSignInConfigured}
-							<p role="alert">{m.desktop_not_configured()}</p>
-						{:else if waiting}
-							<p><strong>{m.desktop_waiting()}</strong></p>
-							<p class="muted">{m.desktop_waiting_hint()}</p>
-							<button type="button" class="link" onclick={openBrowser}
-								>{m.desktop_try_again()}</button
-							>
-						{:else}
-							<button type="button" class="cta" onclick={openBrowser}>{m.desktop_sign_in()}</button>
-							<p class="muted">{m.desktop_sign_in_hint()}</p>
-						{/if}
-						{#if error}<p class="error" role="alert">{error}</p>{/if}
-					</div>
+					<button type="button" class="cta" onclick={handOff}>{m.handoff_continue()}</button>
+					<button type="button" class="link" onclick={() => auth.logout()}
+						>{m.handoff_other_account()}</button
+					>
 				{:else}
-					{#if handoffState}<p class="note">{m.handoff_note()}</p>{/if}
-					{#if !passkeysSupported()}
-						<p role="alert">{m.login_passkeys_unsupported()}</p>
-					{:else if step === 'email'}
-						<form
-							class="form"
-							onsubmit={(e) => {
-								e.preventDefault();
-								void signIn();
-							}}
-						>
-							<label class="visually-hidden" for="email">{m.login_email()}</label>
-							<input
-								id="email"
-								type="email"
-								autocomplete="username webauthn"
-								placeholder={m.login_email()}
-								bind:value={email}
-								required
-							/>
-							<button type="submit" class="cta" disabled={busy || !email}>
-								<svg
-									width="18"
-									height="18"
-									viewBox="0 0 24 24"
-									fill="none"
-									stroke="currentColor"
-									stroke-width="2"
-									stroke-linecap="round"
-									stroke-linejoin="round"
-									aria-hidden="true"
-									><path d="M7 11V7a5 5 0 0 1 10 0v4" /><rect
-										x="4"
-										y="11"
-										width="16"
-										height="10"
-										rx="2"
-									/></svg
+					{@render signInMethods()}
+				{/if}
+			</div>
+			<p class="device-note muted">{m.handoff_note()}</p>
+		</div>
+	{:else}
+		<div class="split">
+			<section class="left">
+				<div class="content">
+					<div class="logo"><AppIcon size={120} shadow /></div>
+					<h1>{m.login_welcome()}</h1>
+					<p class="muted">{m.login_subtitle()}</p>
+
+					{#if desktopApp}
+						<div class="handoff">
+							{#if !browserSignInConfigured}
+								<p role="alert">{m.desktop_not_configured()}</p>
+							{:else if waiting}
+								<p><strong>{m.desktop_waiting()}</strong></p>
+								<p class="muted">{m.desktop_waiting_hint()}</p>
+								<button type="button" class="link" onclick={openBrowser}
+									>{m.desktop_try_again()}</button
 								>
-								{m.login_continue_passkey()}
-							</button>
-							<button type="button" class="link" onclick={startRegister} disabled={busy || !email}
-								>{m.login_create_passkey()}</button
-							>
-						</form>
+							{:else}
+								<button type="button" class="cta" onclick={openBrowser}
+									>{m.desktop_sign_in()}</button
+								>
+								<p class="muted">{m.desktop_sign_in_hint()}</p>
+							{/if}
+							{#if error}<p class="error" role="alert">{error}</p>{/if}
+						</div>
 					{:else}
-						<form
-							class="form"
-							onsubmit={(e) => {
-								e.preventDefault();
-								void verify();
-							}}
-						>
-							<p>{m.login_code_sent({ email })}</p>
-							<label class="visually-hidden" for="code">{m.login_code()}</label>
-							<input
-								id="code"
-								inputmode="numeric"
-								pattern={'[0-9]{6}'}
-								autocomplete="one-time-code"
-								placeholder={m.login_code()}
-								bind:value={code}
-								required
-							/>
-							<button type="submit" class="cta" disabled={busy || code.length < 6}
-								>{m.login_verify()}</button
-							>
-							<button type="button" class="link" onclick={() => (step = 'email')}
-								>{m.common_cancel()}</button
-							>
-						</form>
+						{@render signInMethods()}
 					{/if}
 
-					{#if error}<p class="error" role="alert">{error}</p>{/if}
-
-					{#if appleConfigured || googleConfigured}
-						<div class="or muted">{m.login_or()}</div>
-					{/if}
-					{#if appleConfigured}
-						<button type="button" class="cta apple" onclick={signInApple} disabled={busy}>
-							<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"
-								><path
-									d="M16.4 12.6c0-2.4 2-3.6 2.1-3.7-1.1-1.7-2.9-1.9-3.5-1.9-1.5-.2-2.9.9-3.7.9-.8 0-1.9-.9-3.2-.8-1.6 0-3.1 1-4 2.4-1.7 3-.4 7.3 1.2 9.7.8 1.2 1.8 2.5 3 2.4 1.2 0 1.7-.8 3.2-.8s1.9.8 3.2.8c1.3 0 2.2-1.2 3-2.4.9-1.3 1.3-2.6 1.3-2.7 0 0-2.6-1-2.6-3.9zM14 5.4c.7-.8 1.1-1.9 1-3-1 0-2.1.7-2.8 1.5-.6.7-1.2 1.8-1 2.9 1 .1 2.1-.6 2.8-1.4z"
-								/></svg
-							>
-							{m.login_apple()}
-						</button>
-					{/if}
-					{#if googleConfigured}
-						<div bind:this={googleEl} class="google"></div>
-					{/if}
-				{/if}
-
-				{#if !handoffState}
 					<a class="local" href={resolve('/library')}>{m.login_local_only()}</a>
-				{/if}
-			</div>
-			<footer class="foot muted">
-				{m.login_footer_open_source()}
-				<a href="https://discord.gg/MjCUXgU" target="_blank" rel="noreferrer"
-					>{m.login_footer_discord()}</a
-				>
-				{m.login_footer_or()}
-				<a href="https://github.com/tortugapower/bookplayerweb" target="_blank" rel="noreferrer"
-					>{m.login_footer_github()}</a
-				>
-				{m.login_footer_tail()}
-			</footer>
-		</section>
+				</div>
+				<footer class="foot muted">
+					{m.login_footer_open_source()}
+					<a href="https://discord.gg/MjCUXgU" target="_blank" rel="noreferrer"
+						>{m.login_footer_discord()}</a
+					>
+					{m.login_footer_or()}
+					<a href="https://github.com/tortugapower/bookplayerweb" target="_blank" rel="noreferrer"
+						>{m.login_footer_github()}</a
+					>
+					{m.login_footer_tail()}
+				</footer>
+			</section>
 
-		<section class="right" aria-hidden="true">
-			<div class="cols">
-				{#each columns as col, c (c)}
-					<div class="col" class:offset={c % 2 === 1}>
-						{#each col as title, i (title)}
-							<div class="tile" style:background={tints[(c * 3 + i) % tints.length]}>
-								<span>{title}</span>
+			<section class="right" aria-hidden="true">
+				<div class="cols">
+					{#each columns as col, c (c)}
+						<!-- A belt of covers that loops, like a tank tread: neighbours run in
+					     opposite directions, each at its own slow pace. The covers repeat
+					     once so the loop has no seam. -->
+						<div class="col">
+							<div
+								class="belt"
+								class:up={c % 2 === 0}
+								style:animation-duration="{BELT_SECONDS[c % BELT_SECONDS.length]}s"
+								style:animation-delay="-{c * 17}s"
+							>
+								{#each [...col, ...col] as title, i (i)}
+									<div
+										class="tile"
+										style:background={tints[(c * 3 + (i % col.length)) % tints.length]}
+									>
+										<span>{title}</span>
+									</div>
+								{/each}
 							</div>
-						{/each}
-					</div>
-				{/each}
-			</div>
-		</section>
-	</div>
+						</div>
+					{/each}
+				</div>
+			</section>
+		</div>
+	{/if}
 </div>
 
 <style>
@@ -412,17 +456,7 @@
 		gap: 10px;
 	}
 	.logo {
-		width: 120px;
-		height: 120px;
-		border-radius: 30px;
-		background: #fff;
-		box-shadow: 0 20px 46px rgba(135, 160, 186, 0.3);
-		display: grid;
-		place-items: center;
 		margin-bottom: 18px;
-	}
-	.logo img {
-		border-radius: 18px;
 	}
 	h1 {
 		font: var(--text-h2);
@@ -472,27 +506,27 @@
 	.handoff p {
 		margin: 0;
 	}
-	.note {
-		width: 100%;
-		margin: 0 0 4px;
-		padding: 8px 12px;
-		border-radius: 10px;
-		background: var(--accent-soft);
-		color: var(--accent);
-		font: var(--text-paragraph-2);
-	}
 	.apple {
 		width: 100%;
 		background: #000;
 		color: #fff;
 	}
+	/* Secondary actions (Create a passkey, Cancel, Use a different account):
+	   neutral, never the accent, so a red-accent theme can't make them read as
+	   an error. */
 	.link {
-		color: var(--accent);
+		color: var(--fg-muted);
 		font-weight: 500;
 		padding: 6px;
+		text-decoration: underline;
+		text-underline-offset: 3px;
+		text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+	}
+	.link:not(:disabled):hover {
+		color: var(--fg);
 	}
 	.link:disabled {
-		opacity: 0.5;
+		opacity: 0.6;
 		cursor: default;
 	}
 	.or {
@@ -531,13 +565,41 @@
 		gap: 10px;
 	}
 	.col {
+		min-width: 0;
+	}
+	/* Each half of the belt (the covers and one copy) is the same height, gaps
+	   included thanks to the bottom padding, so moving by -50% loops seamlessly. */
+	.belt {
 		display: flex;
 		flex-direction: column;
 		gap: 10px;
-		margin-top: -40px;
+		padding-bottom: 10px;
+		animation: belt-down linear infinite;
+		will-change: transform;
 	}
-	.col.offset {
-		margin-top: -120px;
+	.belt.up {
+		animation-name: belt-up;
+	}
+	@keyframes belt-up {
+		from {
+			transform: translateY(0);
+		}
+		to {
+			transform: translateY(-50%);
+		}
+	}
+	@keyframes belt-down {
+		from {
+			transform: translateY(-50%);
+		}
+		to {
+			transform: translateY(0);
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.belt {
+			animation: none;
+		}
 	}
 	.tile {
 		aspect-ratio: 3 / 4;
@@ -565,5 +627,78 @@
 		.login {
 			margin: -16px -16px -16px;
 		}
+	}
+	/* Hand-off from the desktop app: everything centered on the empty page. */
+	.device {
+		min-height: calc(100vh - 140px);
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		gap: 18px;
+		padding: 40px 16px;
+		text-align: center;
+	}
+	.device h1 {
+		margin: 4px 0 0;
+		font: var(--text-h2);
+		letter-spacing: var(--tracking-tight);
+	}
+	.device-card {
+		width: min(360px, 100%);
+		box-sizing: border-box;
+		display: grid;
+		gap: 14px;
+		justify-items: stretch;
+		padding: 24px;
+		border-radius: 16px;
+		background: var(--bg-elev);
+		border: 1px solid var(--border);
+	}
+	.device-card p {
+		margin: 0;
+	}
+	.who {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		text-align: left;
+	}
+	.avatar {
+		width: 40px;
+		height: 40px;
+		flex: none;
+		border-radius: 50%;
+		display: grid;
+		place-items: center;
+		background: var(--accent-soft);
+		color: var(--accent);
+		font-weight: 700;
+	}
+	.who-text {
+		display: grid;
+		gap: 2px;
+		min-width: 0;
+		font: var(--text-paragraph-2);
+	}
+	.who-text strong {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.done-mark {
+		justify-self: center;
+		width: 44px;
+		height: 44px;
+		border-radius: 50%;
+		display: grid;
+		place-items: center;
+		background: var(--accent);
+		color: var(--accent-fg);
+	}
+	.device-note {
+		margin: 0;
+		max-width: 360px;
+		font: var(--text-paragraph-2);
 	}
 </style>

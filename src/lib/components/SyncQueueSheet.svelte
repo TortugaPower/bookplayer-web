@@ -135,8 +135,14 @@
 														aria-label={m.queue_running()}
 													></span>{/if}
 												{jobLabel[row.task.jobType]?.() ?? row.task.jobType}
+												{#if typeof row.task.payload.progress === 'number' && row.task.status === 'RUNNING'}<span
+														class="pct">{row.task.payload.progress}%</span
+													>{/if}
 											</div>
 											{#if row.subject}<div class="subject">{row.subject}</div>{/if}
+											{#if row.task.status === 'FAILED'}
+												<div class="error">{m.queue_parked()}</div>
+											{/if}
 											{#if row.task.errorMessage}
 												<div class="error">
 													{m.queue_attempts({ count: row.task.attempts })} · {row.task.errorMessage}
@@ -317,5 +323,10 @@
 	.remove:disabled {
 		opacity: 0.3;
 		cursor: default;
+	}
+	.pct {
+		margin-left: 6px;
+		color: var(--accent-2);
+		font-variant-numeric: tabular-nums;
 	}
 </style>

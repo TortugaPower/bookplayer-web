@@ -60,6 +60,31 @@ export const libraryApi = {
 			{ items }
 		),
 
+	// Multipart upload (/v1/library/upload/*). The server is stateless: the
+	// client holds the uploadId and S3's part list is the truth.
+	uploadStart: (body: { uuid: string; fileSize: number; partSize: number }) =>
+		http.post<
+			| { status: 'started'; uploadId: string; partSize: number; partCount: number }
+			| { status: 'exists' }
+		>('/library/upload/start', body),
+
+	uploadedParts: (uuid: string, uploadId: string) =>
+		http
+			.get<{
+				parts?: { partNumber: number; size: number }[];
+			}>('/library/upload/parts', { query: { uuid, uploadId } })
+			.then((r) => r.parts ?? []),
+
+	partUrls: (body: { uuid: string; uploadId: string; partNumbers: number[] }) =>
+		http
+			.post<{
+				parts?: { partNumber: number; url: string; expiresAt?: string }[];
+			}>('/library/upload/parts', body)
+			.then((r) => r.parts ?? []),
+
+	uploadComplete: (body: { uuid: string; uploadId: string; partCount: number; fileSize: number }) =>
+		http.post<{ synced?: boolean }>('/library/upload/complete', body),
+
 	/** PUT /library/external: link an item to another service. Idempotent per (item, provider, id). */
 	putExternal: (body: ExternalResourceWire & { uuid: string }) =>
 		http.put<unknown>('/library/external', body),

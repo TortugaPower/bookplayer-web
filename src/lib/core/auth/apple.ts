@@ -47,6 +47,22 @@ function loadScript(): Promise<void> {
 	return scriptPromise;
 }
 
+/** The person closed Apple's popup or cancelled: not an error worth showing. */
+export class AppleSignInCancelled extends Error {
+	constructor(code: string) {
+		super(code);
+		this.name = 'AppleSignInCancelled';
+	}
+}
+
+const CANCEL_CODES = /popup_closed_by_user|user_cancelled_authorize|user_trigger_new_signin_flow/;
+
+/** Apple's SDK rejects with a plain `{ error: "<code>" }` object, not an Error. */
+function appleErrorCode(err: unknown): string {
+	if (err && typeof err === 'object' && 'error' in err) return String(err.error);
+	return err instanceof Error ? err.message : String(err);
+}
+
 /** Open Apple's popup and resolve with the identity token. */
 export async function signInWithApplePopup(): Promise<{ idToken: string; email?: string }> {
 	if (!appleConfigured) throw new Error('PUBLIC_APPLE_CLIENT_ID is not set');
@@ -58,6 +74,12 @@ export async function signInWithApplePopup(): Promise<{ idToken: string; email?:
 		state: 'bookplayer-web',
 		usePopup: true
 	});
-	const r = await window.AppleID!.auth.signIn();
+	let r: AppleSignInResponse;
+	try {
+		r = await window.AppleID!.auth.signIn();
+	} catch (err) {
+		const code = appleErrorCode(err);
+		throw CANCEL_CODES.test(code) ? new AppleSignInCancelled(code) : new Error(code);
+	}
 	return { idToken: r.authorization.id_token, email: r.user?.email };
 }
