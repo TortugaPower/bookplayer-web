@@ -143,9 +143,9 @@ test('add a Jellyfin server, browse it, download a book and play it', async ({ p
 	await page.getByLabel('Search this library').fill('pira');
 	await expect(page.getByRole('button', { name: /^Dune,/ })).toHaveCount(0);
 	await page.getByLabel('Search this library').fill('');
-	await page.getByRole('button', { name: 'Authors' }).click();
+	await page.getByLabel('Show books or authors').selectOption('authors');
 	await expect(page.getByRole('button', { name: /^FH Frank Herbert/ })).toBeVisible();
-	await page.getByRole('button', { name: 'Books', exact: true }).click();
+	await page.getByLabel('Show books or authors').selectOption('books');
 
 	// Detail, then download.
 	await page.getByRole('button', { name: /^Dune,/ }).click();
@@ -154,6 +154,15 @@ test('add a Jellyfin server, browse it, download a book and play it', async ({ p
 	await detail.getByRole('button', { name: 'Download' }).click();
 	await expect(page.getByText('Downloaded 1.')).toBeVisible();
 	await expect(page.getByRole('button', { name: /^Dune, .*In library/ })).toBeVisible();
+
+	// Filters: what isn't in the library yet, and what is.
+	await page.getByRole('button', { name: 'Not in library' }).click();
+	await expect(page.getByRole('button', { name: /^Dune,/ })).toHaveCount(0);
+	await expect(page.getByRole('button', { name: /^Piranesi,/ })).toBeVisible();
+	await page.getByRole('button', { name: 'In library', exact: true }).click();
+	await expect(page.getByRole('button', { name: /^Dune,/ })).toBeVisible();
+	await expect(page.getByRole('button', { name: /^Piranesi,/ })).toHaveCount(0);
+	await page.getByRole('button', { name: 'All', exact: true }).click();
 
 	// Streaming needs Lite or Pro; signed out it explains that.
 	await page.getByRole('button', { name: 'Select', exact: true }).click();
@@ -243,4 +252,29 @@ test('picking the wrong server type switches to the right one', async ({ page })
 	await expect(sheet.getByText('abs.example.test', { exact: true })).toBeVisible();
 	await expect(sheet.getByLabel('Username')).toBeVisible();
 	await expect(sheet.getByRole('button', { name: 'Use Quick Connect' })).toHaveCount(0);
+});
+
+test('integrations shows each server live; the row browses, the gear opens details', async ({
+	page
+}) => {
+	await mockJellyfin(page, { auth: [], progress: [] });
+	await addServer(page);
+	await expect(page).toHaveURL(/\/servers\//);
+
+	await page.goto('/integrations');
+	const row = page.getByRole('link', { name: /Test Jellyfin/ });
+	await expect(row).toContainText('Online');
+
+	await page.getByRole('button', { name: 'Connection details for Test Jellyfin' }).click();
+	await expect(page.getByRole('dialog', { name: 'Connection Details' })).toBeVisible();
+	await page.keyboard.press('Escape');
+
+	await row.click();
+	await expect(page).toHaveURL(/\/servers\//);
+
+	// The server goes away: the next visit says so.
+	await page.unroute(`${JF}/**`);
+	await page.route(`${JF}/**`, (r) => r.abort());
+	await page.goto('/integrations');
+	await expect(page.getByRole('link', { name: /Test Jellyfin/ })).toContainText("Can't reach");
 });

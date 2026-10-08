@@ -476,5 +476,18 @@
 	"import_bound_hint": "Plays its files in order as one book",
 	"import_action": "Import {count} files",
 	"import_action_one": "Import 1 file",
-	"import_skipped_one": "1 selected file isn't audio or video and will be skipped."
+	"import_skipped_one": "1 selected file isn't audio or video and will be skipped.",
+	"library_sort_apply": "Apply",
+	"server_view": "Show books or authors",
+	"server_filter": "Filter books",
+	"server_filter_all": "All",
+	"server_filter_new": "Not in library",
+	"server_filter_added": "In library",
+	"library_mark_finished": "Mark finished",
+	"library_mark_unfinished": "Mark unfinished",
+	"server_status_online": "Online",
+	"server_status_checking": "Checking…",
+	"server_status_unreachable": "Can't reach",
+	"server_details_open": "Connection details for {name}",
+	"player_error_not_here_yet": "This bound book's files haven't reached this device yet. Try again in a moment."
 }

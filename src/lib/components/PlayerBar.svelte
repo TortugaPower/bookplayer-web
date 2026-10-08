@@ -93,9 +93,11 @@
 					? m.player_error_tier()
 					: s.error === 'empty'
 						? m.player_error_empty()
-						: s.error
-							? m.player_error_playback()
-							: null
+						: s.error === 'notHereYet'
+							? m.player_error_not_here_yet()
+							: s.error
+								? m.player_error_playback()
+								: null
 	);
 
 	async function bookmark() {
@@ -217,57 +219,6 @@
 		<div class="error" role="alert">{errorText}</div>
 	{/if}
 
-	{#if s.problem}
-		<Sheet
-			bind:open={problemOpen}
-			title={m.player_problem_title({ title: s.problem.file.title })}
-			onclose={() => player.clearProblem()}
-		>
-			<p>
-				{problemText}
-				{#if s.problem.skipped}{m.player_problem_skipped()}{/if}
-			</p>
-			{#if s.problem.reason !== 'unsupported' && s.problem.reason !== 'server_missing'}
-				<p class="muted">
-					{m.player_problem_add_hint({
-						name: s.problem.file.originalFileName ?? s.problem.file.title
-					})}
-				</p>
-			{/if}
-			<div class="problem-actions">
-				<button type="button" class="btn" onclick={() => player.clearProblem()}
-					>{m.common_dismiss()}</button
-				>
-				{#if s.problem.reason === 'server_missing'}
-					<a
-						class="btn primary"
-						href={resolve('/integrations')}
-						onclick={() => {
-							showIntegrations(
-								s.problem?.detail === 'audiobookshelf' ? 'audiobookshelf' : 'jellyfin'
-							);
-							player.clearProblem();
-						}}>{m.player_problem_connect()}</a
-					>
-				{:else if s.problem.reason !== 'unsupported'}
-					<button
-						type="button"
-						class="btn primary"
-						onclick={() => relinkInput?.click()}
-						disabled={relinking}>{m.player_problem_add()}</button
-					>
-					<input
-						bind:this={relinkInput}
-						type="file"
-						accept="audio/*,.m4b,.m4a,.mp3,.aac,.ogg,.opus,.flac,.wav,.mp4,.m4v,.mov,.mkv,.webm"
-						hidden
-						onchange={(e) => relink((e.target as HTMLInputElement).files)}
-					/>
-				{/if}
-			</div>
-		</Sheet>
-	{/if}
-
 	<Sheet bind:open={showChapters} title={m.player_chapters()}>
 		<ChaptersSheet
 			onselect={() => (showChapters = false)}
@@ -291,6 +242,59 @@
 	</Sheet>
 	<Sheet bind:open={showSpeed} title={m.player_speed()}>
 		<SpeedSheet />
+	</Sheet>
+{/if}
+
+<!-- Outside the item guard: a book that fails while nothing is loaded still
+     explains itself. -->
+{#if s.problem}
+	<Sheet
+		bind:open={problemOpen}
+		title={m.player_problem_title({ title: s.problem.file.title })}
+		onclose={() => player.clearProblem()}
+	>
+		<p>
+			{problemText}
+			{#if s.problem.skipped}{m.player_problem_skipped()}{/if}
+		</p>
+		{#if s.problem.reason !== 'unsupported' && s.problem.reason !== 'server_missing'}
+			<p class="muted">
+				{m.player_problem_add_hint({
+					name: s.problem.file.originalFileName ?? s.problem.file.title
+				})}
+			</p>
+		{/if}
+		<div class="problem-actions">
+			<button type="button" class="btn" onclick={() => player.clearProblem()}
+				>{m.common_dismiss()}</button
+			>
+			{#if s.problem.reason === 'server_missing'}
+				<a
+					class="btn primary"
+					href={resolve('/integrations')}
+					onclick={() => {
+						showIntegrations(
+							s.problem?.detail === 'audiobookshelf' ? 'audiobookshelf' : 'jellyfin'
+						);
+						player.clearProblem();
+					}}>{m.player_problem_connect()}</a
+				>
+			{:else if s.problem.reason !== 'unsupported'}
+				<button
+					type="button"
+					class="btn primary"
+					onclick={() => relinkInput?.click()}
+					disabled={relinking}>{m.player_problem_add()}</button
+				>
+				<input
+					bind:this={relinkInput}
+					type="file"
+					accept="audio/*,.m4b,.m4a,.mp3,.aac,.ogg,.opus,.flac,.wav,.mp4,.m4v,.mov,.mkv,.webm"
+					hidden
+					onchange={(e) => relink((e.target as HTMLInputElement).files)}
+				/>
+			{/if}
+		</div>
 	</Sheet>
 {/if}
 

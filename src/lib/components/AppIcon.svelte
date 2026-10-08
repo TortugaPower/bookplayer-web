@@ -1,8 +1,8 @@
 <script lang="ts">
 	/**
-	 * The BookPlayer app icon: the same rounded tile as the browser tab, the
-	 * install icon and the desktop app (design/app-icon.png, cropped to its
-	 * tile). One image everywhere, so the mark is the same proportion at any size.
+	 * The BookPlayer app icon (design/app-icon.png): the mark on a transparent
+	 * background, cropped to its edges so it fills its size. The same artwork
+	 * as the browser tab, the install icons and the desktop app.
 	 */
 	import icon from '$lib/assets/app-icon.png';
 
@@ -16,7 +16,7 @@
 		display: block;
 		flex: none;
 	}
-	/* Follows the tile's rounded shape (its corners are transparent). */
+	/* Follows the mark's shape (its background is transparent). */
 	.shadow {
 		filter: drop-shadow(0 16px 30px rgba(135, 160, 186, 0.35));
 	}

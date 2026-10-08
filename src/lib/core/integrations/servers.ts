@@ -22,7 +22,14 @@ import {
 	notifyConnections,
 	type Connection
 } from './connections';
-import { clientFor, type ServerAuth, type ServerKind, type ServerLogin } from './media-servers';
+import {
+	SessionExpiredError,
+	UnreachableError,
+	clientFor,
+	type ServerAuth,
+	type ServerKind,
+	type ServerLogin
+} from './media-servers';
 
 export const SERVER_KINDS: ServerKind[] = ['jellyfin', 'audiobookshelf'];
 
@@ -157,4 +164,36 @@ export async function removeServer(id: string): Promise<void> {
 			.catch(() => undefined);
 	await (await getStore()).delete('connections', id);
 	notifyConnections();
+}
+
+export type ServerHealth =
+	| { state: 'online' }
+	| { state: 'unreachable'; detail: string }
+	| { state: 'expired' }
+	| { state: 'error'; detail: string };
+
+/**
+ * Is the server up, and does it still accept our sign-in? Lists its libraries:
+ * a real signed-in call, so a refused token shows as expired, not online.
+ * Keeps the saved `expired` flag in step with the answer.
+ */
+export async function checkServer(c: Connection): Promise<ServerHealth> {
+	if (!isServerKind(c.kind) || !c.server) return { state: 'error', detail: 'Not a media server' };
+	const auth = await serverAuth(c);
+	if (!auth.token) {
+		await markExpired(c.id);
+		return { state: 'expired' };
+	}
+	try {
+		await clientFor(c.kind).libraries(auth);
+		if (c.server.expired) await updateServer(c.id, { server: { expired: false } });
+		return { state: 'online' };
+	} catch (err) {
+		if (err instanceof SessionExpiredError) {
+			await markExpired(c.id);
+			return { state: 'expired' };
+		}
+		if (err instanceof UnreachableError) return { state: 'unreachable', detail: err.detail };
+		return { state: 'error', detail: err instanceof Error ? err.message : String(err) };
+	}
 }

@@ -4,22 +4,25 @@
 	import { resolve } from '$app/paths';
 	import Icon from '$lib/components/Icon.svelte';
 	import LibraryCard from '$lib/components/LibraryCard.svelte';
+	import SkeletonGrid from '$lib/components/SkeletonGrid.svelte';
 	import ImportDialog from '$lib/components/ImportDialog.svelte';
 	import ItemOptionsSheet from '$lib/components/ItemOptionsSheet.svelte';
 	import EditItemSheet from '$lib/components/EditItemSheet.svelte';
 	import FolderPicker from '$lib/components/FolderPicker.svelte';
 	import Sheet from '$lib/components/Sheet.svelte';
+	import Switch from '$lib/components/Switch.svelte';
 	import ServerIcon from '$lib/components/ServerIcon.svelte';
 	import { listServers } from '$lib/core/integrations/servers';
 	import { onConnectionsChange, type Connection } from '$lib/core/integrations/connections';
 	import { library } from '$lib/state/library.svelte';
 	import { session } from '$lib/state/session.svelte';
 	import { player, playerView } from '$lib/state/player.svelte';
-	import { ItemType, type LibraryItem, type SortMode } from '$lib/core/types';
+	import { ItemType, type LibraryItem, type SortMode, type SortPreference } from '$lib/core/types';
 	import * as repo from '$lib/core/library/repository';
 	import { queueDelete, queueFullUpdate, queueMove } from '$lib/core/sync/engine';
 	import { audioDelete } from '$lib/core/library/audio';
 	import { parentPath } from '$lib/core/paths';
+	import { setFinished } from '$lib/core/library/finished';
 	import { toast } from '$lib/components/toast.svelte';
 	import { m } from '$lib/paraglide/messages';
 	import { tick } from 'svelte';
@@ -40,6 +43,12 @@
 	});
 	let showOptions = $state(false);
 	let showSort = $state(false);
+	/** The sort being picked in the popup; applied only on Apply. */
+	let sortDraft = $state<SortPreference>({ sort: 'metadataTitle', reversed: false });
+
+	$effect(() => {
+		if (showSort) sortDraft = { ...library.sort };
+	});
 	let showNewFolder = $state(false);
 	let showMove = $state(false);
 	let showEdit = $state(false);
@@ -178,6 +187,17 @@
 		selected.clear();
 	}
 
+	// Everything picked is finished → offer "unfinished"; otherwise "finished".
+	const allFinished = $derived(
+		selectedItems.length > 0 && selectedItems.every((i) => i.isFinished)
+	);
+
+	async function markSelected() {
+		await setFinished(selectedItems, !allFinished);
+		selecting = false;
+		selected.clear();
+	}
+
 	async function deleteSelected() {
 		for (const item of selectedItems) {
 			if (player.state.item?.uuid === item.uuid) await player.unload();
@@ -291,6 +311,10 @@
 					disabled={selected.size === 0}
 					>{m.library_move()} <Icon name="arrowRight" size={18} /></button
 				>
+				<button type="button" class="btn" onclick={markSelected} disabled={selected.size === 0}
+					>{allFinished ? m.library_mark_unfinished() : m.library_mark_finished()}
+					<Icon name={allFinished ? 'refresh' : 'check'} size={18} /></button
+				>
 				<button
 					type="button"
 					class="btn"
@@ -366,7 +390,7 @@
 					type="button"
 					class="btn chip icon-only"
 					onclick={() => (showNewFolder = true)}
-					aria-label={m.library_new_folder()}><Icon name="folder" size={20} /></button
+					aria-label={m.library_new_folder()}><Icon name="folderAdd" size={20} /></button
 				>
 				{#if session.canSync}
 					<button
@@ -400,7 +424,7 @@
 	/>
 
 	{#if library.loading}
-		<p class="muted">{m.common_loading()}…</p>
+		<SkeletonGrid />
 	{:else if library.items.length === 0 && !query.trim()}
 		<div class="empty">
 			<h2>{m.library_empty_title()}</h2>
@@ -461,28 +485,37 @@
 </Sheet>
 
 <Sheet bind:open={showSort} title={m.library_sort()}>
-	<div class="menu" role="radiogroup" aria-label={m.library_sort()}>
-		{#each sortModes as s (s.value)}
-			<label class="opt"
-				><input
-					type="radio"
-					name="sort"
-					value={s.value}
-					checked={library.sort.sort === s.value}
-					onchange={() => library.setSort({ ...library.sort, sort: s.value })}
-				/>
-				{s.label()}</label
-			>
-		{/each}
-		<label class="opt"
-			><input
-				type="checkbox"
-				checked={library.sort.reversed}
-				onchange={(e) =>
-					library.setSort({ ...library.sort, reversed: (e.target as HTMLInputElement).checked })}
+	<!-- A draft: nothing changes until Apply. -->
+	<div class="sort">
+		<div class="sort-modes" role="radiogroup" aria-label={m.library_sort()}>
+			{#each sortModes as s (s.value)}
+				<label class="sort-opt" class:on={sortDraft.sort === s.value}>
+					<input type="radio" name="sort" value={s.value} bind:group={sortDraft.sort} />
+					<span>{s.label()}</span>
+				</label>
+			{/each}
+		</div>
+		<div class="sort-reverse">
+			<label for="sort-reverse">{m.library_sort_reverse()}</label>
+			<Switch
+				id="sort-reverse"
+				checked={sortDraft.reversed}
+				onchange={(v) => (sortDraft.reversed = v)}
 			/>
-			{m.library_sort_reverse()}</label
-		>
+		</div>
+		<div class="row-end">
+			<button type="button" class="btn" onclick={() => (showSort = false)}
+				>{m.common_cancel()}</button
+			>
+			<button
+				type="button"
+				class="btn primary"
+				onclick={() => {
+					library.setSort({ ...sortDraft });
+					showSort = false;
+				}}>{m.library_sort_apply()}</button
+			>
+		</div>
 	</div>
 </Sheet>
 
@@ -636,15 +669,6 @@
 		color: var(--accent);
 		pointer-events: none;
 	}
-	.menu {
-		display: grid;
-		gap: 10px;
-	}
-	.opt {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-	}
 	.row-end {
 		display: flex;
 		justify-content: flex-end;
@@ -698,5 +722,51 @@
 	.count {
 		font: var(--text-h4);
 		font-variant-numeric: tabular-nums;
+	}
+	.sort {
+		display: grid;
+		gap: 16px;
+	}
+	.sort-modes {
+		display: grid;
+		gap: 8px;
+	}
+	/* Same option rows as the import popup. */
+	.sort-opt {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		min-height: 48px;
+		padding: 8px 12px;
+		border-radius: 12px;
+		border: 1px solid var(--border);
+		cursor: pointer;
+		font-weight: 500;
+	}
+	.sort-opt.on {
+		border-color: var(--accent);
+		background: var(--accent-soft);
+	}
+	.sort-opt input {
+		appearance: auto;
+		width: 18px;
+		height: 18px;
+		margin: 0;
+		padding: 0;
+		flex: none;
+		accent-color: var(--accent);
+	}
+	.sort-reverse {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
+		min-height: 48px;
+		padding: 0 4px 0 12px;
+		border-top: 1px solid var(--border);
+	}
+	.sort-reverse label {
+		cursor: pointer;
+		font-weight: 500;
 	}
 </style>

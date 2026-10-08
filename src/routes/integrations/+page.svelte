@@ -4,7 +4,7 @@
 	import AddServerSheet from '$lib/components/AddServerSheet.svelte';
 	import ServerDetailsSheet from '$lib/components/ServerDetailsSheet.svelte';
 	import ServerIcon from '$lib/components/ServerIcon.svelte';
-	import { listServers } from '$lib/core/integrations/servers';
+	import { checkServer, listServers, type ServerHealth } from '$lib/core/integrations/servers';
 	import type { ServerKind } from '$lib/core/integrations/media-servers';
 	import {
 		connectionToken,
@@ -28,8 +28,26 @@
 	let editing = $state<Connection | null>(null);
 	let showAccount = $state(false);
 
+	// Live status per server, checked once each time the page opens (and for
+	// servers added or signed in again while it is open).
+	let statuses = $state<Record<string, ServerHealth>>({});
+	// Bookkeeping only, never shown: a plain Set on purpose so it can't re-run anything.
+	// eslint-disable-next-line svelte/prefer-svelte-reactivity
+	const checked = new Set<string>();
+
+	function checkAll(list: Connection[]) {
+		for (const c of list) {
+			const key = `${c.id}:${c.server?.url}:${c.token}`;
+			if (checked.has(key)) continue;
+			checked.add(key);
+			delete statuses[c.id];
+			void checkServer(c).then((h) => (statuses[c.id] = h));
+		}
+	}
+
 	async function loadConnections() {
 		servers = await listServers();
+		checkAll(servers);
 		const list = await listConnections('hardcover');
 		hardcoverRows = await Promise.all(
 			list.map(async (connection) => ({
@@ -85,31 +103,48 @@
 		<h3 class="group-title">{m.settings_media_servers()}</h3>
 		<div class="card group">
 			{#each servers as c (c.id)}
-				<button
-					type="button"
-					class="row link conn"
-					onclick={() => {
-						detailsFor = c;
-						showDetails = true;
-					}}
-				>
-					<ServerIcon kind={c.kind} size={40} />
-					<span class="account">
-						<span>{c.name}</span>
-						<span class="sub"
-							>{host(c.server?.url ?? '')} · {c.server?.username ?? m.server_anonymous()} · {c.kind ===
-							'jellyfin'
-								? m.server_jellyfin()
-								: m.server_audiobookshelf()}</span
-						>
-					</span>
-					{#if c.server?.expired}
-						<span class="status bad">{m.server_status_expired()}</span>
-					{:else}
-						<span class="status ok">{m.server_status_connected()}</span>
-					{/if}
-					<Icon name="chevron" size={16} />
-				</button>
+				{@const health = statuses[c.id]}
+				<!-- The row opens the library; the gear opens the connection's details. -->
+				<div class="row conn server-row">
+					<a class="conn-link" href={resolve('/servers/[id]', { id: c.id })}>
+						<ServerIcon kind={c.kind} size={40} />
+						<span class="account">
+							<span>{c.name}</span>
+							<span class="sub"
+								>{host(c.server?.url ?? '')} · {c.server?.username ?? m.server_anonymous()} · {c.kind ===
+								'jellyfin'
+									? m.server_jellyfin()
+									: m.server_audiobookshelf()}</span
+							>
+						</span>
+						{#if !health}
+							<span class="status checking">{m.server_status_checking()}</span>
+						{:else if health.state === 'online'}
+							<span class="status ok">{m.server_status_online()}</span>
+						{:else if health.state === 'expired'}
+							<span class="status bad">{m.server_status_expired()}</span>
+						{:else}
+							<span class="status bad" title={health.detail}>{m.server_status_unreachable()}</span>
+						{/if}
+					</a>
+					<button
+						type="button"
+						class="gear"
+						aria-label={m.server_details_open({ name: c.name })}
+						onclick={() => {
+							detailsFor = c;
+							showDetails = true;
+						}}><Icon name="settings" size={20} /></button
+					>
+					<!-- The row's "opens" chevron, at the edge like every other row's. Part of
+					     the same link; hidden from assistive tech, which already has it. -->
+					<a
+						class="conn-chev"
+						href={resolve('/servers/[id]', { id: c.id })}
+						tabindex="-1"
+						aria-hidden="true"><Icon name="chevron" size={16} /></a
+					>
+				</div>
 			{/each}
 		</div>
 	{/if}
@@ -350,5 +385,63 @@
 		color: var(--fg-muted);
 		font: var(--text-paragraph-2);
 		margin: 10px 32px 22px;
+	}
+	/* The link inside carries the row's padding; the row itself adds none
+	   (outranks `.row.conn`, which would double it). */
+	.row.conn.server-row {
+		gap: 8px;
+		padding: 0;
+	}
+	.conn-link {
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		align-items: center;
+		gap: 16px;
+		padding: 16px 0;
+		color: var(--fg);
+		text-decoration: none;
+	}
+	.conn-link:hover .account > span:first-child {
+		color: var(--accent);
+	}
+	.gear {
+		width: 40px;
+		height: 40px;
+		flex: none;
+
+		display: grid;
+		place-items: center;
+		border-radius: 50%;
+		color: var(--fg-muted);
+	}
+	.gear:hover {
+		background: var(--bg-sunken);
+		color: var(--fg);
+	}
+	.status.checking {
+		color: var(--fg-muted);
+	}
+	.status.checking::before {
+		background: var(--fg-muted);
+		animation: pulse 1s ease-in-out infinite alternate;
+	}
+	@keyframes pulse {
+		from {
+			opacity: 0.3;
+		}
+		to {
+			opacity: 1;
+		}
+	}
+	.conn-chev {
+		align-self: stretch;
+		display: grid;
+		place-items: center;
+		color: var(--fg-muted);
+	}
+	.server-row:has(.conn-link:hover) .conn-chev,
+	.conn-chev:hover {
+		color: var(--accent);
 	}
 </style>

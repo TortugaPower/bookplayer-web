@@ -31,7 +31,15 @@
 		badge?: string;
 	} = $props();
 
-	const isCurrent = $derived(playerView.s.item?.uuid === item.uuid);
+	// The playing book, or a folder somewhere above it: both show as playing.
+	const isCurrent = $derived.by(() => {
+		const playing = playerView.s.item;
+		if (!playing) return false;
+		if (playing.uuid === item.uuid) return true;
+		return (
+			item.type === ItemType.FOLDER && playing.relativePath.startsWith(item.relativePath + '/')
+		);
+	});
 	const isPlaying = $derived(isCurrent && playerView.s.playing);
 	const pct = $derived(Math.round(item.percentCompleted * 100));
 	const isFolder = $derived(item.type === ItemType.FOLDER);
@@ -68,8 +76,9 @@
 
 	async function action(e: MouseEvent) {
 		e.stopPropagation();
-		if (isFolder) onplayfolder?.(item);
-		else if (isCurrent) await player.toggle();
+		// The current book, or a folder holding it: pause or resume what's playing.
+		if (isCurrent) await player.toggle();
+		else if (isFolder) onplayfolder?.(item);
 		else onopen(item);
 	}
 </script>
@@ -132,7 +141,7 @@
 			class:playing={isPlaying}
 			class:active={isCurrent}
 			class:done={item.isFinished && !isCurrent && !isFolder}
-			class:empty={isFolder || (!item.isFinished && !isCurrent)}
+			class:empty={isFolder ? !isCurrent : !item.isFinished && !isCurrent}
 			onclick={action}
 			aria-label={isPlaying ? m.player_pause() : m.player_play()}
 		>

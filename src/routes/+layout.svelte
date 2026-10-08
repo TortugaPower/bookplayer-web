@@ -152,10 +152,9 @@
 		</nav>
 	</header>
 	<main id="main">
+		<!-- Pages show their own loading placeholders; nothing here until the session is known. -->
 		{#if session.ready}
 			{@render children()}
-		{:else}
-			<p class="muted center">{m.common_loading()}…</p>
 		{/if}
 	</main>
 </div>
@@ -255,10 +254,6 @@
 	main {
 		width: 100%;
 		padding: 28px 44px 40px;
-	}
-	.center {
-		text-align: center;
-		padding: 40px;
 	}
 	@media (max-width: 600px) {
 		nav span {

@@ -216,7 +216,24 @@
 		/>
 	</Sheet>
 {:else}
-	<p class="muted">{m.common_loading()}…</p>
+	<!-- Shaped like the page: breadcrumb, player card, chapter list. -->
+	<div class="skel" aria-busy="true">
+		<span class="visually-hidden">{m.common_loading()}…</span>
+		<span class="skel-line skel-crumb shimmer" aria-hidden="true"></span>
+		<div class="detail" aria-hidden="true">
+			<section class="card skel-player">
+				<span class="skel-art shimmer"></span>
+				<span class="skel-line shimmer"></span>
+				<span class="skel-line short shimmer"></span>
+				<span class="skel-bar shimmer"></span>
+			</section>
+			<section class="card skel-chapters">
+				{#each Array.from({ length: 7 }, (_, i) => i) as i (i)}
+					<span class="skel-row shimmer"></span>
+				{/each}
+			</section>
+		</div>
+	</div>
 {/if}
 
 <style>
@@ -471,6 +488,61 @@
 		}
 		.cover-stage {
 			max-height: 420px;
+		}
+	}
+	.skel-crumb {
+		width: 40%;
+		height: 22px;
+		margin: 4px 0 28px;
+	}
+	.skel-player,
+	.skel-chapters {
+		display: grid;
+		gap: 14px;
+		align-content: start;
+	}
+	.skel-art {
+		aspect-ratio: 1;
+		border-radius: 12px;
+	}
+	.skel-line {
+		height: 14px;
+		border-radius: 999px;
+	}
+	.skel-line.short {
+		width: 55%;
+	}
+	.skel-bar {
+		height: 6px;
+		border-radius: 999px;
+		margin-top: 8px;
+	}
+	.skel-row {
+		height: 44px;
+		border-radius: 10px;
+	}
+	.shimmer {
+		display: block;
+		background: linear-gradient(
+			100deg,
+			var(--bg-sunken) 30%,
+			color-mix(in srgb, var(--bg-sunken) 70%, var(--fg) 8%) 50%,
+			var(--bg-sunken) 70%
+		);
+		background-size: 300% 100%;
+		animation: shimmer 1.4s ease-in-out infinite;
+	}
+	@keyframes shimmer {
+		from {
+			background-position: 100% 0;
+		}
+		to {
+			background-position: 0 0;
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.shimmer {
+			animation: none;
 		}
 	}
 </style>

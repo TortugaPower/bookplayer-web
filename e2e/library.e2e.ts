@@ -139,7 +139,7 @@ test('edit changes the title and artwork, and both survive a reload', async ({ p
 	await expect(again.locator('img')).toHaveCount(1);
 });
 
-test('a missing file is reported, playback moves on, and adding the file plays it', async ({
+test('a missing file is reported; it moves on only while playing; adding the file plays it', async ({
 	page
 }) => {
 	await page.goto('/library');
@@ -172,13 +172,22 @@ test('a missing file is reported, playback moves on, and adding the file plays i
 		await processed.removeEntry(uuid);
 	});
 
+	// Nothing playing: the problem is shown and nothing else starts.
 	await page.getByRole('button', { name: /^Alpha,/ }).click();
 	const dialog = page.getByRole('dialog', { name: /play “Alpha”/ });
 	await expect(dialog).toBeVisible();
 	await expect(dialog).toContainText('missing');
-	await expect(dialog).toContainText('moved on to the next book');
-	// Beta took over.
+	await expect(dialog).not.toContainText('moved on to the next book');
 	const bar = page.getByRole('region', { name: 'BookPlayer' });
+	await expect(bar).toHaveCount(0);
+	await dialog.getByRole('button', { name: 'Dismiss' }).click();
+
+	// While Beta plays, tapping Alpha moves on to the next book (Beta).
+	await page.getByRole('button', { name: /^Beta,/ }).click();
+	await expect(bar.getByRole('button', { name: 'Pause' })).toBeVisible({ timeout: 10_000 });
+	await page.getByRole('button', { name: /^Alpha,/ }).click();
+	await expect(dialog).toBeVisible();
+	await expect(dialog).toContainText('moved on to the next book');
 	await expect(bar).toContainText('Beta');
 
 	// Add the right file: Alpha plays.
@@ -251,6 +260,14 @@ test('the play button on a folder starts its first book without opening it', asy
 	await expect(bar.getByRole('button', { name: 'Pause' })).toBeVisible({ timeout: 10_000 });
 	// Still at the root: the folder was not opened.
 	await expect(page.getByRole('heading', { name: 'Library' })).toBeVisible();
+
+	// The folder holds the playing book, so it shows as playing: its button
+	// pauses and resumes what's playing instead of restarting the folder.
+	await page.mouse.move(0, 0);
+	await expect(folderCard.getByRole('button', { name: 'Pause' })).toBeVisible();
+	await folderCard.getByRole('button', { name: 'Pause' }).click();
+	await expect(bar.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
+	await expect(bar).toContainText('Part 1');
 });
 
 test('a book moved into a folder still plays from inside the folder', async ({ page }) => {
@@ -372,4 +389,81 @@ test('the login page opened by the desktop app says so and keeps the sign-in met
 	await page.goto('/login');
 	await expect(page.getByText('signing in for the BookPlayer desktop app')).toHaveCount(0);
 	await expect(page.getByRole('link', { name: 'Continue without an account' })).toBeVisible();
+});
+
+test('select mode marks books finished and unfinished', async ({ page }) => {
+	await page.goto('/library');
+	await page.locator('input[type=file]').setInputFiles([
+		{ name: 'One.wav', mimeType: 'audio/wav', buffer: makeWav() },
+		{ name: 'Two.wav', mimeType: 'audio/wav', buffer: makeWav() }
+	]);
+	const importDialog = page.getByRole('dialog', { name: 'Import' });
+	await importDialog.getByRole('button', { name: /^Import \d+ files?$/ }).click();
+	await expect(importDialog).toBeHidden();
+
+	await page.getByRole('button', { name: 'Select', exact: true }).click();
+	await page.getByRole('button', { name: /^One,/ }).click();
+	await page.getByRole('button', { name: /^Two,/ }).click();
+	await page.getByRole('button', { name: 'Mark finished' }).click();
+
+	// Both count as finished now.
+	await page.getByRole('button', { name: 'Finished', exact: true }).click();
+	await expect(page.getByRole('button', { name: /^One,.*Finished/ })).toBeVisible();
+	await expect(page.getByRole('button', { name: /^Two,.*Finished/ })).toBeVisible();
+
+	// With only finished books picked, the action offers the reverse.
+	await page.getByRole('button', { name: 'Select', exact: true }).click();
+	await page.getByRole('button', { name: /^One,/ }).click();
+	await page.getByRole('button', { name: 'Mark unfinished' }).click();
+	await page.getByRole('button', { name: 'Unfinished', exact: true }).click();
+	await expect(page.getByRole('button', { name: /^One,/ })).toBeVisible();
+	await expect(page.getByRole('button', { name: /^Two,/ })).toHaveCount(0);
+});
+
+test('a bound book with no files leaves the playing book alone', async ({ page }) => {
+	await page.goto('/library');
+	// A normal book, and a bound book whose files we then remove from this device.
+	await page
+		.locator('input[type=file]')
+		.setInputFiles([{ name: 'Playing.wav', mimeType: 'audio/wav', buffer: makeWav(20) }]);
+	const importDialog = page.getByRole('dialog', { name: 'Import' });
+	await importDialog.getByRole('button', { name: /^Import \d+ files?$/ }).click();
+	await expect(importDialog).toBeHidden();
+	await page.locator('input[type=file]').setInputFiles([
+		{ name: 'Ch 1.wav', mimeType: 'audio/wav', buffer: makeWav() },
+		{ name: 'Ch 2.wav', mimeType: 'audio/wav', buffer: makeWav() }
+	]);
+	await importDialog.getByRole('radio', { name: /As a new bound book/ }).check();
+	await importDialog.getByRole('textbox', { name: 'Folder name' }).fill('Empty Bound');
+	await importDialog.getByRole('button', { name: /^Import \d+ files?$/ }).click();
+	await expect(importDialog).toBeHidden();
+	await page.evaluate(async () => {
+		await new Promise<void>((resolve, reject) => {
+			const req = indexedDB.open('bookplayer');
+			req.onerror = () => reject(req.error);
+			req.onsuccess = () => {
+				const tx = req.result.transaction('library_items', 'readwrite');
+				const store = tx.objectStore('library_items');
+				const all = store.getAll();
+				all.onsuccess = () => {
+					for (const row of all.result as { uuid: string; relativePath: string }[])
+						if (row.relativePath.startsWith('Empty Bound/')) store.delete(row.uuid);
+				};
+				tx.oncomplete = () => resolve();
+				tx.onerror = () => reject(tx.error);
+			};
+		});
+	});
+	await page.reload();
+
+	await page.getByRole('button', { name: /^Playing,/ }).click();
+	const bar = page.getByRole('region', { name: 'BookPlayer' });
+	await expect(bar.getByRole('button', { name: 'Pause' })).toBeVisible({ timeout: 10_000 });
+
+	await page.getByRole('button', { name: /^Empty Bound,/ }).click();
+	await expect(page.getByRole('alert')).toContainText('This bound book has no files.');
+	// Still the first book, still playing.
+	await expect(bar).toContainText('Playing');
+	await expect(bar).not.toContainText('Empty Bound');
+	await expect(bar.getByRole('button', { name: 'Pause' })).toBeVisible();
 });

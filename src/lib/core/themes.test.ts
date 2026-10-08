@@ -41,9 +41,9 @@ describe('themes', () => {
 		expect(sectionBackground(THEMES[0].dark, true)).toBe(THEMES[0].dark.secondarySystemBackground);
 	});
 
-	it('makes themes two-tone by default, with Pure Black kept one-tone', () => {
+	it('makes themes two-tone by default, with the two Default themes kept one-tone', () => {
 		for (const t of THEMES) {
-			if (t.title === 'Default / Pure Black') {
+			if (t.title.startsWith('Default /')) {
 				expect(t.twoTone).toBe(false);
 				expect(t.dark.accent2).toBe(t.dark.accent);
 				continue;

@@ -13,7 +13,7 @@ import { getFiles } from '../storage/files';
 import { appFetch } from '../net';
 import { audioExists, audioRead, audioUrl } from '../library/audio';
 import { ensureVideoArtwork } from '../library/thumbnail';
-import { freshRemoteURL, queueUpdate, rollupAndQueue } from '../sync/engine';
+import { freshRemoteURL, queueUpdate, requestFetch, rollupAndQueue } from '../sync/engine';
 import { parseRemote, syntheticChapter } from '../library/metadata';
 import { addMarker } from '../library/bookmarks';
 import { onProgressSaved } from '../integrations/progress';
@@ -112,6 +112,8 @@ export class PlayerEngine {
 	private listeners = new Set<Listener>();
 	private fileIndex = -1;
 	private objectUrl: string | null = null;
+	/** Whether a failure in the book being loaded may move on to the next one. */
+	private advanceOnFailure = false;
 	/** The remote URL the element is playing, or null for a local file. */
 	private remoteSource: string | null = null;
 	/** The remote file already re-signed once after a failure in this load. */
@@ -205,9 +207,19 @@ export class PlayerEngine {
 	 */
 	async load(
 		item: LibraryItem,
-		opts: { autoplay?: boolean; silent?: boolean; siblings?: LibraryItem[] } = {}
+		opts: {
+			autoplay?: boolean;
+			silent?: boolean;
+			siblings?: LibraryItem[];
+			/** The player is moving on by itself (end of a book, past a failed one). */
+			continuing?: boolean;
+		} = {}
 	): Promise<void> {
 		if (item.type === ItemType.FOLDER) return;
+		// A failure skips ahead only if playback was already going: you were
+		// listening, or the player was moving on by itself. Tapping a book while
+		// idle or paused shows the problem and stays put.
+		this.advanceOnFailure = this.state.playing || !!opts.continuing;
 		const token = ++this.loadToken;
 		this.resignedFor = null;
 		await this.saveProgress(true);
@@ -233,7 +245,17 @@ export class PlayerEngine {
 						.sort((a, b) => a.orderRank - b.orderRank)
 				: [item];
 		if (files.length === 0) {
-			this.emit({ loading: false, error: opts.silent ? null : 'empty' });
+			// Keep the book that was playing: the new one can't start.
+			this.restore(snapshot);
+			// A bound book that lists files but has none here yet: its contents
+			// haven't been fetched from the cloud. Ask for them so a retry works.
+			const listed = Number(item.author ?? 0) > 0;
+			if (listed && can.cloudSync(tier)) {
+				void requestFetch(item.relativePath, { force: true });
+				this.emit({ error: opts.silent ? null : 'notHereYet' });
+			} else {
+				this.emit({ error: opts.silent ? null : 'empty' });
+			}
 			return;
 		}
 		// Every file must be on this device, on a connected media server, or have a
@@ -371,6 +393,7 @@ export class PlayerEngine {
 			reason = diag.reason;
 			detail = diag.detail;
 		}
+		if (this.state.playing) this.advanceOnFailure = true;
 		await this.reportAndSkip(reason, this.state.item, file, undefined, undefined, detail);
 	}
 
@@ -379,12 +402,21 @@ export class PlayerEngine {
 		const idx = fileIndexAt(t, position);
 		const file = t.files[idx];
 		const a = this.ensureAudio();
+		let early: Promise<void> | null = null;
 		if (idx !== this.fileIndex) {
 			const src = await this.sourceFor(file.item);
 			if (token !== this.loadToken) return;
 			this.fileIndex = idx;
 			a.src = src;
 			a.load();
+			// Start playing now, while the click that asked for it still counts:
+			// browsers (WebKit most strictly) refuse play() once that moment has
+			// passed, and loading and seeking a fresh file can take seconds. Muted
+			// until the seek below lands on the saved position.
+			if (autoplay) {
+				a.muted = true;
+				early = a.play().catch(() => undefined);
+			}
 		}
 		a.playbackRate = this.state.speed;
 		this.applyVolume();
@@ -392,7 +424,12 @@ export class PlayerEngine {
 		this.emit({ isVideo: video });
 		if (video) void ensureVideoArtwork(file.item);
 		const local = clamp(position - file.start, 0, Math.max(0, file.duration));
-		await this.seekElement(local);
+		try {
+			await this.seekElement(local);
+			await early;
+		} finally {
+			a.muted = false;
+		}
 		if (token !== this.loadToken) return;
 		this.emit({ loading: false, position, chapterIndex: chapterIndexAt(t, position) });
 		this.updateMediaSessionMetadata();
@@ -424,6 +461,24 @@ export class PlayerEngine {
 		});
 	}
 
+	/**
+	 * play(), retried once when it was only interrupted (AbortError: a load or
+	 * a move of the element cut in) as soon as the element can play.
+	 */
+	private async startElement(a: HTMLMediaElement): Promise<void> {
+		try {
+			await a.play();
+		} catch (err) {
+			if (!(err instanceof DOMException && err.name === 'AbortError')) throw err;
+			if (a.readyState < 3)
+				await new Promise<void>((resolve) => {
+					a.addEventListener('canplay', () => resolve(), { once: true });
+					setTimeout(resolve, 5000);
+				});
+			await a.play();
+		}
+	}
+
 	// ---------- transport ----------
 
 	async play(): Promise<void> {
@@ -444,13 +499,18 @@ export class PlayerEngine {
 		this.emit({ loading: true, storageFull: false });
 		try {
 			if (this.ctx?.state === 'suspended') await this.ctx.resume();
-			await this.audio.play();
+			await this.startElement(this.audio);
 			this.emit({ playing: true, loading: false, error: null });
 			this.startTicks();
 			void addMarker(this.state.item, this.state.position, BookmarkType.PLAY);
 			await this.saveProgress();
 		} catch (err) {
 			console.warn('play() rejected', err);
+			// The browser wants a fresh click: stay paused, no error. Pressing play works.
+			if (err instanceof DOMException && err.name === 'NotAllowedError') {
+				this.emit({ playing: false, loading: false });
+				return;
+			}
 			this.emit({ playing: false, loading: false, error: 'playback' });
 		}
 	}
@@ -604,14 +664,14 @@ export class PlayerEngine {
 		if (!item) return;
 		const playable = this.siblings.filter((s) => s.type !== ItemType.FOLDER);
 		const i = playable.findIndex((s) => s.uuid === item.uuid);
-		const next = i === -1 ? null : (playable[i + 1] ?? null);
+		const next = i === -1 || !this.advanceOnFailure ? null : (playable[i + 1] ?? null);
 		this.emit({
 			problem: { item, file: file ?? item, reason, detail, skipped: !!next },
 			loading: false,
 			error: null
 		});
 		if (next) {
-			await this.load(next, { autoplay, silent: true });
+			await this.load(next, { autoplay, silent: true, continuing: true });
 			return;
 		}
 		if (snapshot && snapshot.item && snapshot.item.uuid !== item.uuid) {
@@ -752,7 +812,7 @@ export class PlayerEngine {
 		const start = n.isFinished
 			? { ...n, currentTime: 0, isFinished: false, percentCompleted: 0 }
 			: n;
-		await this.load(start, { autoplay: true });
+		await this.load(start, { autoplay: true, continuing: true });
 	}
 
 	private startTicks(): void {

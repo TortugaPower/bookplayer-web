@@ -5,6 +5,7 @@
 	import Icon from '$lib/components/Icon.svelte';
 	import ServerIcon from '$lib/components/ServerIcon.svelte';
 	import LibraryCard from '$lib/components/LibraryCard.svelte';
+	import SkeletonGrid from '$lib/components/SkeletonGrid.svelte';
 	import ServerBookSheet from '$lib/components/ServerBookSheet.svelte';
 	import AddServerSheet from '$lib/components/AddServerSheet.svelte';
 	import { toast } from '$lib/components/toast.svelte';
@@ -54,6 +55,8 @@
 	let problem = $state<'expired' | 'unreachable' | 'no-libraries' | 'error' | null>(null);
 	let errorText = $state('');
 	let tab = $state<'books' | 'authors'>('books');
+	/** Books view: everything, only what isn't in the library yet, or only what is. */
+	let have = $state<'all' | 'new' | 'added'>('all');
 	let selecting = $state(false);
 	let searching = $state(false);
 	let query = $state('');
@@ -180,6 +183,7 @@
 	const visible = $derived(
 		books.filter((b) => {
 			if (authorFilter && b.author !== authorFilter) return false;
+			if (have !== 'all' && inLibrary(b) !== (have === 'added')) return false;
 			const q = query.trim().toLowerCase();
 			return !q || b.title.toLowerCase().includes(q) || (b.author ?? '').toLowerCase().includes(q);
 		})
@@ -292,6 +296,14 @@
 						{#each servers as s (s.id)}<option value={s.id}>{s.name}</option>{/each}
 					</select>
 				</label>
+				<span class="sep" aria-hidden="true">›</span>
+				<!-- Books or Authors, switched the same way as the server. -->
+				<label class="title-switch">
+					<select class="page-title" bind:value={tab} aria-label={m.server_view()}>
+						<option value="books">{m.server_tab_books()}</option>
+						<option value="authors">{m.server_tab_authors()}</option>
+					</select>
+				</label>
 			{/if}
 		</nav>
 		<div class="actions">
@@ -332,18 +344,28 @@
 	{:else}
 		<div class="toolbar">
 			<div class="chips">
-				<button
-					type="button"
-					class="btn chip"
-					aria-pressed={tab === 'books'}
-					onclick={() => (tab = 'books')}>{m.server_tab_books()}</button
-				>
-				<button
-					type="button"
-					class="btn chip"
-					aria-pressed={tab === 'authors'}
-					onclick={() => (tab = 'authors')}>{m.server_tab_authors()}</button
-				>
+				{#if tab === 'books'}
+					<div class="chips" role="group" aria-label={m.server_filter()}>
+						<button
+							type="button"
+							class="btn chip"
+							aria-pressed={have === 'all'}
+							onclick={() => (have = 'all')}>{m.server_filter_all()}</button
+						>
+						<button
+							type="button"
+							class="btn chip"
+							aria-pressed={have === 'new'}
+							onclick={() => (have = 'new')}>{m.server_filter_new()}</button
+						>
+						<button
+							type="button"
+							class="btn chip"
+							aria-pressed={have === 'added'}
+							onclick={() => (have = 'added')}>{m.server_filter_added()}</button
+						>
+					</div>
+				{/if}
 				{#if authorFilter && tab === 'books'}
 					<button
 						type="button"
@@ -440,6 +462,9 @@
 		{:else if books.length && visible.length === 0}
 			<p class="muted center">{m.server_no_results()}</p>
 		{/if}
+		{#if loading && books.length === 0 && !problem}
+			<SkeletonGrid />
+		{/if}
 		<ul class="grid">
 			{#each visible as b (b.id)}
 				<LibraryCard
@@ -452,12 +477,16 @@
 					ontoggle={(item) => toggle(fromItem(item))}
 				/>
 			{/each}
+			<!-- Loading the next page: placeholder cards where the new ones will appear. -->
+			{#if loading && books.length > 0}<SkeletonGrid inline count={6} />{/if}
 		</ul>
 		{#if !done && !problem}
-			<div bind:this={sentinel} class="more muted">{loading ? m.common_loading() + '…' : ''}</div>
+			<div bind:this={sentinel} class="more"></div>
 		{/if}
 	{:else}
-		{#if authors.length === 0}
+		{#if loading && books.length === 0 && !problem}
+			<SkeletonGrid count={6} />
+		{:else if authors.length === 0}
 			<p class="muted center">{m.server_no_authors()}</p>
 		{/if}
 		<ul class="authors">
@@ -544,6 +573,8 @@
 		/* A select doesn't inherit the heading font; give it the library title's. */
 		font: var(--text-h2);
 		letter-spacing: var(--tracking-tight);
+		/* Size to the picked option, not the longest one, so the arrow sits right after it. */
+		field-sizing: content;
 		appearance: none;
 		border: 0;
 		background: transparent;

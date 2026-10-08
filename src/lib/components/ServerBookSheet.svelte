@@ -98,9 +98,11 @@
 		gap: 20px;
 		flex-wrap: wrap;
 	}
+	/* Square, like the covers servers send, and never stretched by the text beside it. */
 	.cover {
-		flex: 0 0 150px;
-		aspect-ratio: 2 / 3;
+		flex: 0 0 170px;
+		align-self: flex-start;
+		aspect-ratio: 1;
 		border-radius: 10px;
 		overflow: hidden;
 		background: var(--bg-sunken);

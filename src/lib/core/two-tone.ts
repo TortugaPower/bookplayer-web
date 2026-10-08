@@ -9,7 +9,7 @@
  * Every value reads at 3:1 or better on its own page background.
  */
 export const SECOND_TONES: Record<string, { light: string; dark: string } | null> = {
-	'Default / Dark': { light: '#D4552A', dark: '#FF8A5C' },
+	'Default / Dark': null,
 	'Default / Pure Black': null,
 	'Blue Marine': { light: '#A8690F', dark: '#E8C07D' },
 	'Rose Blush': { light: '#7036D8', dark: '#B48CFF' },

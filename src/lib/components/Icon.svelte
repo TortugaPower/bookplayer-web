@@ -25,6 +25,9 @@
 		library:
 			'M4 6H2v14c0 1.1.9 2 2 2h14v-2H4zm16-4H8a2 2 0 0 0-2 2v12c0 1.1.9 2 2 2h12a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2z',
 		upload: 'M9 16h6v-6h4l-7-7-7 7h4zm-4 2h14v2H5z',
+		// Material's create-new-folder, with the + moved to the folder's center.
+		folderAdd:
+			'M20 6h-8l-2-2H4c-1.11 0-1.99.89-1.99 2L2 18c0 1.11.89 2 2 2h16c1.11 0 2-.89 2-2V8c0-1.11-.89-2-2-2zm-4 8h-3v3h-2v-3h-3v-2h3V9h2v3h3v2z',
 		download: 'M19 9h-4V3H9v6H5l7 7zM5 18v2h14v-2z',
 		plug: 'M16 7V3h-2v4h-4V3H8v4H7a1 1 0 0 0-1 1v4a6 6 0 0 0 5 5.9V22h2v-4.1a6 6 0 0 0 5-5.9V8a1 1 0 0 0-1-1h-1z',
 		lock: 'M18 8h-1V6A5 5 0 0 0 7 6v2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10a2 2 0 0 0-2-2zM9 6a3 3 0 0 1 6 0v2H9zm3 11a2 2 0 1 1 0-4 2 2 0 0 1 0 4z',
