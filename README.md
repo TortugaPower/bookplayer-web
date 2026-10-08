@@ -68,14 +68,14 @@ The SQLite and filesystem paths are not exercised by the automated tests, which 
 Apple, Google and passkeys only work on a registered HTTPS domain, which a packaged Tauri app is not. The desktop login therefore opens the hosted web app (`PUBLIC_WEB_APP_URL`) in the system browser with `/login?desktop=1&state=<nonce>`. After signing in there, the page returns the session through `bookplayer://auth?...`; the app accepts it only when `state` matches the nonce it issued (`src/lib/core/auth/handoff.ts`).
 
 - On macOS the `bookplayer://` scheme is registered by the app bundle, so test the full flow with a built app (`npm run tauri:app`, then open `src-tauri/target/debug/bundle/macos/BookPlayer.app`), not `tauri dev`. That script skips the `.dmg`, whose packaging step asks for Finder automation permission. Windows and Linux register it at runtime.
-- The desktop app sends API, upload and RevenueCat requests through Tauri's HTTP plugin (`src/lib/core/net.ts`), so servers need no CORS rule for its origin. A relative `PUBLIC_API_BASE_URL` such as `/api/v1` resolves against `PUBLIC_WEB_APP_URL` there.
+- The desktop app sends API, upload and RevenueCat requests through Tauri's HTTP plugin (`src/lib/core/net.ts`), so servers need no CORS rule for its origin. A relative `PUBLIC_API_BASE_URL` such as `/api/v1` resolves against `PUBLIC_WEB_APP_URL` there, which only works when that is a dev server proxying `/api`: the hosted web app has no `/api` proxy, so release builds use the full API URL.
 - The link currently carries the API token. Once the backend has a one-time code exchange, only `buildHandoffUrl` and the desktop listener change.
 
 ## Configuration
 
 | Variable                    | Purpose                                                                                                     |
 | --------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `PUBLIC_API_BASE_URL`       | Backend base URL, default `https://api.tortugapower.com/v1`                                                 |
+| `PUBLIC_API_BASE_URL`       | Backend base URL, default `https://api.bookplayer.app/v1`                                                   |
 | `PUBLIC_GOOGLE_CLIENT_ID`   | OAuth client for Sign in with Google. Leave empty to hide the button.                                       |
 | `PUBLIC_REVENUECAT_API_KEY` | RevenueCat Web Billing key. Leave empty to fall back to the passkey login's `has_subscription`.             |
 | `PUBLIC_APPLE_CLIENT_ID`    | Services ID for Sign in with Apple on the web. Leave empty to hide the button.                              |

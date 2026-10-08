@@ -21,8 +21,9 @@ export async function appFetch(input: string, init?: RequestInit): Promise<Respo
 
 /**
  * Resolve the API base. A relative base such as `/api/v1` only works on the
- * dev server that proxies it; the desktop app resolves it against the hosted
- * web app instead (which proxies `/api` the same way).
+ * dev server that proxies it; the desktop app resolves it against
+ * `PUBLIC_WEB_APP_URL`, so that must be a dev server too. The hosted web app has
+ * no `/api` proxy: release builds use the full API URL.
  */
 export function resolveApiBase(base: string): string {
 	const trimmed = base.replace(/\/$/, '');
