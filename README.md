@@ -50,6 +50,15 @@ npx playwright test      # end-to-end (needs: npx playwright install chromium)
 npm run build            # static build into build/
 ```
 
+## Deploy (web)
+
+```bash
+DRY_RUN=1 npm run deploy:web   # build, then list what would upload
+npm run deploy:web             # build and upload to s3://bookplayer-web-app
+```
+
+Uses your AWS credentials (`AWS_PROFILE`); `BUCKET` overrides the bucket. The build reads the same `.env` / `.env.production` as `npm run build`. Hashed files under `_app/immutable/` are uploaded with a one-year immutable cache and everything else with `no-cache`, so a deploy is live as soon as it finishes, with no CloudFront invalidation. Old hashed files stay in the bucket so tabs still on the previous build keep working. See `infra/deploy-web.sh`.
+
 ## Desktop (Tauri)
 
 Install the Rust toolchain from https://rustup.rs, then:
