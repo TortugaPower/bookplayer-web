@@ -10,7 +10,7 @@ import { appFetch, resolveApiBase } from '../net';
 /** The `accept-version` the iOS app sends (NetworkClient.swift). */
 export const API_VERSION = '2022-12-12';
 
-export const API_BASE = resolveApiBase(PUBLIC_API_BASE_URL || 'https://api.tortugapower.com/v1');
+export const API_BASE = resolveApiBase(PUBLIC_API_BASE_URL || 'https://api.bookplayer.app/v1');
 
 export class ApiError extends Error {
 	constructor(
