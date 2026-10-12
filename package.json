@@ -19,6 +19,7 @@
 		"tauri:dev": "tauri dev",
 		"tauri:build": "tauri build",
 		"tauri:app": "tauri build --debug --bundles app",
+		"deploy:web": "bash infra/deploy-web.sh",
 		"i18n": "paraglide-js compile --project ./project.inlang --outdir ./src/lib/paraglide --strategy localStorage preferredLanguage baseLocale --emit-ts-declarations --output-structure locale-modules --silent"
 	},
 	"devDependencies": {

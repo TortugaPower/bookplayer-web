@@ -19,7 +19,53 @@ export default defineConfig(({ mode }) => {
 				},
 				// Single-page app: every route falls back to index.html so the same build
 				// serves S3 and the Tauri shell.
-				adapter: adapter({ fallback: 'index.html', strict: false })
+				adapter: adapter({ fallback: 'index.html', strict: false }),
+				// Web only: written into index.html as a <meta> CSP with hashes of the
+				// inline bootstrap script. Tauri builds (TAURI_ENV_* is set for
+				// beforeBuildCommand) skip it, since the shell also needs ipc: and asset:.
+				// connect/img/media stay open to any https host because users point the
+				// app at their own Jellyfin/Audiobookshelf servers; loopback is listed
+				// because Chrome exempts it from mixed-content blocking.
+				csp: process.env.TAURI_ENV_PLATFORM
+					? undefined
+					: {
+							mode: 'hash',
+							directives: {
+								'default-src': ['self'],
+								'script-src': [
+									'self',
+									'https://accounts.google.com/gsi/client',
+									'https://appleid.cdn-apple.com'
+								],
+								'style-src': [
+									'self',
+									'unsafe-inline',
+									'https://fonts.googleapis.com',
+									'https://accounts.google.com/gsi/style'
+								],
+								'font-src': ['self', 'https://fonts.gstatic.com'],
+								'img-src': [
+									'self',
+									'data:',
+									'blob:',
+									'https:',
+									'http://localhost:*',
+									'http://127.0.0.1:*'
+								],
+								'media-src': [
+									'self',
+									'blob:',
+									'https:',
+									'http://localhost:*',
+									'http://127.0.0.1:*'
+								],
+								'connect-src': ['self', 'https:', 'http://localhost:*', 'http://127.0.0.1:*'],
+								'frame-src': ['https://accounts.google.com/gsi/', 'https://appleid.apple.com'],
+								'object-src': ['none'],
+								'base-uri': ['self'],
+								'form-action': ['self']
+							}
+						}
 			}),
 
 			paraglideVitePlugin({
