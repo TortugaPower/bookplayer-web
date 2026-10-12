@@ -40,7 +40,7 @@
 				<span>{server.name}</span>
 			</div>
 			<div class="body">
-				<div class="cover">
+				<div class="cover" class:art-placeholder={!book.coverUrl || coverFailed}>
 					{#if book.coverUrl && !coverFailed}
 						<img src={book.coverUrl} alt="" onerror={() => (coverFailed = true)} />
 					{:else}
@@ -67,16 +67,16 @@
 					<p class="hint">
 						{inLibrary ? m.server_already_in_library() : m.server_stream_download_hint()}
 					</p>
-					<dl>
-						<dt>{m.server_duration()}</dt>
-						<dd>{book.duration ? formatDuration(book.duration) : m.server_unknown()}</dd>
-						<dt>{m.server_genres()}</dt>
-						<dd>{book.genres || m.server_none()}</dd>
-						<dt>{m.server_file_path()}</dt>
-						<dd class="path">{book.path ?? m.server_unknown()}</dd>
-					</dl>
 				</div>
 			</div>
+			<dl>
+				<dt>{m.server_duration()}</dt>
+				<dd>{book.duration ? formatDuration(book.duration) : m.server_unknown()}</dd>
+				<dt>{m.server_genres()}</dt>
+				<dd>{book.genres || m.server_none()}</dd>
+				<dt>{m.server_file_path()}</dt>
+				<dd class="path">{book.path ?? m.server_unknown()}</dd>
+			</dl>
 		</div>
 	{/if}
 </Sheet>
@@ -105,7 +105,6 @@
 		aspect-ratio: 1;
 		border-radius: 10px;
 		overflow: hidden;
-		background: var(--bg-sunken);
 		box-shadow: 0 6px 18px rgba(20, 20, 40, 0.2);
 		position: relative;
 	}

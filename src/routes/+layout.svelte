@@ -23,6 +23,8 @@
 	import { can } from '$lib/core/auth/tier';
 	import { m } from '$lib/paraglide/messages';
 	import AppIcon from '$lib/components/AppIcon.svelte';
+	import NowPlaying from '$lib/components/NowPlaying.svelte';
+	import { nowPlaying, closeNowPlaying } from '$lib/state/now-playing.svelte';
 
 	let { children } = $props();
 
@@ -59,6 +61,7 @@
 				() => toast.show(m.desktop_rejected(), 'error')
 			);
 			initSync();
+			void repo.purgeAutomaticMarkers();
 			void getFiles().then((f) => f.requestPersistence());
 			const last = settings.value.last_item_uuid;
 			if (last) {
@@ -97,9 +100,7 @@
 	});
 
 	const path = $derived(page.url.pathname);
-	const hasPlayer = $derived(
-		playerView.s.item !== null && path !== '/login' && !path.startsWith('/book/')
-	);
+	const hasPlayer = $derived(playerView.s.item !== null && path !== '/login' && !nowPlaying.open);
 
 	async function signOut() {
 		await player.unload();
@@ -119,7 +120,8 @@
 </svelte:head>
 
 <a class="skip" href="#main">{m.nav_library()}</a>
-<div class="shell" class:with-player={hasPlayer}>
+<!-- The page behind the now playing panel is out of reach until it closes. -->
+<div class="shell" class:with-player={hasPlayer} inert={nowPlaying.open}>
 	<header class="top">
 		<a class="brand" href={resolve('/library')}>
 			<AppIcon size={32} />
@@ -158,6 +160,11 @@
 		{/if}
 	</main>
 </div>
+{#if nowPlaying.uuid && session.ready}
+	{#key nowPlaying.uuid}
+		<NowPlaying uuid={nowPlaying.uuid} onclose={closeNowPlaying} />
+	{/key}
+{/if}
 <PlayerBar />
 <VideoPanel />
 <Toasts />

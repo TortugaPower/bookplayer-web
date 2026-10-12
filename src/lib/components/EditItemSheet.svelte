@@ -173,7 +173,7 @@
 					{#if preview && !removeArtwork}
 						<img src={preview} alt="" class="preview" />
 					{:else}
-						<div class="placeholder"><FolderArt kind="note" /></div>
+						<div class="placeholder art-placeholder"><FolderArt kind="note" /></div>
 					{/if}
 				</div>
 				<div class="drop-actions">
@@ -255,9 +255,6 @@
 	}
 	.preview {
 		object-fit: cover;
-	}
-	.placeholder {
-		background: var(--bg-sunken);
 	}
 	.drop-actions {
 		display: flex;

@@ -17,14 +17,13 @@
 	import { relinkFile } from '$lib/core/library/relink';
 	import { toast } from './toast.svelte';
 	import { m } from '$lib/paraglide/messages';
+	import { nowPlaying, nowPlayingClick } from '$lib/state/now-playing.svelte';
 	import { showIntegrations } from '$lib/state/integrations.svelte';
 
 	const s = $derived(playerView.s);
 	// The book detail page hosts its own controls, and the sign-in page has no
 	// room for a player; the bar hides on both.
-	const onDetail = $derived(
-		page.url.pathname.startsWith('/book/') || page.url.pathname === '/login'
-	);
+	const onDetail = $derived(nowPlaying.open || page.url.pathname === '/login');
 
 	let showChapters = $state(false);
 	let showBookmarks = $state(false);
@@ -131,6 +130,7 @@
 			<a
 				class="left"
 				href={resolve('/book/[uuid]', { uuid: s.item.uuid })}
+				onclick={(e) => s.item && nowPlayingClick(e, s.item.uuid)}
 				aria-label={m.detail_open()}
 			>
 				<Artwork item={s.item} size={80} />

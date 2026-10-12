@@ -3,7 +3,7 @@
  * and the fetch-merge rules from the Android sync engine. Persistence goes
  * through the Store interface (IndexedDB in browsers, SQLite on desktop).
  */
-import { getStore } from '../db';
+import { getStore, kvGet, kvSet } from '../db';
 import { uuid } from '../id';
 import {
 	ancestors,
@@ -15,6 +15,7 @@ import {
 } from '../paths';
 import { getSort } from '../settings';
 import {
+	BookmarkType,
 	ItemType,
 	type Bookmark,
 	type Chapter,
@@ -82,9 +83,23 @@ export async function chaptersOf(bookUuid: string): Promise<Chapter[]> {
 
 export async function bookmarksOf(bookUuid: string): Promise<Bookmark[]> {
 	const rows = await (await getStore()).getByIndex<Bookmark>('bookmarks', 'bookUuid', bookUuid);
-	return rows.filter((b) => b.active).sort((a, b) => a.time - b.time);
+	return rows
+		.filter((b) => b.active && b.type === BookmarkType.USER)
+		.sort((a, b) => a.time - b.time);
 }
 
+/**
+ * Earlier versions saved a hidden marker on every play, skip and sleep stop.
+ * Nothing used them and they were never synced; this removes them, once.
+ */
+export async function purgeAutomaticMarkers(): Promise<void> {
+	if (await kvGet<boolean>('markers_purged')) return;
+	const store = await getStore();
+	const rows = await store.getAll<Bookmark>('bookmarks');
+	for (const b of rows) if (b.type !== BookmarkType.USER) await store.delete('bookmarks', b.id);
+	await kvSet('markers_purged', true);
+	notify();
+}
 export async function getArtwork(uuid: string): Promise<Blob | null> {
 	return (await getStore()).getBlob(uuid);
 }

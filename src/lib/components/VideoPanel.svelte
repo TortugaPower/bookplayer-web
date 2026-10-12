@@ -9,13 +9,12 @@
 	import { formatDuration } from '$lib/core/time';
 	import { toast } from './toast.svelte';
 	import { m } from '$lib/paraglide/messages';
+	import { nowPlaying, nowPlayingClick } from '$lib/state/now-playing.svelte';
 
 	const s = $derived(playerView.s);
 	const chapter = $derived(playerView.currentChapter);
 	// The book page hosts the video itself.
-	const onDetail = $derived(
-		page.url.pathname.startsWith('/book/') || page.url.pathname === '/login'
-	);
+	const onDetail = $derived(nowPlaying.open || page.url.pathname === '/login');
 	const show = $derived(
 		s.item !== null && s.isVideo && video.visible && !onDetail && !video.expanded
 	);
@@ -89,6 +88,7 @@
 					<a
 						class="tool"
 						href={resolve('/book/[uuid]', { uuid: s.item.uuid })}
+						onclick={(e) => s.item && nowPlayingClick(e, s.item.uuid)}
 						aria-label={m.video_open_book()}><Icon name="list" size={22} /></a
 					>
 				{/if}

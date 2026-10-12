@@ -42,19 +42,3 @@ export async function deleteBookmark(item: LibraryItem, bookmark: Bookmark): Pro
 	await repo.putBookmark(b);
 	await queueBookmark(item, b);
 }
-
-/** Automatic markers written on play, skip and sleep events. Not listed in the UI. */
-export async function addMarker(
-	item: LibraryItem,
-	time: number,
-	type: BookmarkType.PLAY | BookmarkType.SKIP | BookmarkType.SLEEP
-): Promise<void> {
-	await repo.putBookmark({
-		id: uuid(),
-		bookUuid: item.uuid,
-		time: Math.floor(time),
-		note: null,
-		type,
-		active: true
-	});
-}

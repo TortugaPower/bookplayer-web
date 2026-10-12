@@ -91,7 +91,7 @@
 		aria-label={label}
 		aria-pressed={selectable ? selected : undefined}
 	>
-		<div class="cover">
+		<div class="cover" class:art-placeholder={item.type !== ItemType.BOOK}>
 			{#if item.type === ItemType.BOOK}
 				<Artwork {item} fill />
 			{:else}
@@ -202,6 +202,9 @@
 		position: relative;
 		/* Slightly wider than tall so the card gained width without gaining height. */
 		aspect-ratio: 10 / 9;
+	}
+	/* Folders and bound books use the gradient placeholder instead. */
+	.cover:not(.art-placeholder) {
 		background: var(--bg-sunken);
 	}
 	.badges {

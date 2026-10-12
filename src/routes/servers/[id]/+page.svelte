@@ -39,6 +39,7 @@
 	} from '$lib/core/integrations/media-sync';
 	import { onResourcesChange } from '$lib/core/integrations/external';
 	import { ItemType, type LibraryItem } from '$lib/core/types';
+	import { parentPath } from '$lib/core/paths';
 	import { SvelteSet } from 'svelte/reactivity';
 	import { tick } from 'svelte';
 	import { m } from '$lib/paraglide/messages';
@@ -238,7 +239,14 @@
 
 	function report(r: ServerImportResult, streamed: boolean) {
 		const parts = [];
-		if (r.added.length)
+		const [first] = r.added;
+		if (r.added.length === 1)
+			parts.push(
+				streamed
+					? m.server_added_stream_one({ title: first.title })
+					: m.server_added_download_one({ title: first.title })
+			);
+		else if (r.added.length)
 			parts.push(
 				streamed
 					? m.server_added_stream({ count: r.added.length })
@@ -247,7 +255,16 @@
 		if (r.skipped) parts.push(m.server_already_added({ count: r.skipped }));
 		if (r.noAudio) parts.push(m.server_no_audio({ count: r.noAudio }));
 		if (r.failed.length) parts.push(m.server_failed({ titles: r.failed.join(', ') }));
-		toast.show(parts.join(' '), r.failed.length && !r.added.length ? 'error' : undefined);
+		// Opens the folder the new items landed in.
+		const folder = first ? parentPath(first.relativePath) : null;
+		const action =
+			folder === null
+				? undefined
+				: {
+						label: m.server_see_in_library(),
+						href: folder ? resolve('/library/[...path]', { path: folder }) : resolve('/library')
+					};
+		toast.show(parts.join(' '), r.failed.length && !r.added.length ? 'error' : 'info', { action });
 	}
 
 	async function act(kind: 'stream' | 'download', list: ServerBook[]) {

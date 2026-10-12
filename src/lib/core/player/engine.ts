@@ -5,7 +5,7 @@
  * `onChange` and renders `state`.
  */
 import { getSettings, updateSettings } from '../settings';
-import { ItemType, type Bookmark, type LibraryItem, BookmarkType } from '../types';
+import { ItemType, type Bookmark, type LibraryItem } from '../types';
 import { isVideoFile } from '../paths';
 import { clamp } from '../time';
 import * as repo from '../library/repository';
@@ -15,7 +15,6 @@ import { audioExists, audioRead, audioUrl } from '../library/audio';
 import { ensureVideoArtwork } from '../library/thumbnail';
 import { freshRemoteURL, queueUpdate, requestFetch, rollupAndQueue } from '../sync/engine';
 import { parseRemote, syntheticChapter } from '../library/metadata';
-import { addMarker } from '../library/bookmarks';
 import { onProgressSaved } from '../integrations/progress';
 import { streamSourceFor } from '../integrations/media-sync';
 import {
@@ -502,7 +501,6 @@ export class PlayerEngine {
 			await this.startElement(this.audio);
 			this.emit({ playing: true, loading: false, error: null });
 			this.startTicks();
-			void addMarker(this.state.item, this.state.position, BookmarkType.PLAY);
 			await this.saveProgress();
 		} catch (err) {
 			console.warn('play() rejected', err);
@@ -560,7 +558,6 @@ export class PlayerEngine {
 		const t = this.state.timeline;
 		if (!t || !this.state.item) return;
 		const target = clampedSkipTarget(t, this.state.position, delta);
-		void addMarker(this.state.item, this.state.position, BookmarkType.SKIP);
 		await this.seek(target);
 	}
 
@@ -908,7 +905,6 @@ export class PlayerEngine {
 	}
 
 	private async fireSleep(): Promise<void> {
-		if (this.state.item) void addMarker(this.state.item, this.state.position, BookmarkType.SLEEP);
 		this.emit({ sleep: { kind: 'off' }, sleepRemaining: null });
 		await this.pause();
 	}

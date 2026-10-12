@@ -108,7 +108,7 @@
 							{#if book.image?.url}
 								<img src={book.image.url} alt="" loading="lazy" />
 							{:else}
-								<span class="cover-empty"><FolderArt kind="note" /></span>
+								<span class="cover-empty art-placeholder"><FolderArt kind="note" /></span>
 							{/if}
 							<span class="meta">
 								<span class="title">{book.title}</span>
@@ -200,7 +200,6 @@
 		border-radius: 4px;
 		object-fit: cover;
 		flex: none;
-		background: var(--bg-sunken);
 		display: block;
 		overflow: hidden;
 	}

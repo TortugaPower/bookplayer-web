@@ -337,8 +337,9 @@ test('a video book shows the floating panel; closing it keeps playing; the book 
 	await page.getByRole('link', { name: 'Open book', exact: true }).click();
 	await expect(page.getByRole('heading', { name: 'Chapters' })).toBeVisible();
 	await expect(panel).toBeHidden();
-	await expect(page.locator('main video')).toHaveCount(1);
-	await expect(page.getByRole('button', { name: 'Pause' })).toBeVisible();
+	const nowPlaying = page.locator('.now-playing');
+	await expect(nowPlaying.locator('video')).toHaveCount(1);
+	await expect(nowPlaying.getByRole('button', { name: 'Pause' })).toBeVisible();
 });
 
 test('expand turns the area above the bar into the video and Escape returns to the panel', async ({

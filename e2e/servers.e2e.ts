@@ -152,7 +152,8 @@ test('add a Jellyfin server, browse it, download a book and play it', async ({ p
 	const detail = page.getByRole('dialog', { name: 'Dune' });
 	await expect(detail.getByText('/media/Dune.wav')).toBeVisible();
 	await detail.getByRole('button', { name: 'Download' }).click();
-	await expect(page.getByText('Downloaded 1.')).toBeVisible();
+	await expect(page.getByText('Downloaded “Dune”.')).toBeVisible();
+	await expect(page.getByRole('link', { name: 'See in library' })).toBeVisible();
 	await expect(page.getByRole('button', { name: /^Dune, .*In library/ })).toBeVisible();
 
 	// Filters: what isn't in the library yet, and what is.

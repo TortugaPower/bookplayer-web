@@ -44,6 +44,7 @@
 
 <div
 	class="art"
+	class:art-placeholder={!url}
 	class:fill
 	style:width={fill ? undefined : `${size}px`}
 	style:height={fill ? undefined : `${size}px`}
@@ -68,8 +69,6 @@
 	.art {
 		flex: none;
 		border-radius: 8px;
-		/* No artwork: the music note on the same ground as folders. */
-		background: var(--bg-sunken);
 		overflow: hidden;
 	}
 	.art.fill {

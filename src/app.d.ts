@@ -5,7 +5,10 @@ declare global {
 		// interface Error {}
 		// interface Locals {}
 		// interface PageData {}
-		// interface PageState {}
+		interface PageState {
+			/** The book the now playing panel shows, opened over the current page. */
+			nowPlaying?: string;
+		}
 		// interface Platform {}
 	}
 }
