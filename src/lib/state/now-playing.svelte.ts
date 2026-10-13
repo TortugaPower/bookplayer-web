@@ -4,7 +4,7 @@
  * closes it and a reload or shared link opens the book page directly.
  */
 import { page } from '$app/state';
-import { goto, pushState } from '$app/navigation';
+import { goto, pushState, replaceState } from '$app/navigation';
 import { resolve } from '$app/paths';
 import { parentPath } from '$lib/core/paths';
 import type { LibraryItem } from '$lib/core/types';
@@ -22,6 +22,13 @@ export const nowPlaying = {
 
 export function openNowPlaying(uuid: string) {
 	pushState(resolve('/book/[uuid]', { uuid }), { nowPlaying: uuid });
+}
+
+/** Show another book in the open panel (playback moved on), in place: Back still closes it. */
+export function followNowPlaying(uuid: string) {
+	const url = resolve('/book/[uuid]', { uuid });
+	if (page.state.nowPlaying) replaceState(url, { nowPlaying: uuid });
+	else void goto(url, { replaceState: true, noScroll: true, keepFocus: true });
 }
 
 /** Back to the page underneath, or to the book's folder when opened directly. */

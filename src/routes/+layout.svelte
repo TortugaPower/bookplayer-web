@@ -161,9 +161,8 @@
 	</main>
 </div>
 {#if nowPlaying.uuid && session.ready}
-	{#key nowPlaying.uuid}
-		<NowPlaying uuid={nowPlaying.uuid} onclose={closeNowPlaying} />
-	{/key}
+	<!-- Not keyed: when playback moves on, the open panel swaps books without sliding again. -->
+	<NowPlaying uuid={nowPlaying.uuid} onclose={closeNowPlaying} />
 {/if}
 <PlayerBar />
 <VideoPanel />

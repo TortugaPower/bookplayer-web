@@ -17,6 +17,7 @@
 	import { addBookmark } from '$lib/core/library/bookmarks';
 	import { toast } from '$lib/components/toast.svelte';
 	import { m } from '$lib/paraglide/messages';
+	import { followNowPlaying } from '$lib/state/now-playing.svelte';
 
 	/**
 	 * The book page as a full-window panel that slides up over whatever page is
@@ -68,6 +69,16 @@
 	function crumbHref(index: number) {
 		return resolve('/library/[...path]', { path: crumbs.slice(0, index + 1).join('/') });
 	}
+
+	// When the book shown here was playing and playback moves on to another
+	// (the next item in the folder), the panel follows it.
+	let shownWasPlaying = false;
+	$effect(() => {
+		const playing = playerView.s.item?.uuid;
+		if (!playing) return;
+		if (playing === uuid) shownWasPlaying = true;
+		else if (shownWasPlaying) followNowPlaying(playing);
+	});
 
 	function close() {
 		onclose(book);
@@ -181,8 +192,8 @@
 					{/if}
 					<div class="titles">
 						<div>
-							<h1>{book.title}</h1>
-							<p class="muted">{book.author ?? ''}</p>
+							<h1 title={book.title}>{book.title}</h1>
+							<p class="muted" title={book.author || undefined}>{book.author ?? ''}</p>
 						</div>
 						<button
 							type="button"
@@ -302,9 +313,19 @@
 		position: fixed;
 		inset: 0;
 		z-index: 50;
-		background: var(--bg);
+		/* Frosted glass: the library stays faintly visible behind the panel. */
+		background: color-mix(in srgb, var(--bg) 55%, transparent);
+		-webkit-backdrop-filter: blur(30px) saturate(1.8);
+		backdrop-filter: blur(30px) saturate(1.8);
 		overflow: auto;
 		overscroll-behavior: contain;
+	}
+	@media (prefers-reduced-transparency: reduce) {
+		.now-playing {
+			background: var(--bg);
+			-webkit-backdrop-filter: none;
+			backdrop-filter: none;
+		}
 	}
 	/* The X stays in reach while the chapters scroll. */
 	.bar {
@@ -314,7 +335,10 @@
 		height: 0;
 		display: flex;
 		justify-content: flex-end;
-		padding: 0 28px;
+		/* Same width and side padding as .content, so the X lines up with the cards' right edge. */
+		max-width: 1600px;
+		margin: 0 auto;
+		padding: 0 44px;
 	}
 	.close {
 		margin-top: 20px;
@@ -374,14 +398,19 @@
 	}
 	.player {
 		display: grid;
+		/* A track that may shrink below its content, so a one-line title clips
+		   instead of widening the card. */
+		grid-template-columns: minmax(0, 1fr);
+		min-width: 0;
 		gap: 14px;
 	}
 	.cover-stage {
-		/* Square by default, but never taller than what leaves the controls above the fold. */
+		/* Square by default, but never taller than what leaves the controls above the
+		   fold: 460px is the rest of the panel (breadcrumb, titles, controls, padding). */
 		position: relative;
 		width: 100%;
 		aspect-ratio: 1;
-		max-height: max(220px, calc(100vh - 560px));
+		max-height: max(220px, calc(100dvh - 460px));
 		border-radius: 12px;
 		overflow: hidden;
 		background: #000;
@@ -418,10 +447,20 @@
 	.video {
 		position: relative;
 		width: 100%;
-		aspect-ratio: 16 / 9;
+		/* The same stage as the cover, so the card keeps its shape for audio and
+		   video alike; the video fits inside it on black. */
+		aspect-ratio: 1;
+		max-height: max(220px, calc(100dvh - 460px));
 		border-radius: 12px;
 		overflow: hidden;
 		background: #000;
+	}
+	/* Pinned to the stage: a 100% height would follow the uncapped square, not
+	   the max-height, and push the picture off center. */
+	.video > :global(.surface) {
+		position: absolute;
+		inset: 0;
+		height: auto;
 	}
 	.video-top {
 		position: absolute;
@@ -472,6 +511,17 @@
 		justify-content: space-between;
 		gap: 12px;
 	}
+	/* Always one title line and one author line, so the card keeps its height
+	   from book to book. */
+	.titles > div {
+		min-width: 0;
+	}
+	h1,
+	.titles p {
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
 	h1 {
 		font: var(--text-h3);
 		letter-spacing: var(--tracking-tight);
@@ -479,6 +529,7 @@
 	}
 	.titles p {
 		margin: 0;
+		min-height: 1lh;
 	}
 	.square {
 		width: 56px;
@@ -587,7 +638,7 @@
 			padding: 16px;
 		}
 		.bar {
-			padding: 0 12px;
+			padding: 0 16px;
 		}
 		.close {
 			margin-top: 12px;
@@ -597,7 +648,8 @@
 		.detail {
 			grid-template-columns: 1fr;
 		}
-		.cover-stage {
+		.cover-stage,
+		.video {
 			max-height: 420px;
 		}
 	}

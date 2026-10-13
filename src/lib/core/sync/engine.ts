@@ -261,7 +261,10 @@ async function handleTask(task: SyncTask): Promise<void> {
 }
 
 async function fetchContents(relativePath: string, allowDelete: boolean): Promise<void> {
+	// Signed: under the API version we send, the server only includes cover
+	// (thumbnail) and file links when asked to sign them.
 	const res = await libraryApi.contents(relativePath ? `${relativePath}/` : '', {
+		sign: true,
 		noLastItemPlayed: false
 	});
 	const serverItems = res.content ?? [];

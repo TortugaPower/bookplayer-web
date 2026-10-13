@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { getArtwork, onArtworkChange } from '$lib/core/library/repository';
 	import type { LibraryItem } from '$lib/core/types';
+	import { presignedIsFresh } from '$lib/core/api/client';
 	import FolderArt from './FolderArt.svelte';
 
 	/** `fill` makes the artwork size to its container instead of a fixed square. */
@@ -15,7 +16,9 @@
 		let objectUrl: string | null = null;
 		let cancelled = false;
 		const uuid = item.uuid;
-		const remote = item.artworkURL;
+		// A signed cover link that has expired would only fail; the next folder
+		// fetch brings a fresh one.
+		const remote = presignedIsFresh(item.artworkURL, 0) ? item.artworkURL : null;
 		const load = () => {
 			getArtwork(uuid).then((blob) => {
 				if (cancelled) return;
