@@ -68,6 +68,9 @@
 		border: 1px solid var(--sheet-edge);
 		box-shadow: var(--shadow);
 		display: grid;
+		/* The column may shrink below its content: long unbreakable text (a file
+		   name) clips inside the sheet instead of widening it past its frame. */
+		grid-template-columns: minmax(0, 1fr);
 		grid-template-rows: auto 1fr;
 		max-height: calc(100vh - 32px);
 	}
