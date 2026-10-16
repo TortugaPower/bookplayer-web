@@ -1,0 +1,209 @@
+<script lang="ts">
+	import { goto } from '$app/navigation';
+	import { resolve } from '$app/paths';
+	import { authApi } from '$lib/core/api/auth';
+	import { auth } from '$lib/core/auth/service';
+	import { registerPasskey } from '$lib/core/auth/passkey';
+	import { session } from '$lib/state/session.svelte';
+	import { player } from '$lib/state/player.svelte';
+	import { toast } from '$lib/components/toast.svelte';
+	import { m } from '$lib/paraglide/messages';
+	import SyncQueueSheet from '$lib/components/SyncQueueSheet.svelte';
+
+	let passkeys = $state<{ id_passkey: string; device_name: string; created_at: string }[]>([]);
+	let busy = $state(false);
+	let showQueue = $state(false);
+
+	async function load() {
+		if (!session.signedIn) return;
+		try {
+			passkeys = await authApi.listPasskeys();
+		} catch {
+			passkeys = [];
+		}
+	}
+	$effect(() => {
+		void load();
+	});
+
+	async function addPasskey() {
+		if (!session.account) return;
+		busy = true;
+		try {
+			await auth.sendCode(session.account.email);
+			const code = prompt(m.login_code());
+			if (!code) return;
+			const token = await auth.checkCode(session.account.email, code);
+			await registerPasskey(session.account.email, token);
+			await load();
+		} catch (err) {
+			toast.show(
+				m.common_error({ message: err instanceof Error ? err.message : String(err) }),
+				'error'
+			);
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function removePasskey(id: string) {
+		if (passkeys.length <= 1) {
+			toast.show(m.account_passkey_last(), 'error');
+			return;
+		}
+		await authApi.deletePasskey(id);
+		await load();
+	}
+
+	async function deleteAccount() {
+		if (!confirm(m.account_delete_confirm())) return;
+		busy = true;
+		try {
+			await player.unload();
+			await auth.deleteAccount();
+			await goto(resolve('/login'));
+		} catch (err) {
+			toast.show(
+				m.common_error({ message: err instanceof Error ? err.message : String(err) }),
+				'error'
+			);
+		} finally {
+			busy = false;
+		}
+	}
+
+	const tierLabel = $derived(
+		session.tier === 'PRO'
+			? m.tier_PRO()
+			: session.tier === 'LITE'
+				? m.tier_LITE()
+				: session.tier === 'PLUS'
+					? m.tier_PLUS()
+					: m.tier_FREE()
+	);
+</script>
+
+<svelte:head><title>{m.account_title()} · {m.app_name()}</title></svelte:head>
+
+<div class="account">
+	{#if !session.account}
+		<h2>{m.account_section()}</h2>
+		<div class="card group">
+			<div class="row">
+				<span>{m.account_not_signed_in()}</span>
+				<a class="btn primary" href={resolve('/login')}>{m.nav_sign_in()}</a>
+			</div>
+		</div>
+	{:else}
+		<h2>{m.account_section()}</h2>
+		<div class="card group">
+			<div class="row">
+				<span>{m.account_signed_in_label()}</span>
+				<span class="value">{session.account.email}</span>
+			</div>
+			<div class="row">
+				<span>{m.account_plan_label()}</span>
+				<span class="value">{tierLabel}</span>
+			</div>
+			<div class="row">
+				<span>{m.account_sync_status()}</span>
+				<span class="value">{session.canSync ? m.account_sync_on() : m.account_sync_off()}</span>
+			</div>
+			<div class="row">
+				<span>{m.queue_title()}</span>
+				<button type="button" class="btn" onclick={() => (showQueue = true)}
+					>{m.queue_open()}</button
+				>
+			</div>
+		</div>
+
+		<h2>{m.account_passkeys()}</h2>
+		<div class="card group">
+			{#each passkeys as p (p.id_passkey)}
+				<div class="row">
+					<span class="stack">
+						<span>{p.device_name}</span>
+						<span class="hint-inline"
+							>{m.account_added({ date: new Date(p.created_at).toLocaleDateString() })}</span
+						>
+					</span>
+					<button
+						type="button"
+						class="btn"
+						onclick={() => removePasskey(p.id_passkey)}
+						disabled={busy}>{m.account_passkey_remove()}</button
+					>
+				</div>
+			{:else}
+				<div class="row"><span class="muted">{m.account_no_passkeys()}</span></div>
+			{/each}
+			<div class="row">
+				<span>{m.account_passkey_add()}</span>
+				<button type="button" class="btn primary" onclick={addPasskey} disabled={busy}
+					>{m.common_ok()}</button
+				>
+			</div>
+		</div>
+		<p class="hint">{m.account_passkeys_hint()}</p>
+
+		<h2>{m.account_danger()}</h2>
+		<div class="card group">
+			<div class="row">
+				<span>{m.account_delete()}</span>
+				<button type="button" class="btn danger" onclick={deleteAccount} disabled={busy}
+					>{m.account_delete()}</button
+				>
+			</div>
+		</div>
+		<p class="hint">{m.account_delete_hint()}</p>
+	{/if}
+</div>
+
+<SyncQueueSheet bind:open={showQueue} />
+
+<style>
+	.account {
+		max-width: 820px;
+		margin: 0 auto;
+	}
+	h2 {
+		font: var(--text-h1);
+		letter-spacing: var(--tracking-tight);
+		margin: 28px 0 14px;
+	}
+	.group {
+		padding: 0 32px;
+	}
+	.row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 16px;
+		padding: 22px 0;
+		border-top: 1px solid var(--border);
+		font: var(--text-subheading);
+	}
+	.row:first-child {
+		border-top: 0;
+	}
+	.value {
+		color: var(--secondary);
+		text-align: right;
+	}
+	.stack {
+		display: grid;
+		gap: 2px;
+	}
+	.hint-inline {
+		font: var(--text-paragraph-1);
+		color: var(--secondary);
+	}
+	.hint {
+		color: var(--fg-muted);
+		font: var(--text-paragraph-2);
+		margin: 10px 32px 22px;
+	}
+	.btn.danger {
+		background: color-mix(in srgb, var(--error) 14%, transparent);
+	}
+</style>

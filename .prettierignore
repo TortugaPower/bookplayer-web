@@ -7,3 +7,13 @@ bun.lockb
 
 # Miscellaneous
 /static/
+legacy
+src/lib/paraglide
+# Written by the paraglide compiler (npm run i18n); git ignores them too.
+project.inlang/*
+!project.inlang/settings.json
+src-tauri/target
+src-tauri/gen
+build
+.svelte-kit
+package-lock.json

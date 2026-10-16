@@ -1,0 +1,39 @@
+{
+	"name": "BookPlayer",
+	"short_name": "BookPlayer",
+	"description": "A wonderful player for your audiobooks",
+	"start_url": "/library",
+	"display": "standalone",
+	"background_color": "#FAFAFA",
+	"theme_color": "#3488D1",
+	"icons": [
+		{
+			"src": "icons/192.png",
+			"sizes": "192x192",
+			"type": "image/png"
+		},
+		{
+			"src": "icons/512.png",
+			"sizes": "512x512",
+			"type": "image/png"
+		}
+	],
+	"shortcuts": [
+		{
+			"name": "Play last book",
+			"url": "/library?action=play"
+		},
+		{
+			"name": "Rewind",
+			"url": "/library?action=rewind"
+		},
+		{
+			"name": "Forward",
+			"url": "/library?action=forward"
+		},
+		{
+			"name": "Sleep timer",
+			"url": "/library?action=sleep"
+		}
+	]
+}

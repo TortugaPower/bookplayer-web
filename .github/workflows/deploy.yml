@@ -1,0 +1,92 @@
+# Publishes web.bookplayer.app. Runs ONLY for a version tag, or a manual dispatch.
+#
+# Merging to main never deploys. Releasing is `git tag v0.2.0 && git push --tags`, and a rollback
+# is redeploying an older tag.
+#
+# AWS auth is OIDC: GitHub mints a short-lived token and the job assumes an IAM role whose trust
+# policy only accepts this repo's `production` environment. No keys are stored here.
+name: Deploy
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch: # re-deploy: pick the tag to run from in the Actions UI
+
+concurrency:
+  # Two deploys must never interleave their S3 uploads. Never cancel one in flight.
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write # required for OIDC
+
+jobs:
+  check:
+    # The same checks a PR runs, reused rather than copied.
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    name: Build and publish
+    needs: check
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+
+      - name: Tag must match package.json
+        run: |
+          set -euo pipefail
+          pkg="$(node -p "require('./package.json').version")"
+          ref="${GITHUB_REF#refs/tags/}"
+          if [ "${GITHUB_REF}" = "${ref}" ]; then
+            echo "Manual run from ${GITHUB_REF}, shipping version ${pkg}"
+            exit 0
+          fi
+          if [ "v${pkg}" != "${ref}" ]; then
+            echo "::error::Tag ${ref} does not match package.json version ${pkg}. Bump package.json, or retag."
+            exit 1
+          fi
+          echo "Releasing ${ref}"
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: Build and deploy
+        run: npm run deploy:web
+        env:
+          BUCKET: ${{ secrets.DEPLOY_BUCKET }}
+          # There is no .env here, so every PUBLIC_ value comes from the environment's variables.
+          # They are compiled into the bundle and public by construction, hence variables.
+          PUBLIC_API_BASE_URL: ${{ vars.PUBLIC_API_BASE_URL }}
+          PUBLIC_WEB_APP_URL: ${{ vars.PUBLIC_WEB_APP_URL }}
+          PUBLIC_GOOGLE_CLIENT_ID: ${{ vars.PUBLIC_GOOGLE_CLIENT_ID }}
+          PUBLIC_APPLE_CLIENT_ID: ${{ vars.PUBLIC_APPLE_CLIENT_ID }}
+          PUBLIC_APPLE_REDIRECT_URI: ${{ vars.PUBLIC_APPLE_REDIRECT_URI }}
+          PUBLIC_REVENUECAT_API_KEY: ${{ vars.PUBLIC_REVENUECAT_API_KEY }}
+
+      - name: Verify what shipped
+        # A missing variable does not fail the build, it ships as an empty string and sign-in is
+        # quietly dead. Catch that after the fact so the next deploy is fixed.
+        run: |
+          set -euo pipefail
+          for f in PUBLIC_API_BASE_URL PUBLIC_GOOGLE_CLIENT_ID; do
+            v="${!f:-}"
+            if [ -z "$v" ]; then
+              echo "::error::$f is empty, set it on the production environment"
+              exit 1
+            fi
+            grep -rqF "$v" build/_app/immutable || { echo "::error::$f did not reach the bundle"; exit 1; }
+          done
+          echo "bundle complete"
+        env:
+          PUBLIC_API_BASE_URL: ${{ vars.PUBLIC_API_BASE_URL }}
+          PUBLIC_GOOGLE_CLIENT_ID: ${{ vars.PUBLIC_GOOGLE_CLIENT_ID }}
