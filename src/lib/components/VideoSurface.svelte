@@ -25,10 +25,14 @@
 	}
 
 	$effect(() => {
-		if (!host) return;
+		const into = host;
+		if (!into) return;
 		const el = player.media;
-		adopt(el, host);
+		adopt(el, into);
 		return () => {
+			// Another surface may already have taken it (this one can linger while
+			// its panel slides out); only park it if it's still here.
+			if (el.parentNode !== into) return;
 			const stash = document.getElementById('media-stash');
 			if (stash) adopt(el, stash);
 		};
@@ -38,9 +42,11 @@
 <div class="surface" bind:this={host}></div>
 
 <style>
+	/* Pinned to the host's box (every host is positioned): in flow, a portrait
+	   video would stretch a box that only has an aspect-ratio, past the screen. */
 	.surface {
-		width: 100%;
-		height: 100%;
+		position: absolute;
+		inset: 0;
 		background: #000;
 	}
 	.surface :global(video) {

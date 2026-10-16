@@ -10,8 +10,6 @@ class VideoState {
 	visible = $state(false);
 	/** The browser's picture-in-picture window is showing the video. */
 	pip = $state(false);
-	/** Theater mode: the video fills the window above the player bar. */
-	expanded = $state(false);
 	private lastUuid: string | null = null;
 	private wired = false;
 
@@ -31,7 +29,6 @@ class VideoState {
 			this.lastUuid = uuid;
 			if (!s.isVideo) {
 				this.visible = false;
-				this.expanded = false;
 			}
 		});
 		document.addEventListener('visibilitychange', () => {
@@ -67,14 +64,6 @@ class VideoState {
 			if (document.pictureInPictureElement) await document.exitPictureInPicture();
 		} catch {
 			/* ignore */
-		}
-	}
-
-	async fullscreen() {
-		try {
-			await player.media.requestFullscreen();
-		} catch (err) {
-			console.warn('Fullscreen unavailable', err);
 		}
 	}
 }

@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import Icon from './Icon.svelte';
 	import VideoSurface from './VideoSurface.svelte';
@@ -9,26 +8,13 @@
 	import { formatDuration } from '$lib/core/time';
 	import { toast } from './toast.svelte';
 	import { m } from '$lib/paraglide/messages';
-	import { nowPlaying, nowPlayingClick } from '$lib/state/now-playing.svelte';
+	import { nowPlaying, openNowPlaying } from '$lib/state/now-playing.svelte';
 
 	const s = $derived(playerView.s);
 	const chapter = $derived(playerView.currentChapter);
 	// The book page hosts the video itself.
 	const onDetail = $derived(nowPlaying.open || page.url.pathname === '/login');
-	const show = $derived(
-		s.item !== null && s.isVideo && video.visible && !onDetail && !video.expanded
-	);
-	const theater = $derived(s.item !== null && s.isVideo && video.expanded && !onDetail);
-
-	// Leaving the page (for example to the book page) ends theater mode.
-	$effect(() => {
-		void page.url.pathname;
-		video.expanded = false;
-	});
-
-	function onKey(e: KeyboardEvent) {
-		if (e.key === 'Escape' && video.expanded) video.expanded = false;
-	}
+	const show = $derived(s.item !== null && s.isVideo && video.visible && !onDetail);
 	const pct = $derived(s.duration > 0 ? (s.position / s.duration) * 100 : 0);
 
 	let corner = $state(settings.value.video_panel_corner);
@@ -64,53 +50,6 @@
 		settings.set('video_panel_corner', corner);
 	}
 </script>
-
-<svelte:window onkeydown={onKey} />
-
-{#if theater}
-	<div class="theater" role="region" aria-label={m.video_tag()}>
-		<VideoSurface />
-		<div class="theater-top">
-			<div class="theater-meta">
-				<div class="title">{s.item?.title}</div>
-				<div class="sub">{chapter?.title ?? s.item?.author ?? ''}</div>
-			</div>
-			<span class="actions">
-				{#if video.supported}
-					<button
-						type="button"
-						class="tool"
-						onclick={() => video.enterPip()}
-						aria-label={m.video_pip()}><Icon name="pip" size={22} /></button
-					>
-				{/if}
-				{#if s.item}
-					<a
-						class="tool"
-						href={resolve('/book/[uuid]', { uuid: s.item.uuid })}
-						onclick={(e) => s.item && nowPlayingClick(e, s.item.uuid)}
-						aria-label={m.video_open_book()}><Icon name="list" size={22} /></a
-					>
-				{/if}
-				<button
-					type="button"
-					class="tool"
-					onclick={() => (video.expanded = false)}
-					aria-label={m.video_collapse()}><Icon name="collapse" size={22} /></button
-				>
-				<button
-					type="button"
-					class="tool"
-					onclick={() => {
-						video.expanded = false;
-						hide();
-					}}
-					aria-label={m.video_hide()}><Icon name="close" size={22} /></button
-				>
-			</span>
-		</div>
-	</div>
-{/if}
 
 {#if show}
 	<div
@@ -154,7 +93,7 @@
 						<button
 							type="button"
 							class="tool"
-							onclick={() => (video.expanded = true)}
+							onclick={() => s.item && openNowPlaying(s.item.uuid)}
 							aria-label={m.video_expand()}
 						>
 							<Icon name="expand" size={20} />
@@ -186,45 +125,6 @@
 {/if}
 
 <style>
-	/* Theater: everything above the player bar. */
-	.theater {
-		position: fixed;
-		left: 0;
-		right: 0;
-		top: 0;
-		bottom: var(--player-height);
-		background: #000;
-		z-index: 24;
-	}
-	.theater-top {
-		position: absolute;
-		left: 0;
-		right: 0;
-		top: 0;
-		height: 64px;
-		padding: 0 16px 0 24px;
-		background: linear-gradient(rgba(0, 0, 0, 0.6), rgba(0, 0, 0, 0));
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		color: #fff;
-		opacity: 0;
-		transition: opacity 0.15s;
-	}
-	.theater:hover .theater-top,
-	.theater-top:focus-within {
-		opacity: 1;
-	}
-	.theater-meta {
-		min-width: 0;
-	}
-	.theater-meta .title {
-		font: var(--text-h4);
-	}
-	.theater-meta .sub {
-		font: var(--text-paragraph-2);
-		color: #a5a5ab;
-	}
 	.panel {
 		position: fixed;
 		width: min(400px, calc(100vw - 48px));

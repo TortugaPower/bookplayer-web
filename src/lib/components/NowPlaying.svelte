@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { resolve } from '$app/paths';
 	import { cubicOut } from 'svelte/easing';
 	import Artwork from '$lib/components/Artwork.svelte';
 	import VideoSurface from '$lib/components/VideoSurface.svelte';
@@ -22,6 +21,7 @@
 	/**
 	 * The book page as a full-window panel that slides up over whatever page is
 	 * open, like Apple Music's now playing. The X, Escape or Back closes it.
+	 * A video plays across the whole panel instead of in the card.
 	 */
 	let { uuid, onclose }: { uuid: string; onclose: (book: LibraryItem | null) => void } = $props();
 	let closeButton = $state<HTMLButtonElement>();
@@ -31,9 +31,10 @@
 	let showBookmarks = $state(false);
 
 	const s = $derived(playerView.s);
+	const speedLabel = $derived(
+		`${s.speed.toFixed(s.speed * 10 === Math.round(s.speed * 10) ? 1 : 2)}x`
+	);
 	const isLoaded = $derived(s.item?.uuid === uuid);
-	const chapter = $derived(isLoaded ? playerView.currentChapter : null);
-	const crumbs = $derived(book ? book.relativePath.split('/').slice(0, -1) : []);
 
 	// Load the book paused if it is not the current one, so the card controls work.
 	$effect(() => {
@@ -66,10 +67,6 @@
 		toast.show(b ? m.player_bookmark_added() : m.player_bookmark_exists());
 	}
 
-	function crumbHref(index: number) {
-		return resolve('/library/[...path]', { path: crumbs.slice(0, index + 1).join('/') });
-	}
-
 	// When the book shown here was playing and playback moves on to another
 	// (the next item in the folder), the panel follows it.
 	let shownWasPlaying = false;
@@ -84,9 +81,94 @@
 		onclose(book);
 	}
 
-	// Escape closes the panel, unless a popup or theater video has it.
+	// A video fills the whole panel, with the controls floating over it. They
+	// fade out after a few seconds without the mouse moving, unless the pointer
+	// is on them or it's paused. Fullscreen turns this same view into the
+	// browser's fullscreen.
+	const immersive = $derived(isLoaded && s.isVideo);
+	let root = $state<HTMLDivElement>();
+	let fullscreen = $state(false);
+	let chrome = $state(true);
+	let overChrome = false;
+	let idleTimer: ReturnType<typeof setTimeout> | undefined;
+	let fullscreenLeftAt = 0;
+	const IDLE_MS = 2500;
+	// iPhone has no element fullscreen; the panel already fills the window there.
+	const canFullscreen = typeof document !== 'undefined' && document.fullscreenEnabled;
+
+	function wake() {
+		chrome = true;
+		clearTimeout(idleTimer);
+		idleTimer = setTimeout(() => {
+			if (!overChrome && playerView.s.playing) chrome = false;
+		}, IDLE_MS);
+	}
+
+	function chromeEnter() {
+		overChrome = true;
+	}
+	function chromeLeave() {
+		overChrome = false;
+		wake();
+	}
+
+	async function toggleFullscreen() {
+		if (document.fullscreenElement) await exitFullscreen();
+		else await root?.requestFullscreen().catch(() => undefined);
+	}
+
+	async function exitFullscreen() {
+		if (document.fullscreenElement) await document.exitFullscreen().catch(() => undefined);
+	}
+
+	function popOut() {
+		video.visible = true;
+		close();
+	}
+
+	// Follows the browser, which also leaves fullscreen on its own (Escape, system menu).
+	$effect(() => {
+		const sync = () => {
+			fullscreen = !!root && document.fullscreenElement === root;
+			if (!fullscreen) fullscreenLeftAt = performance.now();
+		};
+		document.addEventListener('fullscreenchange', sync);
+		return () => {
+			document.removeEventListener('fullscreenchange', sync);
+			clearTimeout(idleTimer);
+			if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+		};
+	});
+
+	// Playback moving on to audio leaves fullscreen; the panel shows the card.
+	$effect(() => {
+		if (fullscreen && !immersive) void exitFullscreen();
+	});
+
+	// Tells page-wide layers (toasts) that the video's controls own the bottom.
+	$effect(() => {
+		if (!immersive) return;
+		document.documentElement.dataset.videoView = '';
+		return () => {
+			delete document.documentElement.dataset.videoView;
+		};
+	});
+
+	// Pausing keeps the controls up; playing again starts the idle countdown.
+	// A derived boolean, so the many position updates while playing don't count.
+	const playing = $derived(s.playing);
+	$effect(() => {
+		void playing;
+		if (immersive) wake();
+	});
+
+	// Escape leaves fullscreen first, then closes the panel, unless a popup has it.
 	function onKey(e: KeyboardEvent) {
-		if (e.key !== 'Escape' || video.expanded || document.querySelector('dialog[open]')) return;
+		if (immersive) wake();
+		if (e.key !== 'Escape' || document.querySelector('dialog[open]')) return;
+		if (document.fullscreenElement) return void exitFullscreen();
+		// The browser may already have used this Escape to leave fullscreen.
+		if (performance.now() - fullscreenLeftAt < 500) return;
 		close();
 	}
 
@@ -120,193 +202,274 @@
 	role="dialog"
 	aria-modal="true"
 	aria-label={book?.title ?? m.detail_open()}
+	bind:this={root}
 	transition:slideUp|global
 >
-	<div class="bar">
-		<button
-			bind:this={closeButton}
-			type="button"
-			class="close"
-			onclick={close}
-			aria-label={m.common_close()}><Icon name="close" size={22} /></button
+	{#if book && immersive}
+		<div
+			class="fs"
+			class:idle={!chrome}
+			role="presentation"
+			onpointermove={wake}
+			onpointerdown={wake}
 		>
-	</div>
-	<div class="content">
-		{#if book}
-			<nav class="crumbs" aria-label={m.detail_breadcrumb_library()}>
-				<a href={resolve('/library')}>{m.detail_breadcrumb_library()}</a>
-				{#each crumbs as c, i (i)}
-					<span class="sep" aria-hidden="true">›</span><a href={crumbHref(i)}>{c}</a>
-				{/each}
-				<span class="sep" aria-hidden="true">›</span>
-				<span class="here" aria-current="page">{book.title}</span>
-				{#if chapter && (s.timeline?.chapters.length ?? 0) > 1}<span class="sep" aria-hidden="true"
-						>›</span
-					><span class="muted">{chapter.title}</span>{/if}
-			</nav>
+			{#if video.pip}
+				<div class="pip-placeholder">
+					<Icon name="pip" size={36} />
+					<span>{m.video_pip_active()}</span>
+					<button type="button" class="btn primary" onclick={() => video.exitPip()}
+						>{m.video_pip_return()}</button
+					>
+				</div>
+			{:else}
+				<VideoSurface />
+				<!-- Clicking the picture plays or pauses, like any video player. A mouse
+				     shortcut only: the controls carry the real button. -->
+				<div class="fs-hit" aria-hidden="true" onclick={() => player.toggle()}></div>
+			{/if}
+			<div
+				class="fs-top fs-chrome"
+				role="presentation"
+				onpointerenter={chromeEnter}
+				onpointerleave={chromeLeave}
+			>
+				<div class="fs-meta">
+					<div class="fs-title">{book.title}</div>
+					{#if playerView.currentChapter && (s.timeline?.chapters.length ?? 0) > 1}
+						<div class="fs-sub">{playerView.currentChapter.title}</div>
+					{:else if book.author}
+						<div class="fs-sub">{book.author}</div>
+					{/if}
+				</div>
+				<div class="fs-actions">
+					<button
+						type="button"
+						class="vtool"
+						onclick={bookmark}
+						aria-label={m.player_add_bookmark()}><Icon name="bookmarkOutline" size={22} /></button
+					>
+					<button
+						type="button"
+						class="vtool"
+						onclick={() => (showBookmarks = true)}
+						aria-label={m.player_bookmarks()}><Icon name="list" size={22} /></button
+					>
+					{#if video.supported}
+						<button
+							type="button"
+							class="vtool"
+							onclick={() => video.enterPip()}
+							aria-label={m.video_pip()}><Icon name="pip" size={22} /></button
+						>
+					{/if}
+					<button type="button" class="vtool" onclick={popOut} aria-label={m.video_pop_out()}
+						><Icon name="expand" size={22} /></button
+					>
+					{#if canFullscreen}
+						<button
+							type="button"
+							class="vtool"
+							onclick={toggleFullscreen}
+							aria-label={fullscreen ? m.video_exit_fullscreen() : m.video_fullscreen()}
+							><Icon name={fullscreen ? 'collapse' : 'fullscreen'} size={22} /></button
+						>
+					{/if}
+					<button
+						bind:this={closeButton}
+						type="button"
+						class="vtool"
+						onclick={close}
+						aria-label={m.common_close()}><Icon name="close" size={22} /></button
+					>
+				</div>
+			</div>
+			<div
+				class="fs-footer fs-chrome"
+				role="presentation"
+				onpointerenter={chromeEnter}
+				onpointerleave={chromeLeave}
+			>
+				<!-- The library's bottom bar, slimmed down: the title is up top. -->
+				<div class="fs-left">
+					<button
+						type="button"
+						class="ftool text"
+						onclick={() => (showSpeed = true)}
+						aria-label={m.player_speed()}>{speedLabel}</button
+					>
+					<button
+						type="button"
+						class="ftool"
+						class:active={s.sleep.kind !== 'off'}
+						onclick={() => (showSleep = true)}
+						aria-label={m.player_sleep()}
+					>
+						<Icon name="sleep" size={22} />
+						{#if s.sleep.kind === 'countdown' && s.sleepRemaining !== null}
+							<span class="count">{formatDuration(s.sleepRemaining)}</span>
+						{/if}
+					</button>
+				</div>
+				<div class="fs-center"><PlayerControls size="bar" /></div>
+				<label class="fs-right volume">
+					<Icon name="volume" size={22} />
+					<input
+						type="range"
+						class="bp-range"
+						style:--fill="{s.volume * 100}%"
+						min="0"
+						max="1"
+						step="0.02"
+						value={s.volume}
+						oninput={(e) => player.setVolume((e.target as HTMLInputElement).valueAsNumber)}
+						aria-label={m.player_volume()}
+					/>
+				</label>
+			</div>
+		</div>
+	{:else}
+		<div class="bar">
+			<button
+				bind:this={closeButton}
+				type="button"
+				class="close"
+				onclick={close}
+				aria-label={m.common_close()}><Icon name="close" size={22} /></button
+			>
+		</div>
+		<div class="content">
+			{#if book}
+				<h2 class="page-title" title={book.title}>{book.title}</h2>
 
-			<div class="detail">
-				<section class="card player">
-					{#if isLoaded && s.isVideo}
-						<div class="video">
-							{#if video.pip}
-								<div class="pip-placeholder">
-									<Icon name="pip" size={36} />
-									<span>{m.video_pip_active()}</span>
-									<button type="button" class="btn primary" onclick={() => video.exitPip()}
-										>{m.video_pip_return()}</button
-									>
-								</div>
-							{:else}
-								<VideoSurface />
-								<div class="video-top">
-									{#if video.supported}
-										<button
-											type="button"
-											class="vtool"
-											onclick={() => video.enterPip()}
-											aria-label={m.video_pip()}><Icon name="pip" size={20} /></button
-										>
-									{/if}
-									<a
-										class="vtool"
-										href={resolve('/library')}
-										onclick={() => (video.visible = true)}
-										aria-label={m.video_pop_out()}><Icon name="expand" size={20} /></a
-									>
-									<button
-										type="button"
-										class="vtool"
-										onclick={() => video.fullscreen()}
-										aria-label={m.video_fullscreen()}><Icon name="fullscreen" size={20} /></button
-									>
-								</div>
-							{/if}
-						</div>
-					{:else}
+				<div class="detail">
+					<section class="card player">
 						<!-- Full-width stage: a blurred, stretched copy of the artwork behind the real cover. -->
 						<div class="cover-stage">
 							<div class="cover-blur" aria-hidden="true"><Artwork item={book} fill /></div>
 							<div class="cover"><Artwork item={book} fill /></div>
 						</div>
-					{/if}
-					<div class="titles">
-						<div>
-							<h1 title={book.title}>{book.title}</h1>
-							<p class="muted" title={book.author || undefined}>{book.author ?? ''}</p>
-						</div>
-						<button
-							type="button"
-							class="square"
-							onclick={bookmark}
-							aria-label={m.player_add_bookmark()}><Icon name="bookmarkOutline" size={22} /></button
-						>
-					</div>
-					{#if isLoaded}
-						<PlayerControls size="large" />
-					{/if}
-					<div class="tools">
-						<div class="left">
-							<button
-								type="button"
-								class="square text"
-								onclick={() => (showSpeed = true)}
-								aria-label={m.player_speed()}
-								>{s.speed.toFixed(s.speed * 10 === Math.round(s.speed * 10) ? 1 : 2)}x</button
-							>
+						<div class="titles">
+							<div>
+								<h1 title={book.title}>{book.title}</h1>
+								<p class="muted" title={book.author || undefined}>{book.author ?? ''}</p>
+							</div>
 							<button
 								type="button"
 								class="square"
-								class:active={s.sleep.kind !== 'off'}
-								onclick={() => (showSleep = true)}
-								aria-label={m.player_sleep()}
+								onclick={bookmark}
+								aria-label={m.player_add_bookmark()}
+								><Icon name="bookmarkOutline" size={22} /></button
 							>
-								{#if s.sleep.kind === 'countdown' && s.sleepRemaining !== null}<span class="small"
-										>{formatDuration(s.sleepRemaining)}</span
-									>{:else}<Icon name="sleep" size={22} />{/if}
-							</button>
 						</div>
-						<label class="volume">
-							<Icon name="volume" size={22} />
-							<input
-								type="range"
-								class="bp-range"
-								style:--fill="{s.volume * 100}%"
-								min="0"
-								max="1"
-								step="0.02"
-								value={s.volume}
-								oninput={(e) => player.setVolume((e.target as HTMLInputElement).valueAsNumber)}
-								aria-label={m.player_volume()}
-							/>
-						</label>
-					</div>
-				</section>
-
-				<section class="card chapters">
-					<div class="chapters-head">
-						<h2>{m.detail_chapters()}</h2>
-						<button type="button" class="link" onclick={() => (showBookmarks = true)}
-							>{m.player_bookmarks()}</button
-						>
-					</div>
-					<ol>
-						{#each s.timeline?.chapters ?? [] as ch (ch.index)}
-							<li class:current={ch.index === s.chapterIndex}>
-								<button
-									type="button"
-									onclick={() => player.seekToChapter(ch.index)}
-									aria-current={ch.index === s.chapterIndex ? 'true' : undefined}
-								>
-									<span class="num">
-										{#if ch.index === s.chapterIndex}<Icon
-												name="play"
-												size={18}
-											/>{:else}{ch.index + 1}{/if}
-									</span>
-									<span class="name">{ch.title}</span>
-									<span class="dur muted"
-										>{m.detail_duration({ duration: formatDuration(ch.duration) })}</span
-									>
-								</button>
-							</li>
-						{/each}
-					</ol>
-				</section>
-			</div>
-
-			<Sheet bind:open={showSleep} title={m.player_sleep()}
-				><SleepSheet ondone={() => (showSleep = false)} /></Sheet
-			>
-			<Sheet bind:open={showSpeed} title={m.player_speed()}><SpeedSheet /></Sheet>
-			<Sheet bind:open={showBookmarks} title={m.player_bookmarks()}>
-				<BookmarksSheet
-					onselect={() => (showBookmarks = false)}
-					onchapters={() => (showBookmarks = false)}
-				/>
-			</Sheet>
-		{:else}
-			<!-- Shaped like the page: breadcrumb, player card, chapter list. -->
-			<div class="skel" aria-busy="true">
-				<span class="visually-hidden">{m.common_loading()}…</span>
-				<span class="skel-line skel-crumb shimmer" aria-hidden="true"></span>
-				<div class="detail" aria-hidden="true">
-					<section class="card skel-player">
-						<span class="skel-art shimmer"></span>
-						<span class="skel-line shimmer"></span>
-						<span class="skel-line short shimmer"></span>
-						<span class="skel-bar shimmer"></span>
+						{#if isLoaded}
+							<PlayerControls size="large" />
+						{/if}
+						{@render tools()}
 					</section>
-					<section class="card skel-chapters">
-						{#each Array.from({ length: 7 }, (_, i) => i) as i (i)}
-							<span class="skel-row shimmer"></span>
-						{/each}
+
+					<section class="card chapters">
+						<div class="chapters-head">
+							<h2>{m.detail_chapters()}</h2>
+							<button type="button" class="link" onclick={() => (showBookmarks = true)}
+								>{m.player_bookmarks()}</button
+							>
+						</div>
+						<ol>
+							{#each s.timeline?.chapters ?? [] as ch (ch.index)}
+								<li class:current={ch.index === s.chapterIndex}>
+									<button
+										type="button"
+										onclick={() => player.seekToChapter(ch.index)}
+										aria-current={ch.index === s.chapterIndex ? 'true' : undefined}
+									>
+										<span class="num">
+											{#if ch.index === s.chapterIndex}<Icon
+													name="play"
+													size={18}
+												/>{:else}{ch.index + 1}{/if}
+										</span>
+										<span class="name">{ch.title}</span>
+										<span class="dur muted"
+											>{m.detail_duration({ duration: formatDuration(ch.duration) })}</span
+										>
+									</button>
+								</li>
+							{/each}
+						</ol>
 					</section>
 				</div>
-			</div>
-		{/if}
-	</div>
+			{:else}
+				<!-- Shaped like the page: title, player card, chapter list. -->
+				<div class="skel" aria-busy="true">
+					<span class="visually-hidden">{m.common_loading()}…</span>
+					<span class="skel-line skel-crumb shimmer" aria-hidden="true"></span>
+					<div class="detail" aria-hidden="true">
+						<section class="card skel-player">
+							<span class="skel-art shimmer"></span>
+							<span class="skel-line shimmer"></span>
+							<span class="skel-line short shimmer"></span>
+							<span class="skel-bar shimmer"></span>
+						</section>
+						<section class="card skel-chapters">
+							{#each Array.from({ length: 7 }, (_, i) => i) as i (i)}
+								<span class="skel-row shimmer"></span>
+							{/each}
+						</section>
+					</div>
+				</div>
+			{/if}
+		</div>
+	{/if}
+	<Sheet bind:open={showSleep} title={m.player_sleep()}
+		><SleepSheet ondone={() => (showSleep = false)} /></Sheet
+	>
+	<Sheet bind:open={showSpeed} title={m.player_speed()}><SpeedSheet /></Sheet>
+	<Sheet bind:open={showBookmarks} title={m.player_bookmarks()}>
+		<BookmarksSheet
+			onselect={() => (showBookmarks = false)}
+			onchapters={() => (showBookmarks = false)}
+		/>
+	</Sheet>
 </div>
+
+{#snippet tools()}
+	<div class="tools">
+		<div class="left">
+			<button
+				type="button"
+				class="square text"
+				onclick={() => (showSpeed = true)}
+				aria-label={m.player_speed()}
+				>{s.speed.toFixed(s.speed * 10 === Math.round(s.speed * 10) ? 1 : 2)}x</button
+			>
+			<button
+				type="button"
+				class="square"
+				class:active={s.sleep.kind !== 'off'}
+				onclick={() => (showSleep = true)}
+				aria-label={m.player_sleep()}
+			>
+				{#if s.sleep.kind === 'countdown' && s.sleepRemaining !== null}<span class="small"
+						>{formatDuration(s.sleepRemaining)}</span
+					>{:else}<Icon name="sleep" size={22} />{/if}
+			</button>
+		</div>
+		<label class="volume">
+			<Icon name="volume" size={22} />
+			<input
+				type="range"
+				class="bp-range"
+				style:--fill="{s.volume * 100}%"
+				min="0"
+				max="1"
+				step="0.02"
+				value={s.volume}
+				oninput={(e) => player.setVolume((e.target as HTMLInputElement).valueAsNumber)}
+				aria-label={m.player_volume()}
+			/>
+		</label>
+	</div>
+{/snippet}
 
 <style>
 	.now-playing {
@@ -340,8 +503,9 @@
 		margin: 0 auto;
 		padding: 0 44px;
 	}
+	/* Centered on the 40px title line: content padding + 20px - half of 44px. */
 	.close {
-		margin-top: 20px;
+		margin-top: 26px;
 		width: 44px;
 		height: 44px;
 		border-radius: 999px;
@@ -360,31 +524,16 @@
 		margin: 0 auto;
 		padding: 28px 44px 40px;
 	}
-	/* Same size as the library and server page titles: earlier steps muted,
-	   the book itself in the title color. */
-	.crumbs {
-		display: flex;
-		align-items: baseline;
-		gap: 2px 8px;
+	/* Same size as the library and server page titles; one line, clear of the X. */
+	.page-title {
 		font: var(--text-h2);
 		letter-spacing: var(--tracking-tight);
+		line-height: var(--control-h);
 		margin: 0 0 24px;
 		padding-right: 56px;
-		flex-wrap: wrap;
-		min-height: var(--control-h);
-	}
-	.crumbs a {
-		color: var(--fg-muted);
-		text-decoration: none;
-	}
-	.crumbs a:hover {
-		color: var(--fg);
-	}
-	.crumbs .sep {
-		color: var(--fg-muted);
-	}
-	.here {
-		color: var(--fg);
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 	.detail {
 		/* Design proportion: player card about 38% of the width, chapters 62%. */
@@ -406,7 +555,7 @@
 	}
 	.cover-stage {
 		/* Square by default, but never taller than what leaves the controls above the
-		   fold: 460px is the rest of the panel (breadcrumb, titles, controls, padding). */
+		   fold: 460px is the rest of the panel (page title, titles, controls, padding). */
 		position: relative;
 		width: 100%;
 		aspect-ratio: 1;
@@ -444,42 +593,6 @@
 		height: 100% !important;
 		border-radius: 0;
 	}
-	.video {
-		position: relative;
-		width: 100%;
-		/* The same stage as the cover, so the card keeps its shape for audio and
-		   video alike; the video fits inside it on black. */
-		aspect-ratio: 1;
-		max-height: max(220px, calc(100dvh - 460px));
-		border-radius: 12px;
-		overflow: hidden;
-		background: #000;
-	}
-	/* Pinned to the stage: a 100% height would follow the uncapped square, not
-	   the max-height, and push the picture off center. */
-	.video > :global(.surface) {
-		position: absolute;
-		inset: 0;
-		height: auto;
-	}
-	.video-top {
-		position: absolute;
-		left: 0;
-		right: 0;
-		top: 0;
-		height: 44px;
-		padding: 0 8px;
-		background: linear-gradient(rgba(0, 0, 0, 0.55), rgba(0, 0, 0, 0));
-		display: flex;
-		align-items: center;
-		justify-content: flex-end;
-		opacity: 0;
-		transition: opacity 0.12s;
-	}
-	.video:hover .video-top,
-	.video-top:focus-within {
-		opacity: 1;
-	}
 	.vtool {
 		width: 36px;
 		height: 36px;
@@ -490,6 +603,182 @@
 	}
 	.vtool:hover {
 		background: rgba(255, 255, 255, 0.15);
+	}
+	/* A video: the picture on black filling the panel, the controls floating over it. */
+	.fs {
+		position: fixed;
+		inset: 0;
+		z-index: 2;
+		background: #000;
+	}
+	.fs.idle {
+		cursor: none;
+	}
+	.fs-hit {
+		position: absolute;
+		inset: 0;
+		background: transparent;
+		cursor: inherit;
+	}
+	.fs-chrome {
+		position: absolute;
+		transition:
+			opacity 0.25s,
+			transform 0.25s;
+	}
+	.fs.idle .fs-chrome {
+		opacity: 0;
+		pointer-events: none;
+	}
+	.fs-top {
+		left: 0;
+		right: 0;
+		top: 0;
+		padding: 20px 24px 48px 32px;
+		display: flex;
+		align-items: flex-start;
+		justify-content: space-between;
+		gap: 16px;
+		color: #fff;
+		background: linear-gradient(rgba(0, 0, 0, 0.6), rgba(0, 0, 0, 0));
+	}
+	.fs.idle .fs-top {
+		transform: translateY(-8px);
+	}
+	.fs-meta {
+		min-width: 0;
+		padding-top: 4px;
+	}
+	.fs-title,
+	.fs-sub {
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.fs-title {
+		font: var(--text-h4);
+	}
+	.fs-sub {
+		font: var(--text-paragraph-2);
+		color: #c7c7cc;
+	}
+	.fs-actions {
+		display: flex;
+		gap: 4px;
+		flex: none;
+	}
+	.fs-top .vtool {
+		width: 44px;
+		height: 44px;
+		flex: none;
+	}
+	/* The bottom bar's layout on a frosted strip of its own, so the theme
+	   colors stay readable over any picture. Equal side columns keep the
+	   transport centered. */
+	.fs-footer {
+		left: 50%;
+		bottom: 20px;
+		width: min(1000px, calc(100% - 32px));
+		transform: translateX(-50%);
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) minmax(280px, 520px) minmax(0, 1fr);
+		grid-template-areas: 'left center right';
+		align-items: center;
+		gap: 20px;
+		padding: 8px 20px 6px;
+		border-radius: 18px;
+		color: var(--fg);
+		background: color-mix(in srgb, var(--bg-elev) 82%, transparent);
+		-webkit-backdrop-filter: blur(24px) saturate(1.6);
+		backdrop-filter: blur(24px) saturate(1.6);
+		box-shadow: 0 16px 48px rgba(0, 0, 0, 0.45);
+	}
+	.fs.idle .fs-footer {
+		transform: translate(-50%, 8px);
+	}
+	.fs-left {
+		grid-area: left;
+		display: flex;
+		align-items: center;
+		gap: 6px;
+	}
+	.fs-center {
+		grid-area: center;
+		display: grid;
+		gap: 2px;
+		min-width: 0;
+	}
+	/* The top bar already names the book and its chapter. */
+	.fs-center :global(.chapter) {
+		display: none;
+	}
+	.fs-right {
+		grid-area: right;
+		justify-self: end;
+	}
+	.ftool {
+		min-width: 40px;
+		height: 40px;
+		border-radius: 999px;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 6px;
+		padding: 0 6px;
+		color: var(--secondary);
+		transition: color 0.12s;
+	}
+	.ftool:hover {
+		color: var(--primary);
+	}
+	.ftool.text {
+		font: var(--text-h4);
+		font-weight: 600;
+		font-variant-numeric: tabular-nums;
+	}
+	.ftool.active,
+	.ftool.active:hover {
+		color: var(--accent);
+		background: var(--accent-soft);
+	}
+	.ftool .count {
+		font: var(--text-paragraph-2);
+		font-variant-numeric: tabular-nums;
+	}
+	.fs .pip-placeholder {
+		position: absolute;
+		inset: 0;
+	}
+	@media (max-width: 600px) {
+		.fs-top {
+			padding: 12px 12px 40px 16px;
+		}
+		.fs-actions {
+			gap: 0;
+		}
+		.fs-top .vtool {
+			width: 40px;
+			height: 40px;
+		}
+		/* Transport on its own row, the tools under it. */
+		.fs-footer {
+			bottom: 16px;
+			grid-template-columns: minmax(0, 1fr) auto;
+			grid-template-areas: 'center center' 'left right';
+			gap: 4px 12px;
+			padding: 8px 14px 8px;
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.fs-chrome {
+			transition: opacity 0.25s;
+		}
+		.fs.idle .fs-top {
+			transform: none;
+		}
+		.fs.idle .fs-footer {
+			transform: translateX(-50%);
+		}
 	}
 	.pip-placeholder {
 		width: 100%;
@@ -532,6 +821,7 @@
 		min-height: 1lh;
 	}
 	.square {
+		flex: none;
 		width: 56px;
 		height: 56px;
 		border-radius: 12px;
@@ -641,15 +931,14 @@
 			padding: 0 16px;
 		}
 		.close {
-			margin-top: 12px;
+			margin-top: 14px;
 		}
 	}
 	@media (max-width: 900px) {
 		.detail {
 			grid-template-columns: 1fr;
 		}
-		.cover-stage,
-		.video {
+		.cover-stage {
 			max-height: 420px;
 		}
 	}

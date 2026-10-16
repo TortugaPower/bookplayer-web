@@ -335,14 +335,14 @@ test('a video book shows the floating panel; closing it keeps playing; the book 
 
 	// The book page takes the element over; the floating panel steps aside.
 	await page.getByRole('link', { name: 'Open book', exact: true }).click();
-	await expect(page.getByRole('heading', { name: 'Chapters' })).toBeVisible();
-	await expect(panel).toBeHidden();
 	const nowPlaying = page.locator('.now-playing');
+	await expect(nowPlaying.locator('.fs')).toBeVisible();
+	await expect(panel).toBeHidden();
 	await expect(nowPlaying.locator('video')).toHaveCount(1);
 	await expect(nowPlaying.getByRole('button', { name: 'Pause' })).toBeVisible();
 });
 
-test('expand turns the area above the bar into the video and Escape returns to the panel', async ({
+test('expand opens the video across the now playing panel and Escape returns to the floating panel', async ({
 	page
 }) => {
 	await page.goto('/library');
@@ -360,22 +360,70 @@ test('expand turns the area above the bar into the video and Escape returns to t
 	await panel.hover();
 	await panel.getByRole('button', { name: 'Expand video' }).click();
 
-	const theater = page.locator('.theater');
-	await expect(theater).toBeVisible();
-	await expect(theater.locator('video')).toHaveCount(1);
-	const box = await theater.boundingBox();
-	const viewport = page.viewportSize()!;
-	expect(box!.width).toBe(viewport.width);
-	// It stops at the player bar, which stays visible with its controls.
-	expect(box!.height).toBeLessThan(viewport.height);
-	await expect(
-		page.getByRole('region', { name: 'BookPlayer' }).getByRole('button', { name: 'Pause' })
-	).toBeVisible();
+	const fs = page.locator('.now-playing .fs');
+	await expect(fs).toBeVisible();
+	await expect(fs.locator('video')).toHaveCount(1);
+	await expect(panel).toBeHidden();
 
 	await page.keyboard.press('Escape');
-	await expect(theater).toHaveCount(0);
+	await expect(page.locator('.now-playing')).toHaveCount(0);
 	await expect(panel).toBeVisible();
 	await expect(panel.locator('video')).toHaveCount(1);
+});
+
+test('a video fills the now playing panel; its controls hide while the mouse rests; fullscreen and Escape', async ({
+	page
+}) => {
+	await page.goto('/library');
+	await page
+		.locator('input[type=file]')
+		.setInputFiles([{ name: 'Clip.webm', mimeType: 'audio/wav', buffer: makeWav(30) }]);
+	await page
+		.getByRole('dialog', { name: 'Import' })
+		.getByRole('button', { name: /^Import \d+ files?$/ })
+		.click();
+	await expect(page.getByRole('dialog', { name: 'Import' })).toBeHidden();
+	await page.getByRole('button', { name: /^Clip,/ }).click();
+	await page.getByRole('link', { name: 'Open book', exact: true }).click();
+
+	// No card: the picture takes the whole panel, the controls float over it.
+	const nowPlaying = page.locator('.now-playing');
+	const fs = nowPlaying.locator('.fs');
+	await expect(fs).toBeVisible();
+	await expect(fs.locator('video')).toHaveCount(1);
+	await expect(nowPlaying.locator('.card')).toHaveCount(0);
+	// Once the panel has finished sliding up.
+	await expect.poll(async () => (await fs.boundingBox())?.y).toBe(0);
+	const box = await fs.boundingBox();
+	const viewport = page.viewportSize()!;
+	expect(box!.width).toBe(viewport.width);
+	expect(box!.height).toBe(viewport.height);
+	const footer = fs.locator('.fs-footer');
+	await expect(footer.getByRole('button', { name: 'Pause' })).toBeVisible();
+
+	// The mouse at rest away from the controls: they fade out.
+	await page.mouse.move(viewport.width / 2, viewport.height / 3);
+	await expect(fs).toHaveClass(/idle/, { timeout: 5000 });
+	// Moving it brings them back.
+	await page.mouse.move(viewport.width / 2 + 40, viewport.height / 3);
+	await expect(fs).not.toHaveClass(/idle/);
+	// Resting on the controls keeps them up.
+	await footer.hover();
+	await page.waitForTimeout(3500);
+	await expect(fs).not.toHaveClass(/idle/);
+
+	// Fullscreen is the same view in the browser's fullscreen.
+	await fs.getByRole('button', { name: 'Fullscreen' }).click();
+	await expect.poll(() => page.evaluate(() => !!document.fullscreenElement)).toBe(true);
+	await expect(fs.getByRole('button', { name: 'Exit fullscreen' })).toBeVisible();
+
+	// Escape leaves fullscreen first, keeping the panel; the next one closes it.
+	await page.keyboard.press('Escape');
+	await expect.poll(() => page.evaluate(() => !!document.fullscreenElement)).toBe(false);
+	await expect(fs).toBeVisible();
+	await page.waitForTimeout(600);
+	await page.keyboard.press('Escape');
+	await expect(nowPlaying).toHaveCount(0);
 });
 
 test('the login page opened by the desktop app says so and keeps the sign-in methods', async ({

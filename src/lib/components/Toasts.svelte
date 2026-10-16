@@ -12,7 +12,8 @@
 		if (!el) return;
 		home ??= el.parentNode;
 		const modals = document.querySelectorAll<HTMLDialogElement>('dialog[open]');
-		const target = modals.length ? modals[modals.length - 1] : home;
+		// Fullscreen shows only its own element, so the toasts go inside it too.
+		const target = modals.length ? modals[modals.length - 1] : (document.fullscreenElement ?? home);
 		if (target && el.parentNode !== target) target.appendChild(el);
 	}
 
@@ -20,12 +21,17 @@
 		if (toast.items.length) place();
 	});
 
-	// A popup closing takes the toasts back out to the page (or the popup below).
+	// A popup closing or fullscreen ending takes the toasts back out to the page
+	// (or the popup below).
 	$effect(() => {
 		const onClose = () => queueMicrotask(place);
 		// `close` doesn't bubble, so listen while it travels down to the dialog.
 		document.addEventListener('close', onClose, true);
-		return () => document.removeEventListener('close', onClose, true);
+		document.addEventListener('fullscreenchange', onClose);
+		return () => {
+			document.removeEventListener('close', onClose, true);
+			document.removeEventListener('fullscreenchange', onClose);
+		};
 	});
 </script>
 
@@ -57,6 +63,12 @@
 		justify-items: center;
 		gap: 8px;
 		pointer-events: none;
+	}
+	/* A video filling the now playing panel: up top, under its title bar and
+	   clear of the floating controls. */
+	:global(html[data-video-view]) .toasts {
+		top: 76px;
+		bottom: auto;
 	}
 	.toast {
 		background: var(--fg);
