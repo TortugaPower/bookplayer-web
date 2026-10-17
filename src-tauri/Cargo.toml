@@ -1,6 +1,6 @@
 [package]
 name = "bookplayer"
-version = "0.1.0"
+version = "0.1.1"
 description = "BookPlayer desktop"
 authors = ["TortugaPower"]
 license = "MIT"

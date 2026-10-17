@@ -3,6 +3,7 @@
  * the backend exchanges at POST /user/login.
  */
 import { PUBLIC_GOOGLE_CLIENT_ID } from '$env/static/public';
+import { getLocale } from '$lib/paraglide/runtime';
 
 declare global {
 	interface Window {
@@ -32,7 +33,7 @@ function loadScript(): Promise<void> {
 	if (!scriptPromise) {
 		scriptPromise = new Promise((resolve, reject) => {
 			const s = document.createElement('script');
-			s.src = 'https://accounts.google.com/gsi/client';
+			s.src = `https://accounts.google.com/gsi/client?hl=${getLocale()}`;
 			s.async = true;
 			s.defer = true;
 			s.onload = () => resolve();
@@ -59,5 +60,14 @@ export async function renderGoogleButton(
 		callback: (r) => onToken(r.credential),
 		ux_mode: 'popup'
 	});
-	id.renderButton(parent, { theme: 'outline', size: 'large', width: 320, text: 'signin_with' });
+	// Styled to sit with the Apple button: black pill, "Continue with", full width
+	// (Google caps it at 400px) and in the app's language, not the browser's.
+	id.renderButton(parent, {
+		theme: 'filled_black',
+		shape: 'pill',
+		size: 'large',
+		text: 'continue_with',
+		width: Math.min(400, Math.round(parent.clientWidth)) || 320,
+		locale: getLocale()
+	});
 }

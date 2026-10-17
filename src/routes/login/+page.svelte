@@ -506,8 +506,13 @@
 	.handoff p {
 		margin: 0;
 	}
+	/* Google's button is a 40px iframe at most 400px wide; the Apple button
+	   takes the same size so the pair lines up. */
 	.apple {
 		width: 100%;
+		max-width: 400px;
+		height: 40px;
+		align-self: center;
 		background: #000;
 		color: #fff;
 	}
@@ -536,7 +541,13 @@
 	.google {
 		display: flex;
 		justify-content: center;
-		min-height: 44px;
+		width: 100%;
+		max-width: 400px;
+		min-height: 40px;
+		align-self: center;
+		/* Google's page inside the iframe is light; a dark page here would make
+		   the browser paint the iframe opaque white behind the pill. */
+		color-scheme: light;
 	}
 	.error {
 		color: var(--danger);
