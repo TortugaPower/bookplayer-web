@@ -30,7 +30,11 @@
 	bind:this={dialog}
 	class="sheet"
 	aria-labelledby={titleId}
-	onclose={close}
+	onclose={() => {
+		// The event lands a task after dialog.close(); if the sheet was reopened
+		// in between, it is stale and must not shut it again.
+		if (!dialog?.open) close();
+	}}
 	onclick={(e) => {
 		if (e.target === dialog) close();
 	}}

@@ -74,15 +74,19 @@ jobs:
           PUBLIC_REVENUECAT_API_KEY: ${{ vars.PUBLIC_REVENUECAT_API_KEY }}
 
       - name: Verify what shipped
-        # A missing variable does not fail the build, it ships as an empty string and sign-in is
-        # quietly dead. Catch that after the fact so the next deploy is fixed.
+        # A missing variable does not fail the build, it ships as an empty string. The API URL is
+        # required; an empty sign-in id just hides that button, but a set one must reach the bundle.
         run: |
           set -euo pipefail
-          for f in PUBLIC_API_BASE_URL PUBLIC_GOOGLE_CLIENT_ID; do
+          if [ -z "${PUBLIC_API_BASE_URL:-}" ]; then
+            echo "::error::PUBLIC_API_BASE_URL is empty, set it on the production environment"
+            exit 1
+          fi
+          for f in PUBLIC_API_BASE_URL PUBLIC_GOOGLE_CLIENT_ID PUBLIC_APPLE_CLIENT_ID; do
             v="${!f:-}"
             if [ -z "$v" ]; then
-              echo "::error::$f is empty, set it on the production environment"
-              exit 1
+              echo "::warning::$f is empty, so that feature ships off"
+              continue
             fi
             grep -rqF "$v" build/_app/immutable || { echo "::error::$f did not reach the bundle"; exit 1; }
           done
@@ -90,3 +94,4 @@ jobs:
         env:
           PUBLIC_API_BASE_URL: ${{ vars.PUBLIC_API_BASE_URL }}
           PUBLIC_GOOGLE_CLIENT_ID: ${{ vars.PUBLIC_GOOGLE_CLIENT_ID }}
+          PUBLIC_APPLE_CLIENT_ID: ${{ vars.PUBLIC_APPLE_CLIENT_ID }}
