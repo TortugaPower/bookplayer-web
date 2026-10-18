@@ -59,6 +59,10 @@ npm run deploy:web             # build and upload to s3://bookplayer-web-app
 
 Uses your AWS credentials (`AWS_PROFILE`); `BUCKET` overrides the bucket. The build reads the same `.env` / `.env.production` as `npm run build`. Hashed files under `_app/immutable/` are uploaded with a one-year immutable cache and everything else with `no-cache`, so a deploy is live as soon as it finishes, with no CloudFront invalidation. Old hashed files stay in the bucket so tabs still on the previous build keep working. See `infra/deploy-web.sh`.
 
+## PR review
+
+Every pull request to `main` gets an advisory Claude review (`.github/workflows/claude-review.yml`; skips drafts, forks and Dependabot): inline comments plus one summary, never a blocked merge. The rubric is `.github/claude/review-guide.md` — update it in the same PR that changes a rule it describes. Its secrets, `ANTHROPIC_API_KEY` and the optional `REVIEW_RESOLVE_TOKEN`, live in the `reviewer` environment, whose deployment-branch policy is `main` only, so pull request code never runs with them. `.github/claude/reviewer/README.md` documents the harness, its settings and a local dry run.
+
 ## Desktop (Tauri)
 
 Install the Rust toolchain from https://rustup.rs, then:
