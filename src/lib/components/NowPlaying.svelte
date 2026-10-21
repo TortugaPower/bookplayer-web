@@ -9,11 +9,14 @@
 	import BookmarksSheet from '$lib/components/BookmarksSheet.svelte';
 	import SleepSheet from '$lib/components/SleepSheet.svelte';
 	import SpeedSheet from '$lib/components/SpeedSheet.svelte';
+	import PlayerSettings from '$lib/components/PlayerSettings.svelte';
 	import { player, playerView } from '$lib/state/player.svelte';
 	import * as repo from '$lib/core/library/repository';
 	import { ItemType, type LibraryItem } from '$lib/core/types';
 	import { formatDuration } from '$lib/core/time';
-	import { addBookmark } from '$lib/core/library/bookmarks';
+	import { addBookmark, deleteBookmark } from '$lib/core/library/bookmarks';
+	import { settings } from '$lib/state/settings.svelte';
+	import type { Bookmark } from '$lib/core/types';
 	import { toast } from '$lib/components/toast.svelte';
 	import { m } from '$lib/paraglide/messages';
 	import { followNowPlaying } from '$lib/state/now-playing.svelte';
@@ -28,6 +31,7 @@
 	let book = $state<LibraryItem | null>(null);
 	let showSleep = $state(false);
 	let showSpeed = $state(false);
+	let showSettings = $state(false);
 	let showBookmarks = $state(false);
 
 	const s = $derived(playerView.s);
@@ -60,6 +64,49 @@
 			off();
 		};
 	});
+
+	// The side card lists chapters or bookmarks: it opens on the one the
+	// "List shows" setting names, follows that setting when it changes (the
+	// panel's own Player Controls sheet), and its toggle switches between them.
+	// Derived from the one field, so a change to any other setting (volume, speed)
+	// leaves the toggle where it was.
+	const listSetting = $derived(settings.value.list_button_opens);
+	let listView = $derived<'chapters' | 'bookmarks'>(
+		listSetting === 'Bookmarks' ? 'bookmarks' : 'chapters'
+	);
+	async function removeBookmark(b: Bookmark) {
+		if (!book) return;
+		try {
+			await deleteBookmark(book, b);
+		} catch (err) {
+			toast.show(
+				m.common_error({ message: err instanceof Error ? err.message : String(err) }),
+				'error'
+			);
+		}
+	}
+	let bookmarks = $state<Bookmark[]>([]);
+	$effect(() => {
+		const id = uuid;
+		let cancelled = false;
+		const load = () =>
+			repo.bookmarksOf(id).then((rows) => {
+				if (!cancelled) bookmarks = rows;
+			});
+		void load();
+		const off = repo.onLibraryChange(() => void load());
+		return () => {
+			cancelled = true;
+			off();
+		};
+	});
+	/** The chapter a bookmark falls in, to name one that has no note. */
+	function chapterAt(time: number): string {
+		const chapters = s.timeline?.chapters ?? [];
+		let name = '';
+		for (const ch of chapters) if (ch.start <= time) name = ch.title;
+		return name;
+	}
 
 	async function bookmark() {
 		if (!s.item) return;
@@ -309,6 +356,12 @@
 							<span class="count">{formatDuration(s.sleepRemaining)}</span>
 						{/if}
 					</button>
+					<button
+						type="button"
+						class="ftool"
+						onclick={() => (showSettings = true)}
+						aria-label={m.settings_player_controls()}><Icon name="tune" size={22} /></button
+					>
 				</div>
 				<div class="fs-center"><PlayerControls size="bar" /></div>
 				<label class="fs-right volume">
@@ -349,53 +402,85 @@
 							<div class="cover"><Artwork item={book} fill /></div>
 						</div>
 						<div class="titles">
-							<div>
-								<h1 title={book.title}>{book.title}</h1>
-								<p class="muted" title={book.author || undefined}>{book.author ?? ''}</p>
-							</div>
-							<button
-								type="button"
-								class="square"
-								onclick={bookmark}
-								aria-label={m.player_add_bookmark()}
-								><Icon name="bookmarkOutline" size={22} /></button
-							>
+							<h1 title={book.title}>{book.title}</h1>
+							<p class="muted" title={book.author || undefined}>{book.author ?? ''}</p>
 						</div>
-						{#if isLoaded}
+						<!-- Always there, so the card never changes shape; dimmed and out of
+						     reach for the moment the book takes to load. -->
+						<div class="transport" class:pending={!isLoaded} inert={!isLoaded}>
 							<PlayerControls size="large" />
-						{/if}
+						</div>
 						{@render tools()}
 					</section>
 
 					<section class="card chapters">
 						<div class="chapters-head">
-							<h2>{m.detail_chapters()}</h2>
-							<button type="button" class="link" onclick={() => (showBookmarks = true)}
-								>{m.player_bookmarks()}</button
-							>
+							<h2>{listView === 'chapters' ? m.detail_chapters() : m.player_bookmarks()}</h2>
+							<div class="chips" role="group" aria-label={m.settings_list_button()}>
+								<button
+									type="button"
+									class="btn chip"
+									aria-pressed={listView === 'chapters'}
+									onclick={() => (listView = 'chapters')}>{m.player_chapters()}</button
+								>
+								<button
+									type="button"
+									class="btn chip"
+									aria-pressed={listView === 'bookmarks'}
+									onclick={() => (listView = 'bookmarks')}>{m.player_bookmarks()}</button
+								>
+							</div>
 						</div>
-						<ol>
-							{#each s.timeline?.chapters ?? [] as ch (ch.index)}
-								<li class:current={ch.index === s.chapterIndex}>
-									<button
-										type="button"
-										onclick={() => player.seekToChapter(ch.index)}
-										aria-current={ch.index === s.chapterIndex ? 'true' : undefined}
-									>
-										<span class="num">
-											{#if ch.index === s.chapterIndex}<Icon
-													name="play"
-													size={18}
-												/>{:else}{ch.index + 1}{/if}
-										</span>
-										<span class="name">{ch.title}</span>
-										<span class="dur muted"
-											>{m.detail_duration({ duration: formatDuration(ch.duration) })}</span
+						{#if listView === 'bookmarks'}
+							{#if bookmarks.length === 0}
+								<p class="empty muted">{m.bookmarks_empty()}</p>
+							{:else}
+								<ol>
+									{#each bookmarks as b (b.id)}
+										<li class="mark">
+											<button
+												type="button"
+												disabled={!isLoaded}
+												onclick={() => player.seek(b.time)}
+											>
+												<span class="num"><Icon name="bookmarkOutline" size={20} /></span>
+												<span class="name">{b.note || chapterAt(b.time) || book.title}</span>
+												<span class="dur muted">{formatDuration(b.time)}</span>
+											</button>
+											<button
+												type="button"
+												class="remove"
+												onclick={() => removeBookmark(b)}
+												aria-label={m.bookmarks_delete()}><Icon name="close" size={18} /></button
+											>
+										</li>
+									{/each}
+								</ol>
+							{/if}
+						{:else}
+							<ol>
+								{#each s.timeline?.chapters ?? [] as ch (ch.index)}
+									<li class:current={ch.index === s.chapterIndex}>
+										<button
+											type="button"
+											onclick={() => player.seekToChapter(ch.index)}
+											aria-current={ch.index === s.chapterIndex ? 'true' : undefined}
 										>
-									</button>
-								</li>
-							{/each}
-						</ol>
+											<span class="num">
+												{#if ch.index === s.chapterIndex}<Icon
+														name="play"
+														size={18}
+													/>{:else}{ch.index + 1}{/if}
+											</span>
+											<span class="name">{ch.title}</span>
+											<span class="dur muted"
+												>{m.detail_duration({ duration: formatDuration(ch.duration) })}</span
+											>
+										</button>
+									</li>
+								{/each}
+							</ol>
+						{/if}
 					</section>
 				</div>
 			{:else}
@@ -424,6 +509,9 @@
 		><SleepSheet ondone={() => (showSleep = false)} /></Sheet
 	>
 	<Sheet bind:open={showSpeed} title={m.player_speed()}><SpeedSheet /></Sheet>
+	<Sheet bind:open={showSettings} title={m.settings_player_controls()}
+		><PlayerSettings compact /></Sheet
+	>
 	<Sheet bind:open={showBookmarks} title={m.player_bookmarks()}>
 		<BookmarksSheet
 			onselect={() => (showBookmarks = false)}
@@ -453,6 +541,25 @@
 						>{formatDuration(s.sleepRemaining)}</span
 					>{:else}<Icon name="sleep" size={22} />{/if}
 			</button>
+			<button
+				type="button"
+				class="square"
+				onclick={bookmark}
+				disabled={!isLoaded}
+				aria-label={m.player_add_bookmark()}><Icon name="bookmarkOutline" size={22} /></button
+			>
+			<button
+				type="button"
+				class="square"
+				onclick={() => (showBookmarks = true)}
+				aria-label={m.player_bookmarks()}><Icon name="list" size={22} /></button
+			>
+			<button
+				type="button"
+				class="square"
+				onclick={() => (showSettings = true)}
+				aria-label={m.settings_player_controls()}><Icon name="tune" size={22} /></button
+			>
 		</div>
 		<label class="volume">
 			<Icon name="volume" size={22} />
@@ -587,6 +694,18 @@
 		border-radius: 12px;
 		overflow: hidden;
 		box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+	}
+	/* No artwork: one placeholder across the whole stage, not a blurred copy of it
+	   behind a square one. */
+	.cover-stage:has(:global(.art-placeholder)) .cover-blur {
+		display: none;
+	}
+	.cover-stage:has(:global(.art-placeholder)) .cover {
+		left: 0;
+		transform: none;
+		width: 100%;
+		aspect-ratio: auto;
+		box-shadow: none;
 	}
 	.cover :global(.art) {
 		width: 100% !important;
@@ -794,16 +913,19 @@
 	.pip-placeholder :global(svg) {
 		color: #8f8e95;
 	}
-	.titles {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 12px;
-	}
 	/* Always one title line and one author line, so the card keeps its height
 	   from book to book. */
-	.titles > div {
+	.titles {
 		min-width: 0;
+	}
+	/* Same 14px rhythm as the card, around the buttons and the seek bar. */
+	.transport {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		gap: 14px;
+	}
+	.transport.pending {
+		opacity: 0.4;
 	}
 	h1,
 	.titles p {
@@ -858,34 +980,74 @@
 		display: flex;
 		gap: 12px;
 	}
+	.square:disabled {
+		opacity: 0.5;
+		cursor: default;
+	}
+	/* The slider gives up width before the row wraps. */
 	.volume {
+		flex: 1 1 0;
+		min-width: 0;
 		display: flex;
 		align-items: center;
+		justify-content: flex-end;
 		gap: 8px;
 		color: var(--fg-muted);
 	}
 	.volume input {
-		width: 110px;
+		flex: 0 1 110px;
+		min-width: 48px;
+	}
+	.volume :global(svg) {
 		flex: none;
 	}
 	.chapters-head {
 		display: flex;
-		align-items: baseline;
+		align-items: center;
 		justify-content: space-between;
+		flex-wrap: wrap;
+		gap: 12px;
 		margin: 8px 24px 32px;
+	}
+	.chips {
+		display: flex;
+		gap: 8px;
+	}
+	.empty {
+		margin: 0 24px 24px;
+	}
+	/* A bookmark row: the seek button, then a remove button at the end. */
+	.mark {
+		display: flex;
+		align-items: center;
+	}
+	.mark button:first-child {
+		flex: 1;
+		min-width: 0;
+	}
+	.mark button:disabled {
+		cursor: default;
+	}
+	.mark .name {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	li button.remove {
+		width: auto;
+		display: grid;
+		place-items: center;
+		padding: 0 16px;
+		align-self: stretch;
+		color: var(--fg-muted);
+	}
+	li button.remove:hover {
+		color: var(--fg);
 	}
 	.chapters h2 {
 		font: var(--text-h1);
 		letter-spacing: var(--tracking-tight);
 		margin: 0;
-	}
-	.link {
-		color: var(--accent);
-		font: var(--text-paragraph-2);
-		font-weight: 500;
-	}
-	.link:hover {
-		text-decoration: underline;
 	}
 	ol {
 		list-style: none;
@@ -922,6 +1084,7 @@
 	.dur {
 		font-size: 14px;
 		white-space: nowrap;
+		font-variant-numeric: tabular-nums;
 	}
 	@media (max-width: 600px) {
 		.content {
@@ -932,6 +1095,36 @@
 		}
 		.close {
 			margin-top: 14px;
+		}
+		/* Rows give their padding to the names on a phone. */
+		.chapters-head {
+			margin: 8px 12px 20px;
+		}
+		li button {
+			grid-template-columns: 28px minmax(0, 1fr) auto;
+			gap: 12px;
+			padding: 18px 12px;
+		}
+		li button.remove {
+			padding: 0 12px;
+		}
+		.empty {
+			margin: 0 12px 20px;
+		}
+		/* Four buttons fill the row; the volume takes its own line below. */
+		.tools .square {
+			width: 48px;
+			height: 48px;
+		}
+		.tools .left {
+			gap: 10px;
+		}
+		.tools .volume {
+			flex: 1 0 100%;
+			justify-content: flex-start;
+		}
+		.tools .volume input {
+			flex: 1;
 		}
 	}
 	@media (max-width: 900px) {

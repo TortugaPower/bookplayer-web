@@ -44,26 +44,37 @@ function loadScript(): Promise<void> {
 	return scriptPromise;
 }
 
+let tokenHandler: ((idToken: string) => void) | null = null;
+let initialized = false;
+
 /**
- * Render the Google button into `parent`. Resolves with the ID token when the
- * user completes the flow.
+ * Render the Google button into `parent`, replacing any earlier one there.
+ * `onToken` gets the ID token when the user completes the flow. Call it again
+ * to restyle, e.g. when the colour scheme changes.
  */
 export async function renderGoogleButton(
 	parent: HTMLElement,
-	onToken: (idToken: string) => void
+	onToken: (idToken: string) => void,
+	scheme: 'light' | 'dark'
 ): Promise<void> {
 	if (!googleConfigured) throw new Error('PUBLIC_GOOGLE_CLIENT_ID is not set');
+	tokenHandler = onToken;
 	await loadScript();
 	const id = window.google!.accounts.id;
-	id.initialize({
-		client_id: PUBLIC_GOOGLE_CLIENT_ID,
-		callback: (r) => onToken(r.credential),
-		ux_mode: 'popup'
-	});
-	// Styled to sit with the Apple button: black pill, "Continue with", full width
-	// (Google caps it at 400px) and in the app's language, not the browser's.
+	if (!initialized) {
+		id.initialize({
+			client_id: PUBLIC_GOOGLE_CLIENT_ID,
+			callback: (r) => tokenHandler?.(r.credential),
+			ux_mode: 'popup'
+		});
+		initialized = true;
+	}
+	parent.replaceChildren();
+	// Styled to pair with the Apple button: a pill, "Continue with", full width
+	// (Google caps it at 400px), in the app's language. White on a dark page,
+	// black on a light one, like Apple's.
 	id.renderButton(parent, {
-		theme: 'filled_black',
+		theme: scheme === 'dark' ? 'outline' : 'filled_black',
 		shape: 'pill',
 		size: 'large',
 		text: 'continue_with',

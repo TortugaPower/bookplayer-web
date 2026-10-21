@@ -481,7 +481,13 @@ export class PlayerEngine {
 	// ---------- transport ----------
 
 	async play(): Promise<void> {
-		if (!this.state.item || !this.audio) return;
+		if (!this.state.item) return;
+		// Nothing loaded yet, or the last load failed: an empty element's play()
+		// never settles, so load again; that plays, or reports why it can't.
+		if (!this.audio || this.fileIndex < 0) {
+			if (!this.state.loading) await this.load(this.state.item, { autoplay: true });
+			return;
+		}
 		if (await (await getFiles()).storageCritical()) {
 			this.emit({ storageFull: true, playing: false });
 			return;

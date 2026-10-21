@@ -55,6 +55,17 @@
 		await load();
 	}
 
+	async function signOut() {
+		busy = true;
+		try {
+			await player.unload();
+			await auth.logout();
+			await goto(resolve('/login'));
+		} finally {
+			busy = false;
+		}
+	}
+
 	async function deleteAccount() {
 		if (!confirm(m.account_delete_confirm())) return;
 		busy = true;
@@ -113,6 +124,15 @@
 				<span>{m.queue_title()}</span>
 				<button type="button" class="btn" onclick={() => (showQueue = true)}
 					>{m.queue_open()}</button
+				>
+			</div>
+			<div class="row">
+				<span class="stack">
+					<span>{m.nav_sign_out()}</span>
+					<span class="hint-inline">{m.account_sign_out_hint()}</span>
+				</span>
+				<button type="button" class="btn" onclick={signOut} disabled={busy}
+					>{m.nav_sign_out()}</button
 				>
 			</div>
 		</div>

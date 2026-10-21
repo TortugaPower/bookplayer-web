@@ -1,0 +1,62 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ItemType, type LibraryItem } from '../types';
+
+// play() checks storage before touching the element; a full disk stops it there,
+// which is enough to tell "went on to play" from "loaded again".
+const files = { storageCritical: vi.fn(async () => true) };
+vi.mock('../storage/files', () => ({ getFiles: async () => files }));
+
+const { PlayerEngine } = await import('./engine');
+
+const book = { uuid: 'b1', type: ItemType.BOOK, title: 'Dune' } as LibraryItem;
+
+/** The engine's private fields that decide whether play() reloads. */
+type Internals = { audio: unknown; fileIndex: number };
+
+describe('play()', () => {
+	let engine: InstanceType<typeof PlayerEngine>;
+	let load: ReturnType<typeof vi.spyOn>;
+
+	beforeEach(() => {
+		engine = new PlayerEngine();
+		engine.state = { ...engine.state, item: book };
+		load = vi.spyOn(engine, 'load').mockResolvedValue(undefined);
+		files.storageCritical.mockClear();
+	});
+
+	it('loads again, once, when the last load failed (no file playing)', async () => {
+		(engine as unknown as Internals).audio = {};
+		(engine as unknown as Internals).fileIndex = -1;
+		await engine.play();
+		expect(load).toHaveBeenCalledTimes(1);
+		expect(load).toHaveBeenCalledWith(book, { autoplay: true });
+		expect(files.storageCritical).not.toHaveBeenCalled();
+	});
+
+	it('loads when nothing has been loaded yet', async () => {
+		await engine.play();
+		expect(load).toHaveBeenCalledTimes(1);
+	});
+
+	it('does nothing while a load is under way', async () => {
+		engine.state = { ...engine.state, loading: true };
+		await engine.play();
+		expect(load).not.toHaveBeenCalled();
+		expect(files.storageCritical).not.toHaveBeenCalled();
+	});
+
+	it('plays the loaded file without loading again', async () => {
+		(engine as unknown as Internals).audio = {};
+		(engine as unknown as Internals).fileIndex = 0;
+		await engine.play();
+		expect(load).not.toHaveBeenCalled();
+		expect(files.storageCritical).toHaveBeenCalledTimes(1);
+		expect(engine.state.storageFull).toBe(true);
+	});
+
+	it('does nothing with no book', async () => {
+		engine.state = { ...engine.state, item: null };
+		await engine.play();
+		expect(load).not.toHaveBeenCalled();
+	});
+});

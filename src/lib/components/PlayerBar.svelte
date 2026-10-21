@@ -9,6 +9,7 @@
 	import SleepSheet from './SleepSheet.svelte';
 	import SpeedSheet from './SpeedSheet.svelte';
 	import PlayerControls from './PlayerControls.svelte';
+	import PlayerSettings from './PlayerSettings.svelte';
 	import { player, playerView } from '$lib/state/player.svelte';
 	import { settings } from '$lib/state/settings.svelte';
 	import { video } from '$lib/state/video.svelte';
@@ -29,6 +30,7 @@
 	let showBookmarks = $state(false);
 	let showSleep = $state(false);
 	let showSpeed = $state(false);
+	let showSettings = $state(false);
 	// A playback problem opens the dialog; closing it clears the report.
 	let problemOpen = $derived(s.problem !== null);
 	let relinkInput = $state<HTMLInputElement>();
@@ -198,6 +200,14 @@
 				>
 					<Icon name="list" size={24} />
 				</button>
+				<button
+					type="button"
+					class="tool"
+					onclick={() => (showSettings = true)}
+					aria-label={m.settings_player_controls()}
+				>
+					<Icon name="tune" size={24} />
+				</button>
 				<label class="volume">
 					<Icon name="volume" size={22} />
 					<input
@@ -216,7 +226,7 @@
 		</div>
 	{/if}
 	{#if errorText}
-		<div class="error" role="alert">{errorText}</div>
+		<div class="error" class:detail={onDetail} role="alert">{errorText}</div>
 	{/if}
 
 	<Sheet bind:open={showChapters} title={m.player_chapters()}>
@@ -242,6 +252,9 @@
 	</Sheet>
 	<Sheet bind:open={showSpeed} title={m.player_speed()}>
 		<SpeedSheet />
+	</Sheet>
+	<Sheet bind:open={showSettings} title={m.settings_player_controls()}>
+		<PlayerSettings compact />
 	</Sheet>
 {/if}
 
@@ -309,7 +322,7 @@
 		box-shadow: 0 -2px 12px rgba(0, 0, 0, 0.08);
 		display: grid;
 		/* Equal side columns keep the transport at the true center of the bar. */
-		grid-template-columns: minmax(0, 1fr) minmax(280px, min(800px, 46%)) minmax(0, 1fr);
+		grid-template-columns: minmax(0, 1fr) minmax(280px, min(900px, 52%)) minmax(0, 1fr);
 		align-items: center;
 		gap: 24px;
 		padding: 0 24px;
@@ -354,11 +367,11 @@
 		display: flex;
 		justify-content: flex-end;
 		align-items: center;
-		gap: 10px;
+		gap: 2px;
 		min-width: 0;
 	}
 	.tool {
-		min-width: 40px;
+		min-width: 38px;
 		height: 40px;
 		border-radius: 999px;
 		display: inline-flex;
@@ -392,12 +405,15 @@
 	.volume {
 		display: flex;
 		align-items: center;
-		gap: 8px;
+		gap: 6px;
 		color: var(--secondary);
-		margin-left: 4px;
+		margin-left: 6px;
+		min-width: 0;
 	}
+	/* Gives up width first when the side column is tight (a video adds a button). */
 	.volume input {
-		width: 110px;
+		flex: 0 1 72px;
+		min-width: 32px;
 	}
 	.problem-actions {
 		display: flex;
@@ -417,7 +433,18 @@
 		font-size: 13px;
 		z-index: 21;
 	}
-	@media (max-width: 1100px) {
+	/* Over the now playing panel, where the bar is hidden: above the panel and
+	   near the bottom, or under the top bar when a video fills the screen. */
+	.error.detail {
+		bottom: 24px;
+		z-index: 51;
+	}
+	:global(html[data-video-view]) .error.detail {
+		top: 76px;
+		bottom: auto;
+	}
+	/* Below this the side column is narrower than the tools plus the slider. */
+	@media (max-width: 1360px) {
 		.volume {
 			display: none;
 		}

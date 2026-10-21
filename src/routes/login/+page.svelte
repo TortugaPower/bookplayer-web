@@ -22,6 +22,8 @@
 
 	let email = $state('');
 	let code = $state('');
+	/** Signing in with an existing passkey, or creating an account (email, then code). */
+	let mode = $state<'signin' | 'create'>('signin');
 	let step = $state<'email' | 'code'>('email');
 	let busy = $state(false);
 	let error = $state<string | null>(null);
@@ -65,19 +67,34 @@
 		}
 	}
 
+	// The colour scheme the layout applied, so the Google button can follow it.
+	let scheme = $state<'light' | 'dark'>('light');
+	$effect(() => {
+		const root = document.documentElement;
+		const read = () => (scheme = root.dataset.scheme === 'dark' ? 'dark' : 'light');
+		read();
+		const observer = new MutationObserver(read);
+		observer.observe(root, { attributes: true, attributeFilter: ['data-scheme'] });
+		return () => observer.disconnect();
+	});
+
 	$effect(() => {
 		if (googleEl && googleConfigured) {
-			renderGoogleButton(googleEl, async (token) => {
-				busy = true;
-				try {
-					await auth.signInWithGoogle(token);
-					await afterSignIn();
-				} catch (err) {
-					error = m.login_error({ message: err instanceof Error ? err.message : String(err) });
-				} finally {
-					busy = false;
-				}
-			}).catch((err) => (error = String(err)));
+			renderGoogleButton(
+				googleEl,
+				async (token) => {
+					busy = true;
+					try {
+						await auth.signInWithGoogle(token);
+						await afterSignIn();
+					} catch (err) {
+						error = m.login_error({ message: err instanceof Error ? err.message : String(err) });
+					} finally {
+						busy = false;
+					}
+				},
+				scheme
+			).catch((err) => (error = String(err)));
 		}
 	});
 
@@ -110,16 +127,25 @@
 		}
 	}
 
+	function switchMode(next: 'signin' | 'create') {
+		mode = next;
+		step = 'email';
+		code = '';
+		error = null;
+	}
+
 	async function startRegister() {
 		busy = true;
 		error = null;
 		try {
 			await auth.sendCode(email.trim());
+			code = '';
 			step = 'code';
 		} catch (err) {
-			if (err instanceof ApiError && err.code === 'EMAIL_ALREADY_REGISTERED')
+			if (err instanceof ApiError && err.code === 'EMAIL_ALREADY_REGISTERED') {
+				switchMode('signin');
 				error = m.login_email_registered();
-			else error = m.login_error({ message: err instanceof Error ? err.message : String(err) });
+			} else error = m.login_error({ message: err instanceof Error ? err.message : String(err) });
 		} finally {
 			busy = false;
 		}
@@ -133,8 +159,10 @@
 			await auth.registerWithPasskey(email.trim(), token);
 			await afterSignIn();
 		} catch (err) {
-			if (err instanceof ApiError && err.status === 409) error = m.login_email_registered();
-			else error = m.login_error({ message: err instanceof Error ? err.message : String(err) });
+			if (err instanceof ApiError && err.status === 409) {
+				switchMode('signin');
+				error = m.login_email_registered();
+			} else error = m.login_error({ message: err instanceof Error ? err.message : String(err) });
 		} finally {
 			busy = false;
 		}
@@ -189,9 +217,31 @@
 </script>
 
 {#snippet signInMethods()}
+	<!-- Apple and Google first: one tap for most people. Passkeys below. -->
+	{#if appleConfigured || googleConfigured}
+		<div class="social">
+			{#if appleConfigured}
+				<button type="button" class="cta apple" onclick={signInApple} disabled={busy}>
+					<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"
+						><path
+							d="M16.4 12.6c0-2.4 2-3.6 2.1-3.7-1.1-1.7-2.9-1.9-3.5-1.9-1.5-.2-2.9.9-3.7.9-.8 0-1.9-.9-3.2-.8-1.6 0-3.1 1-4 2.4-1.7 3-.4 7.3 1.2 9.7.8 1.2 1.8 2.5 3 2.4 1.2 0 1.7-.8 3.2-.8s1.9.8 3.2.8c1.3 0 2.2-1.2 3-2.4.9-1.3 1.3-2.6 1.3-2.7 0 0-2.6-1-2.6-3.9zM14 5.4c.7-.8 1.1-1.9 1-3-1 0-2.1.7-2.8 1.5-.6.7-1.2 1.8-1 2.9 1 .1 2.1-.6 2.8-1.4z"
+						/></svg
+					>
+					{m.login_apple()}
+				</button>
+			{/if}
+			{#if googleConfigured}
+				<div bind:this={googleEl} class="google"></div>
+			{/if}
+		</div>
+		<div class="or muted">{m.login_or()}</div>
+	{/if}
+
 	{#if !passkeysSupported()}
 		<p role="alert">{m.login_passkeys_unsupported()}</p>
-	{:else if step === 'email'}
+		<!-- Each branch shows the error where its own form is; here it is Apple's or Google's. -->
+		{#if error}<p class="error" role="alert">{error}</p>{/if}
+	{:else if mode === 'signin'}
 		<form
 			class="form"
 			onsubmit={(e) => {
@@ -229,77 +279,103 @@
 				>
 				{m.login_continue_passkey()}
 			</button>
-			<button type="button" class="link" onclick={startRegister} disabled={busy || !email}
-				>{m.login_create_passkey()}</button
-			>
 		</form>
+		{#if error}<p class="error" role="alert">{error}</p>{/if}
+		<p class="switch muted">
+			{m.login_new_here()}
+			<button type="button" class="link" onclick={() => switchMode('create')}
+				>{m.login_create_account()}</button
+			>
+		</p>
 	{:else}
-		<form
-			class="form"
-			onsubmit={(e) => {
-				e.preventDefault();
-				void verify();
-			}}
-		>
-			<p>{m.login_code_sent({ email })}</p>
-			<label class="visually-hidden" for="code">{m.login_code()}</label>
-			<input
-				id="code"
-				inputmode="numeric"
-				pattern={'[0-9]{6}'}
-				autocomplete="one-time-code"
-				placeholder={m.login_code()}
-				bind:value={code}
-				required
-			/>
-			<button type="submit" class="cta" disabled={busy || code.length < 6}
-				>{m.login_verify()}</button
-			>
-			<button type="button" class="link" onclick={() => (step = 'email')}
-				>{m.common_cancel()}</button
-			>
-		</form>
-	{/if}
-
-	{#if error}<p class="error" role="alert">{error}</p>{/if}
-
-	{#if appleConfigured || googleConfigured}
-		<div class="or muted">{m.login_or()}</div>
-	{/if}
-	{#if appleConfigured}
-		<button type="button" class="cta apple" onclick={signInApple} disabled={busy}>
-			<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"
-				><path
-					d="M16.4 12.6c0-2.4 2-3.6 2.1-3.7-1.1-1.7-2.9-1.9-3.5-1.9-1.5-.2-2.9.9-3.7.9-.8 0-1.9-.9-3.2-.8-1.6 0-3.1 1-4 2.4-1.7 3-.4 7.3 1.2 9.7.8 1.2 1.8 2.5 3 2.4 1.2 0 1.7-.8 3.2-.8s1.9.8 3.2.8c1.3 0 2.2-1.2 3-2.4.9-1.3 1.3-2.6 1.3-2.7 0 0-2.6-1-2.6-3.9zM14 5.4c.7-.8 1.1-1.9 1-3-1 0-2.1.7-2.8 1.5-.6.7-1.2 1.8-1 2.9 1 .1 2.1-.6 2.8-1.4z"
-				/></svg
-			>
-			{m.login_apple()}
-		</button>
-	{/if}
-	{#if googleConfigured}
-		<div bind:this={googleEl} class="google"></div>
+		<!-- Creating an account: its own heading and steps, so it never reads as
+		     part of signing in. -->
+		<div class="create">
+			<div class="create-head">
+				<h2>{m.login_create_title()}</h2>
+				<span class="muted">{m.login_step({ n: step === 'email' ? 1 : 2, total: 2 })}</span>
+			</div>
+			{#if step === 'email'}
+				<form
+					class="form"
+					onsubmit={(e) => {
+						e.preventDefault();
+						void startRegister();
+					}}
+				>
+					<p class="muted">{m.login_create_hint()}</p>
+					<label class="visually-hidden" for="new-email">{m.login_email()}</label>
+					<input
+						id="new-email"
+						type="email"
+						autocomplete="email"
+						placeholder={m.login_email()}
+						bind:value={email}
+						required
+					/>
+					<button type="submit" class="cta" disabled={busy || !email}>{m.login_send_code()}</button>
+				</form>
+			{:else}
+				<form
+					class="form"
+					onsubmit={(e) => {
+						e.preventDefault();
+						void verify();
+					}}
+				>
+					<p class="muted">{m.login_code_sent({ email })}</p>
+					<label class="visually-hidden" for="code">{m.login_code()}</label>
+					<input
+						id="code"
+						inputmode="numeric"
+						pattern={'[0-9]{6}'}
+						maxlength="6"
+						autocomplete="one-time-code"
+						placeholder={m.login_code()}
+						bind:value={code}
+						required
+					/>
+					<button type="submit" class="cta" disabled={busy || code.length < 6}>
+						<svg
+							width="18"
+							height="18"
+							viewBox="0 0 24 24"
+							fill="none"
+							stroke="currentColor"
+							stroke-width="2"
+							stroke-linecap="round"
+							stroke-linejoin="round"
+							aria-hidden="true"
+							><path d="M7 11V7a5 5 0 0 1 10 0v4" /><rect
+								x="4"
+								y="11"
+								width="16"
+								height="10"
+								rx="2"
+							/></svg
+						>
+						{m.login_verify_create()}
+					</button>
+					<p class="muted small">{m.login_create_passkey_hint()}</p>
+					<button type="button" class="link" onclick={() => (step = 'email')} disabled={busy}
+						>{m.login_change_email()}</button
+					>
+				</form>
+			{/if}
+			{#if error}<p class="error" role="alert">{error}</p>{/if}
+			<p class="switch muted">
+				{m.login_have_account()}
+				<button type="button" class="link" onclick={() => switchMode('signin')}
+					>{m.login_sign_in_instead()}</button
+				>
+			</p>
+		</div>
 	{/if}
 {/snippet}
 
 <svelte:head><title>{m.nav_sign_in()} · {m.app_name()}</title></svelte:head>
 
 <div class="login">
-	<div class="beta">
-		<p>
-			{m.beta_banner()}
-			<a
-				href="https://github.com/TortugaPower/bookplayerweb/issues"
-				target="_blank"
-				rel="noreferrer">{m.beta_github()}</a
-			>,
-			{m.beta_or()}
-			<a href="mailto:support@bookplayer.app?subject=BookPlayer%20web%20support"
-				>support@bookplayer.app</a
-			>.
-			{m.beta_thanks()}
-		</p>
-	</div>
-
 	{#if handoffState}
 		<!-- Opened by the desktop app: a minimal, centered page like a device sign-in. -->
 		<div class="device">
@@ -420,19 +496,6 @@
 		display: flex;
 		flex-direction: column;
 	}
-	.beta {
-		background: var(--accent);
-		color: #fff;
-		text-align: center;
-		padding: 6px 16px;
-		font: var(--text-paragraph-1);
-	}
-	.beta p {
-		margin: 0;
-	}
-	.beta a {
-		color: #fff;
-	}
 	.split {
 		flex-grow: 1;
 		display: grid;
@@ -516,6 +579,55 @@
 		background: #000;
 		color: #fff;
 	}
+	/* White on a dark page, as Apple's guidelines ask; Google's follows. */
+	:global(html[data-scheme='dark']) .apple {
+		background: #fff;
+		color: #000;
+	}
+	.social {
+		width: 100%;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 10px;
+	}
+	.switch {
+		margin: 4px 0 0;
+		font: var(--text-paragraph-1);
+	}
+	.switch .link {
+		padding: 6px 2px;
+	}
+	.create {
+		width: 100%;
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+	}
+	.create-head {
+		display: flex;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 12px;
+		text-align: start;
+	}
+	.create-head h2 {
+		margin: 0;
+		font: var(--text-h4);
+		font-weight: 700;
+	}
+	.create-head span {
+		font: var(--text-paragraph-2);
+		white-space: nowrap;
+	}
+	.create .form p {
+		margin: 0;
+		text-align: start;
+	}
+	.create .form p.small {
+		font: var(--text-paragraph-2);
+		text-align: center;
+	}
 	/* Secondary actions (Create a passkey, Cancel, Use a different account):
 	   neutral, never the accent, so a red-accent theme can't make them read as
 	   an error. */
@@ -536,7 +648,7 @@
 	}
 	.or {
 		font: var(--text-paragraph-1);
-		margin-top: 8px;
+		margin: 4px 0;
 	}
 	.google {
 		display: flex;

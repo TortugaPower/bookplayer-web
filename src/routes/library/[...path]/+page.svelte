@@ -6,7 +6,8 @@
 	import LibraryCard from '$lib/components/LibraryCard.svelte';
 	import SkeletonGrid from '$lib/components/SkeletonGrid.svelte';
 	import ImportDialog from '$lib/components/ImportDialog.svelte';
-	import ItemOptionsSheet from '$lib/components/ItemOptionsSheet.svelte';
+	import ContextMenu, { type MenuEntry } from '$lib/components/ContextMenu.svelte';
+	import type { MenuAt } from '$lib/components/LibraryCard.svelte';
 	import EditItemSheet from '$lib/components/EditItemSheet.svelte';
 	import FolderPicker from '$lib/components/FolderPicker.svelte';
 	import Sheet from '$lib/components/Sheet.svelte';
@@ -26,7 +27,7 @@
 	import { toast } from '$lib/components/toast.svelte';
 	import { m } from '$lib/paraglide/messages';
 	import { tick } from 'svelte';
-	import { SvelteSet } from 'svelte/reactivity';
+	import { SvelteMap } from 'svelte/reactivity';
 
 	const folderPath = $derived(decodeURIComponent(page.params.path ?? ''));
 
@@ -41,7 +42,6 @@
 		void load();
 		return onConnectionsChange(() => void load());
 	});
-	let showOptions = $state(false);
 	let showSort = $state(false);
 	/** The sort being picked in the popup; applied only on Apply. */
 	let sortDraft = $state<SortPreference>({ sort: 'metadataTitle', reversed: false });
@@ -55,7 +55,10 @@
 	let editItem = $state<LibraryItem | null>(null);
 	let showDelete = $state(false);
 	let newFolderName = $state('');
-	let optionsItem = $state<LibraryItem | null>(null);
+	/** The item menu (right-click or ⋯), and what Move and Delete act on. */
+	let menu = $state<{ item: LibraryItem; at: MenuAt } | null>(null);
+	let moveTargets = $state<LibraryItem[]>([]);
+	let deleteTargets = $state<LibraryItem[]>([]);
 	let query = $state('');
 	let results = $state<LibraryItem[]>([]);
 	let dragging = $state(false);
@@ -63,10 +66,15 @@
 	let searching = $state(false);
 	let searchInput = $state<HTMLInputElement>();
 	let selecting = $state(false);
-	const selected = new SvelteSet<string>();
+	/**
+	 * Picked items by uuid. A search can pick from any folder, so each keeps the
+	 * copy it was picked as, and the folder or the results give a fresher one.
+	 */
+	const selected = new SvelteMap<string, LibraryItem>();
 
 	$effect(() => {
 		void library.open(folderPath);
+		menu = null;
 		selecting = false;
 		selected.clear();
 	});
@@ -78,11 +86,16 @@
 			return;
 		}
 		let cancelled = false;
-		repo.search(q).then((r) => {
-			if (!cancelled) results = r;
-		});
+		const run = () =>
+			repo.search(q).then((r) => {
+				if (!cancelled) results = r;
+			});
+		void run();
+		// A change made while searching (mark, rename, delete) shows in the results.
+		const off = repo.onLibraryChange(() => void run());
 		return () => {
 			cancelled = true;
+			off();
 		};
 	});
 
@@ -101,7 +114,10 @@
 			filter === 'all' ? true : filter === 'finished' ? i.isFinished : !i.isFinished
 		)
 	);
-	const selectedItems = $derived(library.items.filter((i) => selected.has(i.uuid)));
+	const selectedItems = $derived.by(() => {
+		const fresh = new Map([...library.items, ...results].map((i) => [i.uuid, i]));
+		return [...selected].map(([uuid, item]) => fresh.get(uuid) ?? item);
+	});
 
 	function pathHref(p: string) {
 		return p ? resolve('/library/[...path]', { path: p }) : resolve('/library');
@@ -133,14 +149,85 @@
 		}
 	}
 
-	function options(item: LibraryItem) {
-		optionsItem = item;
-		showOptions = true;
+	function options(item: LibraryItem, at: MenuAt) {
+		// Selecting: the menu acts on the selection, which takes in the clicked card.
+		if (selecting) selected.set(item.uuid, item);
+		menu = { item, at };
 	}
+
+	function endSelection() {
+		selecting = false;
+		selected.clear();
+	}
+
+	function edit(item: LibraryItem) {
+		editItem = item;
+		showEdit = true;
+	}
+
+	function askMove(items: LibraryItem[]) {
+		moveTargets = items;
+		showMove = true;
+	}
+
+	function askDelete(items: LibraryItem[]) {
+		deleteTargets = items;
+		showDelete = true;
+	}
+
+	async function mark(items: LibraryItem[], finished: boolean) {
+		await setFinished(items, finished);
+		if (selecting) endSelection();
+	}
+
+	async function jumpToStart(item: LibraryItem) {
+		const updated: LibraryItem = {
+			...item,
+			currentTime: 0,
+			percentCompleted: 0,
+			isFinished: false
+		};
+		await repo.putItem(updated);
+		await queueFullUpdate(updated);
+		if (player.state.item?.uuid === item.uuid) await player.seek(0);
+	}
+
+	const menuEntries = $derived.by((): MenuEntry[] => {
+		if (!menu) return [];
+		const items = selecting ? selectedItems : [menu.item];
+		const one = items.length === 1 ? items[0] : null;
+		const finished = items.length > 0 && items.every((i) => i.isFinished);
+		return [
+			{
+				label: m.item_edit(),
+				icon: 'pencil',
+				disabled: !one,
+				onselect: () => one && edit(one)
+			},
+			{ label: m.item_move(), icon: 'arrowRight', onselect: () => askMove(items) },
+			'separator',
+			...(one && one.type !== ItemType.FOLDER
+				? [
+						{
+							label: m.item_jump_start(),
+							icon: 'prev',
+							onselect: () => void jumpToStart(one)
+						}
+					]
+				: []),
+			{
+				label: finished ? m.item_mark_unfinished() : m.item_mark_finished(),
+				icon: finished ? 'refresh' : 'check',
+				onselect: () => void mark(items, !finished)
+			},
+			'separator',
+			{ label: m.item_delete(), icon: 'trash', danger: true, onselect: () => askDelete(items) }
+		];
+	});
 
 	function toggle(item: LibraryItem) {
 		if (selected.has(item.uuid)) selected.delete(item.uuid);
-		else selected.add(item.uuid);
+		else selected.set(item.uuid, item);
 	}
 
 	function onFiles(files: FileList | null) {
@@ -160,7 +247,7 @@
 		}
 	}
 
-	async function moveSelected(dest: LibraryItem | null | { newFolder: string }) {
+	async function moveTo(dest: LibraryItem | null | { newFolder: string }) {
 		let target: LibraryItem | null;
 		try {
 			if (dest && 'newFolder' in dest) {
@@ -173,7 +260,7 @@
 			toast.show(m.item_duplicate(), 'error');
 			return;
 		}
-		for (const item of selectedItems) {
+		for (const item of moveTargets) {
 			if (
 				target &&
 				(target.uuid === item.uuid || target.relativePath.startsWith(item.relativePath + '/'))
@@ -183,8 +270,7 @@
 			if (moved) await queueMove(item, target);
 		}
 		showMove = false;
-		selecting = false;
-		selected.clear();
+		if (selecting) endSelection();
 	}
 
 	// Everything picked is finished → offer "unfinished"; otherwise "finished".
@@ -192,23 +278,25 @@
 		selectedItems.length > 0 && selectedItems.every((i) => i.isFinished)
 	);
 
-	async function markSelected() {
-		await setFinished(selectedItems, !allFinished);
-		selecting = false;
-		selected.clear();
-	}
-
-	async function deleteSelected() {
-		for (const item of selectedItems) {
+	/** `shallow`: a single folder goes, its contents move up a level. */
+	async function remove(shallow = false) {
+		for (const item of deleteTargets) {
 			if (player.state.item?.uuid === item.uuid) await player.unload();
+			if (shallow) {
+				if (await repo.deleteFolderShallow(item.uuid)) await queueDelete([item], true);
+				continue;
+			}
 			const victims = await repo.deleteItemDeep(item.uuid);
 			for (const v of victims) if (v.type === ItemType.BOOK) await audioDelete(v);
 			await queueDelete([item]);
 		}
 		showDelete = false;
-		selecting = false;
-		selected.clear();
+		if (selecting) endSelection();
 	}
+
+	const deleteFolder = $derived(
+		deleteTargets.length === 1 && deleteTargets[0].type === ItemType.FOLDER
+	);
 
 	const sortModes: { value: SortMode; label: () => string }[] = [
 		{ value: 'metadataTitle', label: m.library_sort_title },
@@ -292,33 +380,34 @@
 				<button
 					type="button"
 					class="btn"
-					onclick={() => library.items.forEach((i) => selected.add(i.uuid))}
+					onclick={() => library.items.forEach((i) => selected.set(i.uuid, i))}
 					>{m.library_select_all()}</button
 				>
 				<button
 					type="button"
 					class="btn"
-					onclick={() => {
-						editItem = selectedItems[0] ?? null;
-						showEdit = true;
-					}}
+					onclick={() => selectedItems[0] && edit(selectedItems[0])}
 					disabled={selected.size !== 1}>{m.library_edit()} <Icon name="pencil" size={18} /></button
 				>
 				<button
 					type="button"
 					class="btn"
-					onclick={() => (showMove = true)}
+					onclick={() => askMove(selectedItems)}
 					disabled={selected.size === 0}
 					>{m.library_move()} <Icon name="arrowRight" size={18} /></button
 				>
-				<button type="button" class="btn" onclick={markSelected} disabled={selected.size === 0}
+				<button
+					type="button"
+					class="btn"
+					onclick={() => mark(selectedItems, !allFinished)}
+					disabled={selected.size === 0}
 					>{allFinished ? m.library_mark_unfinished() : m.library_mark_finished()}
 					<Icon name={allFinished ? 'refresh' : 'check'} size={18} /></button
 				>
 				<button
 					type="button"
 					class="btn"
-					onclick={() => (showDelete = true)}
+					onclick={() => askDelete(selectedItems)}
 					disabled={selected.size === 0}>{m.item_delete()} <Icon name="trash" size={18} /></button
 				>
 				<button
@@ -444,6 +533,7 @@
 					selected={selected.has(item.uuid)}
 					onopen={open}
 					onoptions={options}
+					menuOpen={menu?.item.uuid === item.uuid}
 					ontoggle={toggle}
 					onplayfolder={playFolder}
 				/>
@@ -457,30 +547,47 @@
 </div>
 
 <ImportDialog bind:open={showImport} files={pendingFiles} folder={library.folder} />
-<ItemOptionsSheet
-	bind:open={showOptions}
-	item={optionsItem}
-	folder={library.folder}
-	onedit={(it) => {
-		editItem = it;
-		showEdit = true;
-	}}
-/>
+{#if menu}
+	<!-- Optional chains: the props are read once more as the menu closes. -->
+	<ContextMenu
+		x={menu?.at.x ?? 0}
+		y={menu?.at.y ?? 0}
+		flipY={menu?.at.flipY}
+		align={menu?.at.align}
+		opener={menu?.at.opener}
+		label={m.item_options({ title: menu?.item.title ?? '' })}
+		items={menuEntries}
+		onclose={() => (menu = null)}
+	/>
+{/if}
 <EditItemSheet bind:open={showEdit} item={editItem} />
 <FolderPicker
 	bind:open={showMove}
 	currentFolder={library.folder}
-	exclude={[...selected]}
-	onpick={moveSelected}
+	exclude={moveTargets.map((i) => i.uuid)}
+	onpick={moveTo}
 />
 
 <Sheet bind:open={showDelete} title={m.item_delete()}>
-	<p>{m.library_delete_selected({ count: selected.size })}</p>
+	<p>
+		{deleteTargets.length === 1
+			? m.item_delete_confirm({ title: deleteTargets[0].title })
+			: m.library_delete_selected({ count: deleteTargets.length })}
+	</p>
 	<div class="row-end">
 		<button type="button" class="btn" onclick={() => (showDelete = false)}
 			>{m.common_cancel()}</button
 		>
-		<button type="button" class="btn danger" onclick={deleteSelected}>{m.item_delete()}</button>
+		{#if deleteFolder}
+			<button type="button" class="btn" onclick={() => remove(true)}
+				>{m.item_delete_shallow()}</button
+			>
+			<button type="button" class="btn danger" onclick={() => remove()}
+				>{m.item_delete_deep()}</button
+			>
+		{:else}
+			<button type="button" class="btn danger" onclick={() => remove()}>{m.item_delete()}</button>
+		{/if}
 	</div>
 </Sheet>
 
