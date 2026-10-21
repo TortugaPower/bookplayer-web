@@ -74,8 +74,13 @@
 		load();
 		// Reload when this item's artwork is replaced or removed. A folder also
 		// follows its books: one may gain a cover, or the first one may change.
+		// The key only skips repeat library notifications: a replaced image of the
+		// same size and type must still show.
 		const offArt = onArtworkChange((changed) => {
-			if (container || changed === it.uuid) load();
+			if (container || changed === it.uuid) {
+				shownKey = undefined;
+				load();
+			}
 		});
 		const offLibrary = container ? onLibraryChange(load) : () => undefined;
 		return () => {

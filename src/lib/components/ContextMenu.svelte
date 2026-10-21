@@ -39,7 +39,7 @@
 		align?: 'start' | 'end';
 		label: string;
 		items: MenuEntry[];
-		/** Gets focus back on Escape. */
+		/** Gets focus back when the menu closes, so the keyboard keeps its place. */
 		opener?: HTMLElement | null;
 		onclose: () => void;
 	} = $props();
@@ -61,19 +61,29 @@
 		void tick().then(() => focusAt(0));
 	});
 
+	/**
+	 * Close, with focus back on the opener; the menu's own items are about to go.
+	 * Before a pick runs, so a sheet the pick opens returns focus to the card.
+	 */
+	function dismiss() {
+		opener?.focus({ preventScroll: true });
+		onclose();
+	}
+
 	$effect(() => {
-		const dismiss = () => onclose();
 		// The user scrolling, not any scroll: one still settling as the menu opens must not close it.
 		const scrolled = (e: Event) => {
-			if (!menu?.contains(e.target as Node)) onclose();
+			if (!menu?.contains(e.target as Node)) dismiss();
 		};
+		// Leaving the window: focus stays where it was, nothing to hand back.
+		const left = () => onclose();
 		window.addEventListener('resize', dismiss);
-		window.addEventListener('blur', dismiss);
+		window.addEventListener('blur', left);
 		window.addEventListener('wheel', scrolled, { passive: true });
 		window.addEventListener('touchmove', scrolled, { passive: true });
 		return () => {
 			window.removeEventListener('resize', dismiss);
-			window.removeEventListener('blur', dismiss);
+			window.removeEventListener('blur', left);
 			window.removeEventListener('wheel', scrolled);
 			window.removeEventListener('touchmove', scrolled);
 		};
@@ -95,10 +105,9 @@
 		else if (e.key === 'ArrowUp') focusAt(i < 0 ? -1 : i - 1);
 		else if (e.key === 'Home') focusAt(0);
 		else if (e.key === 'End') focusAt(-1);
-		else if (e.key === 'Escape') {
-			onclose();
-			opener?.focus();
-		} else if (e.key === 'Tab') onclose();
+		else if (e.key === 'Escape') dismiss();
+		// Tab carries on from the opener, as if the menu had not been there.
+		else if (e.key === 'Tab') dismiss();
 		else return;
 		if (e.key !== 'Tab') e.preventDefault();
 	}
@@ -107,10 +116,10 @@
 <div
 	class="context-backdrop"
 	role="presentation"
-	onclick={onclose}
+	onclick={dismiss}
 	oncontextmenu={(e) => {
 		e.preventDefault();
-		onclose();
+		dismiss();
 	}}
 ></div>
 <div
@@ -137,7 +146,7 @@
 				disabled={entry.disabled}
 				onpointerenter={(e) => e.currentTarget.focus()}
 				onclick={() => {
-					onclose();
+					dismiss();
 					entry.onselect();
 				}}
 			>

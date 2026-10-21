@@ -66,10 +66,25 @@
 	});
 
 	// The side card lists chapters or bookmarks: it opens on the one the
-	// "List button opens" setting names, and its toggle switches between them.
-	let listView = $state<'chapters' | 'bookmarks'>(
-		settings.value.list_button_opens === 'Bookmarks' ? 'bookmarks' : 'chapters'
+	// "List shows" setting names, follows that setting when it changes (the
+	// panel's own Player Controls sheet), and its toggle switches between them.
+	// Derived from the one field, so a change to any other setting (volume, speed)
+	// leaves the toggle where it was.
+	const listSetting = $derived(settings.value.list_button_opens);
+	let listView = $derived<'chapters' | 'bookmarks'>(
+		listSetting === 'Bookmarks' ? 'bookmarks' : 'chapters'
 	);
+	async function removeBookmark(b: Bookmark) {
+		if (!book) return;
+		try {
+			await deleteBookmark(book, b);
+		} catch (err) {
+			toast.show(
+				m.common_error({ message: err instanceof Error ? err.message : String(err) }),
+				'error'
+			);
+		}
+	}
 	let bookmarks = $state<Bookmark[]>([]);
 	$effect(() => {
 		const id = uuid;
@@ -435,7 +450,7 @@
 											<button
 												type="button"
 												class="remove"
-												onclick={() => deleteBookmark(book!, b)}
+												onclick={() => removeBookmark(b)}
 												aria-label={m.bookmarks_delete()}><Icon name="close" size={18} /></button
 											>
 										</li>

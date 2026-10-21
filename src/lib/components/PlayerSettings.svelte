@@ -66,8 +66,8 @@
 
 	<div class="group" class:card={!compact}>
 		<div class="row">
-			<label for="{uid}-q1">{m.settings_quick_speeds()}</label>
-			<div class="inline">
+			<label id="{uid}-quick" for="{uid}-q1">{m.settings_quick_speeds()}</label>
+			<div class="inline" role="group" aria-labelledby="{uid}-quick">
 				<input
 					id="{uid}-q1"
 					type="number"
@@ -77,7 +77,7 @@
 					value={s.quick_action_1}
 					onchange={(e) =>
 						settings.set('quick_action_1', Number((e.target as HTMLInputElement).value))}
-					aria-label="1"
+					aria-label={m.settings_quick_speed_n({ n: 1 })}
 				/>
 				<input
 					type="number"
@@ -87,7 +87,7 @@
 					value={s.quick_action_2}
 					onchange={(e) =>
 						settings.set('quick_action_2', Number((e.target as HTMLInputElement).value))}
-					aria-label="2"
+					aria-label={m.settings_quick_speed_n({ n: 2 })}
 				/>
 				<input
 					type="number"
@@ -97,7 +97,7 @@
 					value={s.quick_action_3}
 					onchange={(e) =>
 						settings.set('quick_action_3', Number((e.target as HTMLInputElement).value))}
-					aria-label="3"
+					aria-label={m.settings_quick_speed_n({ n: 3 })}
 				/>
 			</div>
 		</div>

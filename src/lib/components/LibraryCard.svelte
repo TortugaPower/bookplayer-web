@@ -127,7 +127,7 @@
 	class:current={isCurrent}
 	class:selected
 	class:menu-open={menuOpen}
-	oncontextmenu={contextMenu}
+	oncontextmenu={menuOpen === undefined ? undefined : contextMenu}
 >
 	<button
 		bind:this={mainButton}

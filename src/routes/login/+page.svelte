@@ -239,6 +239,8 @@
 
 	{#if !passkeysSupported()}
 		<p role="alert">{m.login_passkeys_unsupported()}</p>
+		<!-- Each branch shows the error where its own form is; here it is Apple's or Google's. -->
+		{#if error}<p class="error" role="alert">{error}</p>{/if}
 	{:else if mode === 'signin'}
 		<form
 			class="form"

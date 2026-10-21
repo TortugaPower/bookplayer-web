@@ -116,6 +116,7 @@
 	"settings_boost": "Volume boost",
 	"settings_boost_hint": "Adds 10 dB. Needs the file to be stored on this device.",
 	"settings_quick_speeds": "Quick speed buttons",
+	"settings_quick_speed_n": "Speed {n}",
 	"settings_list_button": "List shows",
 	"settings_remaining_time": "Show remaining time",
 	"settings_chapter_context": "Chapter-relative time labels",

@@ -608,6 +608,17 @@ test('the player controls settings open from the bar and the now playing panel',
 	await sheet.getByLabel('Forward interval').selectOption('45');
 	await sheet.getByRole('button', { name: 'Close' }).click();
 
+	// The panel's list follows "List shows", but another setting leaves the toggle alone.
+	const toggle = panel.getByRole('group', { name: 'List shows' });
+	await toggle.getByRole('button', { name: 'Chapters' }).click();
+	await panel.getByRole('slider', { name: 'Volume' }).fill('0.5');
+	await expect(panel.getByRole('heading', { name: 'Chapters' })).toBeVisible();
+	await panel.getByRole('button', { name: 'Player Controls' }).click();
+	await sheet.getByLabel('List shows').selectOption('Chapters');
+	await sheet.getByLabel('List shows').selectOption('Bookmarks');
+	await sheet.getByRole('button', { name: 'Close' }).click();
+	await expect(panel.getByRole('heading', { name: 'Bookmarks' })).toBeVisible();
+
 	await page.goto('/settings');
 	await expect(page.locator('main').getByLabel('Forward interval')).toHaveValue('45');
 });
@@ -641,6 +652,8 @@ test('right-click and the options button open the same item menu', async ({ page
 	await expect(opts).toHaveAttribute('aria-expanded', 'true');
 	await menu.getByRole('menuitem', { name: 'Mark finished' }).click();
 	await expect(menu).toBeHidden();
+	// Focus goes back to the button that opened the menu, not the page.
+	await expect(opts).toBeFocused();
 	await expect(dune).toHaveAccessibleName(/Finished/);
 	await opts.click();
 	await expect(menu.getByRole('menuitem', { name: 'Mark unfinished' })).toBeVisible();
