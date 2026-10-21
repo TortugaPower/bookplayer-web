@@ -705,3 +705,25 @@ test('in select mode the item menu acts on the whole selection', async ({ page }
 	await expect(page.getByRole('button', { name: /^Dune,.*Finished/ })).toBeVisible();
 	await expect(page.getByRole('button', { name: /^Emma,.*Finished/ })).toBeVisible();
 });
+
+test('a search result from another folder can be picked and acted on', async ({ page }) => {
+	await page.goto('/library');
+	await page
+		.locator('input[type=file]')
+		.setInputFiles([{ name: 'Emma.wav', mimeType: 'audio/wav', buffer: makeWav() }]);
+	const importDialog = page.getByRole('dialog', { name: 'Import' });
+	await importDialog.getByRole('radio', { name: /Into a new folder/ }).check();
+	await importDialog.getByRole('textbox', { name: 'Folder name' }).fill('Saga');
+	await importDialog.getByRole('button', { name: /^Import \d+ files?$/ }).click();
+	await expect(importDialog).toBeHidden();
+
+	// From the root, search finds the book inside Saga; select mode marks it.
+	await page.getByRole('button', { name: 'Search' }).click();
+	await page.getByRole('searchbox', { name: 'Search' }).fill('Emma');
+	const emma = page.getByRole('button', { name: /^Emma,/ });
+	await expect(emma).toBeVisible();
+	await page.getByRole('button', { name: 'Select' }).click();
+	await emma.click({ button: 'right' });
+	await page.getByRole('menu').getByRole('menuitem', { name: 'Mark finished' }).click();
+	await expect(page.getByRole('button', { name: /^Emma,.*Finished/ })).toBeVisible();
+});

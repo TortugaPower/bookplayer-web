@@ -27,7 +27,7 @@
 	import { toast } from '$lib/components/toast.svelte';
 	import { m } from '$lib/paraglide/messages';
 	import { tick } from 'svelte';
-	import { SvelteSet } from 'svelte/reactivity';
+	import { SvelteMap } from 'svelte/reactivity';
 
 	const folderPath = $derived(decodeURIComponent(page.params.path ?? ''));
 
@@ -66,7 +66,11 @@
 	let searching = $state(false);
 	let searchInput = $state<HTMLInputElement>();
 	let selecting = $state(false);
-	const selected = new SvelteSet<string>();
+	/**
+	 * Picked items by uuid. A search can pick from any folder, so each keeps the
+	 * copy it was picked as, and the folder or the results give a fresher one.
+	 */
+	const selected = new SvelteMap<string, LibraryItem>();
 
 	$effect(() => {
 		void library.open(folderPath);
@@ -82,11 +86,16 @@
 			return;
 		}
 		let cancelled = false;
-		repo.search(q).then((r) => {
-			if (!cancelled) results = r;
-		});
+		const run = () =>
+			repo.search(q).then((r) => {
+				if (!cancelled) results = r;
+			});
+		void run();
+		// A change made while searching (mark, rename, delete) shows in the results.
+		const off = repo.onLibraryChange(() => void run());
 		return () => {
 			cancelled = true;
+			off();
 		};
 	});
 
@@ -105,7 +114,10 @@
 			filter === 'all' ? true : filter === 'finished' ? i.isFinished : !i.isFinished
 		)
 	);
-	const selectedItems = $derived(library.items.filter((i) => selected.has(i.uuid)));
+	const selectedItems = $derived.by(() => {
+		const fresh = new Map([...library.items, ...results].map((i) => [i.uuid, i]));
+		return [...selected].map(([uuid, item]) => fresh.get(uuid) ?? item);
+	});
 
 	function pathHref(p: string) {
 		return p ? resolve('/library/[...path]', { path: p }) : resolve('/library');
@@ -139,7 +151,7 @@
 
 	function options(item: LibraryItem, at: MenuAt) {
 		// Selecting: the menu acts on the selection, which takes in the clicked card.
-		if (selecting) selected.add(item.uuid);
+		if (selecting) selected.set(item.uuid, item);
 		menu = { item, at };
 	}
 
@@ -215,7 +227,7 @@
 
 	function toggle(item: LibraryItem) {
 		if (selected.has(item.uuid)) selected.delete(item.uuid);
-		else selected.add(item.uuid);
+		else selected.set(item.uuid, item);
 	}
 
 	function onFiles(files: FileList | null) {
@@ -368,7 +380,7 @@
 				<button
 					type="button"
 					class="btn"
-					onclick={() => library.items.forEach((i) => selected.add(i.uuid))}
+					onclick={() => library.items.forEach((i) => selected.set(i.uuid, i))}
 					>{m.library_select_all()}</button
 				>
 				<button
