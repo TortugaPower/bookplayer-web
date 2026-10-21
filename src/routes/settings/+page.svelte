@@ -1,9 +1,8 @@
 <script lang="ts">
 	import Switch from '$lib/components/Switch.svelte';
+	import PlayerSettings from '$lib/components/PlayerSettings.svelte';
 	import { settings } from '$lib/state/settings.svelte';
-	import { SKIP_INTERVALS } from '$lib/core/settings';
 	import { getFiles } from '$lib/core/storage/files';
-	import { player } from '$lib/state/player.svelte';
 	import { m } from '$lib/paraglide/messages';
 	import { THEMES, usableTheme } from '$lib/core/themes';
 	import { can } from '$lib/core/auth/tier';
@@ -52,123 +51,7 @@
 	<p class="hint">{m.settings_autoplay_hint()}</p>
 
 	<h2>{m.settings_player_controls()}</h2>
-	<div class="card group">
-		<div class="row">
-			<label for="rewind">{m.settings_rewind()}</label>
-			<select
-				id="rewind"
-				value={s.rewind_interval}
-				onchange={(e) =>
-					settings.set('rewind_interval', Number((e.target as HTMLSelectElement).value))}
-			>
-				{#each SKIP_INTERVALS as v (v)}<option value={v}>{m.settings_secs({ seconds: v })}</option
-					>{/each}
-			</select>
-		</div>
-		<div class="row">
-			<label for="forward">{m.settings_forward()}</label>
-			<select
-				id="forward"
-				value={s.forward_interval}
-				onchange={(e) =>
-					settings.set('forward_interval', Number((e.target as HTMLSelectElement).value))}
-			>
-				{#each SKIP_INTERVALS as v (v)}<option value={v}>{m.settings_secs({ seconds: v })}</option
-					>{/each}
-			</select>
-		</div>
-	</div>
-	<p class="hint">{m.settings_skip_hint()}</p>
-
-	<div class="card group">
-		<div class="row">
-			<label for="smart">{m.settings_smart_rewind()}</label>
-			<Switch
-				id="smart"
-				checked={s.smart_rewind}
-				onchange={(v) => settings.set('smart_rewind', v)}
-			/>
-		</div>
-	</div>
-	<p class="hint">{m.settings_smart_rewind_desc({ limit: s.smart_rewind_limit })}</p>
-
-	<div class="card group">
-		<div class="row">
-			<label for="boost">{m.settings_boost()}</label>
-			<Switch id="boost" checked={s.volume_boost} onchange={(v) => player.setBoost(v)} />
-		</div>
-	</div>
-	<p class="hint">{m.settings_boost_desc()}</p>
-
-	<div class="card group">
-		<div class="row">
-			<label for="q1">{m.settings_quick_speeds()}</label>
-			<div class="inline">
-				<input
-					id="q1"
-					type="number"
-					min="0.5"
-					max="4"
-					step="0.05"
-					value={s.quick_action_1}
-					onchange={(e) =>
-						settings.set('quick_action_1', Number((e.target as HTMLInputElement).value))}
-					aria-label="1"
-				/>
-				<input
-					type="number"
-					min="0.5"
-					max="4"
-					step="0.05"
-					value={s.quick_action_2}
-					onchange={(e) =>
-						settings.set('quick_action_2', Number((e.target as HTMLInputElement).value))}
-					aria-label="2"
-				/>
-				<input
-					type="number"
-					min="0.5"
-					max="4"
-					step="0.05"
-					value={s.quick_action_3}
-					onchange={(e) =>
-						settings.set('quick_action_3', Number((e.target as HTMLInputElement).value))}
-					aria-label="3"
-				/>
-			</div>
-		</div>
-		<div class="row">
-			<label for="listbtn">{m.settings_list_button()}</label>
-			<select
-				id="listbtn"
-				value={s.list_button_opens}
-				onchange={(e) =>
-					settings.set(
-						'list_button_opens',
-						(e.target as HTMLSelectElement).value as 'Chapters' | 'Bookmarks'
-					)}
-			>
-				<option value="Chapters">{m.player_chapters()}</option>
-				<option value="Bookmarks">{m.player_bookmarks()}</option>
-			</select>
-		</div>
-		<div class="row">
-			<label for="remaining">{m.settings_remaining_time()}</label>
-			<Switch
-				id="remaining"
-				checked={s.use_remaining_time}
-				onchange={(v) => settings.set('use_remaining_time', v)}
-			/>
-		</div>
-		<div class="row">
-			<label for="chapterctx">{m.settings_chapter_context()}</label>
-			<Switch
-				id="chapterctx"
-				checked={s.use_chapter_context}
-				onchange={(v) => settings.set('use_chapter_context', v)}
-			/>
-		</div>
-	</div>
+	<PlayerSettings />
 
 	<h2>{m.settings_library()}</h2>
 	<div class="card group">
@@ -360,8 +243,7 @@
 		font: var(--text-paragraph-2);
 		margin: 10px 32px 22px;
 	}
-	select,
-	input[type='number'] {
+	select {
 		padding: 6px 28px 6px 10px;
 		border: 0;
 		border-radius: 8px;
@@ -372,18 +254,6 @@
 		background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='%238f8e95'><path d='M7.4 8.6 12 13.2l4.6-4.6L18 10l-6 6-6-6z'/></svg>");
 		background-repeat: no-repeat;
 		background-position: right 4px center;
-	}
-	input[type='number'] {
-		width: 64px;
-		padding: 6px 8px;
-		background-image: none;
-		background: var(--bg);
-		color: var(--fg);
-		text-align: center;
-	}
-	.inline {
-		display: flex;
-		gap: 6px;
 	}
 	progress {
 		width: 100%;

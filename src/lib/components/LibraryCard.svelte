@@ -1,6 +1,15 @@
+<script lang="ts" module>
+	export type MenuAt = {
+		x: number;
+		y: number;
+		flipY?: number;
+		align: 'start' | 'end';
+		opener: HTMLElement | null;
+	};
+</script>
+
 <script lang="ts">
 	import Artwork from './Artwork.svelte';
-	import FolderArt from './FolderArt.svelte';
 	import Icon from './Icon.svelte';
 	import { ItemType, type LibraryItem } from '$lib/core/types';
 	import { isVideoFile } from '$lib/core/paths';
@@ -17,19 +26,28 @@
 		onoptions,
 		ontoggle,
 		onplayfolder,
-		badge
+		badge,
+		menuOpen
 	}: {
 		item: LibraryItem;
 		selectable?: boolean;
 		selected?: boolean;
 		onopen: (item: LibraryItem) => void;
-		onoptions: (item: LibraryItem) => void;
+		/**
+		 * The ⋯ button (a menu under it, `align: 'end'`) or a right-click (a menu
+		 * at the pointer). `opener` gets focus back when the menu is dismissed.
+		 */
+		onoptions: (item: LibraryItem, at: MenuAt) => void;
 		ontoggle: (item: LibraryItem) => void;
 		/** Play the first book inside a folder without opening it. */
 		onplayfolder?: (folder: LibraryItem) => void;
 		/** A short status pill under the other badges, e.g. "In library" on a server's book. */
 		badge?: string;
+		/** Set when ⋯ opens a menu: its open state. The card keeps its hover look while open. */
+		menuOpen?: boolean;
 	} = $props();
+
+	let mainButton = $state<HTMLButtonElement>();
 
 	// The playing book, or a folder somewhere above it: both show as playing.
 	const isCurrent = $derived.by(() => {
@@ -74,6 +92,26 @@
 		`${title}, ${subtitle}, ${formatDuration(item.duration)}${stateLabel ? ', ' + stateLabel : ''}`
 	);
 
+	// A keyboard-opened menu (the menu key, Shift+F10) has no pointer: it opens on the card.
+	function contextMenu(e: MouseEvent) {
+		e.preventDefault();
+		const keyboard = e.button !== 2 && e.clientX === 0 && e.clientY === 0;
+		const r = mainButton?.getBoundingClientRect();
+		const at = keyboard && r ? { x: r.left + 12, y: r.top + 12 } : { x: e.clientX, y: e.clientY };
+		onoptions(item, { ...at, align: 'start', opener: mainButton ?? null });
+	}
+
+	function optionsButton(e: MouseEvent & { currentTarget: HTMLButtonElement }) {
+		const r = e.currentTarget.getBoundingClientRect();
+		onoptions(item, {
+			x: r.right,
+			y: r.bottom + 6,
+			flipY: r.top - 6,
+			align: 'end',
+			opener: e.currentTarget
+		});
+	}
+
 	async function action(e: MouseEvent) {
 		e.stopPropagation();
 		// The current book, or a folder holding it: pause or resume what's playing.
@@ -83,20 +121,32 @@
 	}
 </script>
 
-<li class="card-item" class:playing={isPlaying} class:current={isCurrent} class:selected>
+<li
+	class="card-item"
+	class:playing={isPlaying}
+	class:current={isCurrent}
+	class:selected
+	class:menu-open={menuOpen}
+	oncontextmenu={contextMenu}
+>
 	<button
+		bind:this={mainButton}
 		type="button"
 		class="main"
 		onclick={() => (selectable ? ontoggle(item) : onopen(item))}
 		aria-label={label}
 		aria-pressed={selectable ? selected : undefined}
 	>
-		<div class="cover" class:art-placeholder={item.type !== ItemType.BOOK}>
-			{#if item.type === ItemType.BOOK}
-				<Artwork {item} fill />
-			{:else}
-				<FolderArt kind={item.type === ItemType.BOUND ? 'bound' : 'folder'} />
-			{/if}
+		<div class="cover">
+			<Artwork
+				{item}
+				fill
+				placeholder={item.type === ItemType.BOOK
+					? 'note'
+					: item.type === ItemType.BOUND
+						? 'bound'
+						: 'folder'}
+			/>
 			<!-- Status badges stack down the left edge; the options button owns the right. -->
 			<div class="badges">
 				{#if selectable}
@@ -162,8 +212,10 @@
 		<button
 			type="button"
 			class="opts"
-			onclick={() => onoptions(item)}
+			onclick={optionsButton}
 			aria-label={m.item_options({ title })}
+			aria-haspopup={menuOpen === undefined ? undefined : 'menu'}
+			aria-expanded={menuOpen}
 		>
 			<Icon name="more" size={18} />
 		</button>
@@ -184,7 +236,8 @@
 			transform 0.12s,
 			box-shadow 0.12s;
 	}
-	.card-item:hover {
+	.card-item:hover,
+	.card-item.menu-open {
 		transform: translateY(-2px);
 		box-shadow: var(--shadow);
 	}
@@ -202,9 +255,6 @@
 		position: relative;
 		/* Slightly wider than tall so the card gained width without gaining height. */
 		aspect-ratio: 10 / 9;
-	}
-	/* Folders and bound books use the gradient placeholder instead. */
-	.cover:not(.art-placeholder) {
 		background: var(--bg-sunken);
 	}
 	.badges {
@@ -360,11 +410,13 @@
 		opacity: 0;
 	}
 	.card-item:hover .fab .ring,
+	.menu-open .fab .ring,
 	.fab:focus-visible .ring,
 	.fab.active .ring {
 		opacity: 0;
 	}
 	.card-item:hover .fab .glyph,
+	.menu-open .fab .glyph,
 	.fab:focus-visible .glyph,
 	.fab.active .glyph {
 		opacity: 1;
@@ -375,6 +427,7 @@
 		transition: opacity 0.12s;
 	}
 	.card-item:hover .fab.empty,
+	.menu-open .fab.empty,
 	.fab.empty:focus-visible {
 		opacity: 1;
 	}
@@ -418,6 +471,7 @@
 		transition: opacity 0.12s;
 	}
 	.card-item:hover .opts,
+	.menu-open .opts,
 	.opts:focus-visible {
 		opacity: 1;
 	}

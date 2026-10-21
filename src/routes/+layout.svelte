@@ -101,12 +101,6 @@
 
 	const path = $derived(page.url.pathname);
 	const hasPlayer = $derived(playerView.s.item !== null && path !== '/login' && !nowPlaying.open);
-
-	async function signOut() {
-		await player.unload();
-		await auth.logout();
-		await goto(resolve('/login'));
-	}
 </script>
 
 <svelte:head>
@@ -131,20 +125,17 @@
 			<a href={resolve('/library')} aria-current={path.startsWith('/library') ? 'page' : undefined}
 				><Icon name="library" size={20} /><span>{m.nav_library()}</span></a
 			>
-			<a href={resolve('/settings')} aria-current={path === '/settings' ? 'page' : undefined}
-				><Icon name="settings" size={20} /><span>{m.nav_settings()}</span></a
-			>
 			<a
 				href={resolve('/integrations')}
 				aria-current={path === '/integrations' ? 'page' : undefined}
 				><Icon name="plug" size={20} /><span>{m.nav_integrations()}</span></a
 			>
+			<a href={resolve('/settings')} aria-current={path === '/settings' ? 'page' : undefined}
+				><Icon name="settings" size={20} /><span>{m.nav_settings()}</span></a
+			>
 			{#if session.signedIn}
 				<a href={resolve('/account')} aria-current={path === '/account' ? 'page' : undefined}
 					><Icon name="account" size={20} /><span>{m.nav_account()}</span></a
-				>
-				<button type="button" onclick={signOut}
-					><Icon name="logout" size={20} /><span>{m.nav_sign_out()}</span></button
 				>
 			{:else}
 				<a href={resolve('/login')} aria-current={path === '/login' ? 'page' : undefined}
@@ -236,8 +227,7 @@
 		display: flex;
 		gap: 8px;
 	}
-	nav a,
-	nav button {
+	nav a {
 		display: inline-flex;
 		flex-direction: column;
 		align-items: center;
@@ -250,8 +240,7 @@
 		font-weight: 500;
 		min-width: 72px;
 	}
-	nav a:hover,
-	nav button:hover {
+	nav a:hover {
 		color: var(--fg);
 	}
 	nav a[aria-current='page'] {
@@ -265,8 +254,7 @@
 		nav span {
 			display: none;
 		}
-		nav a,
-		nav button {
+		nav a {
 			min-width: 0;
 		}
 		main {

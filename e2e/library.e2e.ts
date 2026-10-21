@@ -217,7 +217,10 @@ test('editing the playing book updates the player and survives the next progress
 	await expect(bar).toContainText('Draft');
 
 	await page.getByRole('button', { name: 'Options for Draft' }).click();
-	await page.getByRole('dialog', { name: 'Draft' }).getByRole('button', { name: 'Edit' }).click();
+	await page
+		.getByRole('menu', { name: 'Options for Draft' })
+		.getByRole('menuitem', { name: 'Edit' })
+		.click();
 	const dialog = page.getByRole('dialog', { name: 'Edit' });
 	await dialog.getByRole('textbox', { name: 'Title' }).fill('Final');
 	await dialog.getByRole('textbox', { name: 'Author' }).fill('Someone');
@@ -469,6 +472,65 @@ test('select mode marks books finished and unfinished', async ({ page }) => {
 	await expect(page.getByRole('button', { name: /^Two,/ })).toHaveCount(0);
 });
 
+test('a folder without its own cover shows the first book cover inside it', async ({ page }) => {
+	await page.goto('/library');
+	await page.locator('input[type=file]').setInputFiles([
+		{ name: 'Dune.wav', mimeType: 'audio/wav', buffer: makeWav() },
+		{ name: 'Emma.wav', mimeType: 'audio/wav', buffer: makeWav() }
+	]);
+	const importDialog = page.getByRole('dialog', { name: 'Import' });
+	await importDialog.getByRole('radio', { name: /Into a new folder/ }).check();
+	await importDialog.getByRole('textbox', { name: 'Folder name' }).fill('Saga');
+	await importDialog.getByRole('button', { name: /^Import \d+ files?$/ }).click();
+	await expect(importDialog).toBeHidden();
+
+	const folder = page.getByRole('button', { name: /^Saga,/ });
+	await expect(folder.locator('img')).toHaveCount(0);
+
+	// Give the second book a cover: the first has none, so the folder borrows it.
+	await folder.click();
+	await page.getByRole('button', { name: 'Select' }).click();
+	await page.getByRole('button', { name: /^Emma,/ }).click();
+	await page.getByRole('button', { name: 'Edit' }).click();
+	const edit = page.getByRole('dialog', { name: 'Edit' });
+	await edit
+		.locator('input[type=file]')
+		.setInputFiles({ name: 'cover.png', mimeType: 'image/png', buffer: PNG });
+	await expect(edit.locator('img.preview')).toBeVisible();
+	await edit.getByRole('button', { name: 'Save' }).click();
+	await page.getByRole('button', { name: 'Done' }).click();
+
+	await page.goto('/library');
+	await expect(page.getByRole('button', { name: /^Saga,/ }).locator('img')).toHaveCount(1);
+});
+
+test('the now playing list switches between chapters and bookmarks', async ({ page }) => {
+	await page.goto('/library');
+	await page
+		.locator('input[type=file]')
+		.setInputFiles([{ name: 'Dune.wav', mimeType: 'audio/wav', buffer: makeWav(30) }]);
+	await page
+		.getByRole('dialog', { name: 'Import' })
+		.getByRole('button', { name: /^Import \d+ files?$/ })
+		.click();
+	await page.getByRole('button', { name: /^Dune,/ }).click();
+	const bar = page.getByRole('region', { name: 'BookPlayer' });
+	await expect(bar.getByRole('button', { name: 'Pause' })).toBeVisible({ timeout: 10_000 });
+	await bar.getByRole('link').first().click();
+
+	const panel = page.locator('.now-playing');
+	await expect(panel.getByRole('heading', { name: 'Chapters' })).toBeVisible();
+	await panel.getByRole('button', { name: 'Add bookmark' }).click();
+	const toggle = panel.getByRole('group', { name: 'List shows' });
+	await toggle.getByRole('button', { name: 'Bookmarks' }).click();
+	await expect(panel.getByRole('heading', { name: 'Bookmarks' })).toBeVisible();
+	await expect(panel.locator('.mark')).toHaveCount(1);
+	await panel.getByRole('button', { name: 'Delete bookmark' }).click();
+	await expect(panel.locator('.empty')).toHaveText('No bookmarks yet');
+	await toggle.getByRole('button', { name: 'Chapters' }).click();
+	await expect(panel.getByRole('heading', { name: 'Chapters' })).toBeVisible();
+});
+
 test('a bound book with no files leaves the playing book alone', async ({ page }) => {
 	await page.goto('/library');
 	// A normal book, and a bound book whose files we then remove from this device.
@@ -515,4 +577,118 @@ test('a bound book with no files leaves the playing book alone', async ({ page }
 	await expect(bar).toContainText('Playing');
 	await expect(bar).not.toContainText('Empty Bound');
 	await expect(bar.getByRole('button', { name: 'Pause' })).toBeVisible();
+});
+
+test('the player controls settings open from the bar and the now playing panel', async ({
+	page
+}) => {
+	await page.goto('/library');
+	await page
+		.locator('input[type=file]')
+		.setInputFiles([{ name: 'Dune.wav', mimeType: 'audio/wav', buffer: makeWav(30) }]);
+	await page
+		.getByRole('dialog', { name: 'Import' })
+		.getByRole('button', { name: /^Import \d+ files?$/ })
+		.click();
+	await page.getByRole('button', { name: /^Dune,/ }).click();
+	const bar = page.getByRole('region', { name: 'BookPlayer' });
+	await expect(bar.getByRole('button', { name: 'Pause' })).toBeVisible({ timeout: 10_000 });
+
+	const sheet = page.getByRole('dialog', { name: 'Player Controls' });
+	await bar.getByRole('button', { name: 'Player Controls' }).click();
+	await sheet.getByLabel('List shows').selectOption('Bookmarks');
+	await sheet.getByRole('button', { name: 'Close' }).click();
+	await expect(bar.getByRole('button', { name: 'Bookmarks' })).toBeVisible();
+
+	await bar.getByRole('link').first().click();
+	const panel = page.locator('.now-playing');
+	await expect(panel.getByRole('heading', { name: 'Bookmarks' })).toBeVisible();
+	await panel.getByRole('button', { name: 'Player Controls' }).click();
+	await expect(sheet.getByLabel('List shows')).toHaveValue('Bookmarks');
+	await sheet.getByLabel('Forward interval').selectOption('45');
+	await sheet.getByRole('button', { name: 'Close' }).click();
+
+	await page.goto('/settings');
+	await expect(page.locator('main').getByLabel('Forward interval')).toHaveValue('45');
+});
+
+test('right-click and the options button open the same item menu', async ({ page }) => {
+	await page.goto('/library');
+	await page.locator('input[type=file]').setInputFiles([
+		{ name: 'Dune.wav', mimeType: 'audio/wav', buffer: makeWav() },
+		{ name: 'Emma.wav', mimeType: 'audio/wav', buffer: makeWav() }
+	]);
+	await page
+		.getByRole('dialog', { name: 'Import' })
+		.getByRole('button', { name: /^Import \d+ files?$/ })
+		.click();
+	await expect(page.getByRole('dialog', { name: 'Import' })).toBeHidden();
+
+	// Right-click: a menu at the pointer, the browser's own menu suppressed.
+	const dune = page.getByRole('button', { name: /^Dune,/ });
+	await dune.click({ button: 'right' });
+	const menu = page.getByRole('menu', { name: 'Options for Dune' });
+	await expect(menu).toBeVisible();
+	await expect(menu.getByRole('menuitem', { name: 'Edit' })).toBeFocused();
+	await page.keyboard.press('ArrowDown');
+	await expect(menu.getByRole('menuitem', { name: 'Move' })).toBeFocused();
+	await page.keyboard.press('Escape');
+	await expect(menu).toBeHidden();
+
+	// The ⋯ button opens the same menu; a second press closes it without reopening.
+	const opts = page.getByRole('button', { name: 'Options for Dune' });
+	await opts.click();
+	await expect(opts).toHaveAttribute('aria-expanded', 'true');
+	await menu.getByRole('menuitem', { name: 'Mark finished' }).click();
+	await expect(menu).toBeHidden();
+	await expect(dune).toHaveAccessibleName(/Finished/);
+	await opts.click();
+	await expect(menu.getByRole('menuitem', { name: 'Mark unfinished' })).toBeVisible();
+	// Forced: the layer under the menu takes the press, as it would for a person.
+	await opts.click({ force: true });
+	await expect(menu).toBeHidden();
+
+	// While open, the other cards are out of reach: a click on one only closes the menu.
+	await dune.click({ button: 'right' });
+	const emma = page.getByRole('button', { name: /^Emma,/ });
+	const box = (await emma.boundingBox())!;
+	await emma.click({ force: true, position: { x: box.width - 10, y: box.height - 10 } });
+	await expect(menu).toBeHidden();
+	await expect(page.getByRole('region', { name: 'BookPlayer' })).toHaveCount(0);
+
+	// Delete asks first.
+	await page.getByRole('button', { name: /^Emma,/ }).click({ button: 'right' });
+	await page
+		.getByRole('menu', { name: 'Options for Emma' })
+		.getByRole('menuitem', { name: 'Delete' })
+		.click();
+	const confirm = page.getByRole('dialog', { name: 'Delete' });
+	await expect(confirm).toContainText('Delete "Emma"?');
+	await confirm.getByRole('button', { name: 'Delete' }).click();
+	await expect(page.getByRole('button', { name: /^Emma,/ })).toHaveCount(0);
+	await expect(dune).toBeVisible();
+});
+
+test('in select mode the item menu acts on the whole selection', async ({ page }) => {
+	await page.goto('/library');
+	await page.locator('input[type=file]').setInputFiles([
+		{ name: 'Dune.wav', mimeType: 'audio/wav', buffer: makeWav() },
+		{ name: 'Emma.wav', mimeType: 'audio/wav', buffer: makeWav() }
+	]);
+	await page
+		.getByRole('dialog', { name: 'Import' })
+		.getByRole('button', { name: /^Import \d+ files?$/ })
+		.click();
+	await expect(page.getByRole('dialog', { name: 'Import' })).toBeHidden();
+
+	await page.getByRole('button', { name: 'Select' }).click();
+	await page.getByRole('button', { name: /^Dune,/ }).click();
+	// Right-clicking another card adds it to the selection.
+	await page.getByRole('button', { name: /^Emma,/ }).click({ button: 'right' });
+	await expect(page.getByText('2 Selected')).toBeVisible();
+	const menu = page.getByRole('menu');
+	await expect(menu.getByRole('menuitem', { name: 'Edit' })).toBeDisabled();
+	await menu.getByRole('menuitem', { name: 'Mark finished' }).click();
+	await expect(page.getByRole('button', { name: /^Dune,.*Finished/ })).toBeVisible();
+	await expect(page.getByRole('button', { name: /^Emma,.*Finished/ })).toBeVisible();
 });
