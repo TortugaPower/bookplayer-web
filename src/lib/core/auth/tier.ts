@@ -18,12 +18,46 @@ export function tierFromEntitlements(active: Iterable<string>): Tier {
 	return Tier.FREE;
 }
 
+/** An active entitlement and where it was bought. */
+export interface Entitlement {
+	id: string;
+	/** RevenueCat's store name: `stripe`, `app_store`, `play_store`, `rc_billing`, `promotional`… */
+	store: string;
+	expiresAt: number | null;
+	/** False once the customer cancelled; the entitlement then runs to `expiresAt`. */
+	willRenew: boolean;
+}
+
+export interface SubscriberBody {
+	subscriber?: {
+		entitlements?: Record<string, { expires_date: string | null; product_identifier?: string }>;
+		subscriptions?: Record<string, { store?: string; unsubscribe_detected_at?: string | null }>;
+	};
+}
+
+/** The active entitlements in a REST `GET /subscribers` answer. */
+export function entitlementsFromSubscriber(body: SubscriberBody, now: number): Entitlement[] {
+	const subs = body.subscriber?.subscriptions ?? {};
+	return Object.entries(body.subscriber?.entitlements ?? {})
+		.filter(([, e]) => e.expires_date === null || Date.parse(e.expires_date) > now)
+		.map(([id, e]) => {
+			const sub = e.product_identifier ? subs[e.product_identifier] : undefined;
+			return {
+				id,
+				store: sub?.store ?? 'unknown',
+				expiresAt: e.expires_date ? Date.parse(e.expires_date) : null,
+				// A lifetime grant has no expiry and nothing to renew or cancel.
+				willRenew: e.expires_date !== null && !sub?.unsubscribe_detected_at
+			};
+		});
+}
+
 /**
  * Read the customer's active entitlements. A Web Billing key (`rcb_`) goes
  * through the RevenueCat web SDK; any other public app key (Stripe `strp_`,
  * `appl_`, `goog_`) reads the customer through RevenueCat's REST API.
  */
-async function activeEntitlements(appUserId: string): Promise<string[]> {
+async function activeEntitlements(appUserId: string): Promise<Entitlement[]> {
 	if (PUBLIC_REVENUECAT_API_KEY.startsWith('rcb_')) {
 		const { Purchases } = await import('@revenuecat/purchases-js');
 		const purchases = Purchases.isConfigured()
@@ -31,7 +65,12 @@ async function activeEntitlements(appUserId: string): Promise<string[]> {
 			: Purchases.configure({ apiKey: PUBLIC_REVENUECAT_API_KEY, appUserId });
 		if (purchases.getAppUserId() !== appUserId) await purchases.changeUser(appUserId);
 		const info = await purchases.getCustomerInfo();
-		return Object.keys(info.entitlements.active);
+		return Object.values(info.entitlements.active).map((e) => ({
+			id: e.identifier,
+			store: e.store,
+			expiresAt: e.expirationDate?.getTime() ?? null,
+			willRenew: e.willRenew
+		}));
 	}
 	const res = await appFetch(
 		`https://api.revenuecat.com/v1/subscribers/${encodeURIComponent(appUserId)}`,
@@ -40,23 +79,32 @@ async function activeEntitlements(appUserId: string): Promise<string[]> {
 		}
 	);
 	if (!res.ok) throw new Error(`RevenueCat HTTP ${res.status}`);
-	const body = (await res.json()) as {
-		subscriber?: { entitlements?: Record<string, { expires_date: string | null }> };
-	};
-	const now = Date.now();
-	return Object.entries(body.subscriber?.entitlements ?? {})
-		.filter(([, e]) => e.expires_date === null || Date.parse(e.expires_date) > now)
-		.map(([name]) => name);
+	return entitlementsFromSubscriber((await res.json()) as SubscriberBody, Date.now());
 }
 
 export async function resolveTier(appUserId: string, fallback: Tier): Promise<Tier> {
 	if (!revenueCatConfigured) return fallback;
 	try {
-		return tierFromEntitlements(await activeEntitlements(appUserId));
+		return tierFromEntitlements((await activeEntitlements(appUserId)).map((e) => e.id));
 	} catch (err) {
 		console.warn('RevenueCat lookup failed, keeping fallback tier', err);
 		return fallback;
 	}
+}
+
+/** The entitlement behind the current plan (pro over lite over plus), or null. */
+export async function currentSubscription(appUserId: string): Promise<Entitlement | null> {
+	if (!revenueCatConfigured) return null;
+	try {
+		const list = await activeEntitlements(appUserId);
+		for (const id of ['pro', 'lite', 'plus']) {
+			const e = list.find((x) => x.id === id);
+			if (e) return e;
+		}
+	} catch (err) {
+		console.warn('RevenueCat lookup failed', err);
+	}
+	return null;
 }
 
 /** Capability gates from the tier table. */

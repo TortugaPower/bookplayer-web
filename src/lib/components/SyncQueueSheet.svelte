@@ -95,9 +95,38 @@
 	);
 	const total = $derived(rows.length);
 	const fmtTime = (ms: number) => new Date(ms).toLocaleString();
+
+	/** The queue shown on the right: the one picked, else the first with tasks. */
+	let picked = $state<QueueKey | null>(null);
+	const selected = $derived(picked ?? byQueue.find((g) => g.rows.length)?.queue ?? QUEUES[0]);
+	const current = $derived(byQueue.find((g) => g.queue === selected) ?? byQueue[0]);
+
+	const uid = $props.id();
+	const tabId = (q: QueueKey) => `queue-tab-${uid}-${q}`;
+	const panelId = `queue-panel-${uid}`;
+	let tabs = $state<Record<string, HTMLButtonElement>>({});
+
+	/** Arrow keys move between queues, as in any tab list. */
+	function onTabKey(e: KeyboardEvent) {
+		const i = QUEUES.indexOf(selected);
+		const next =
+			e.key === 'ArrowDown' || e.key === 'ArrowRight'
+				? QUEUES[(i + 1) % QUEUES.length]
+				: e.key === 'ArrowUp' || e.key === 'ArrowLeft'
+					? QUEUES[(i - 1 + QUEUES.length) % QUEUES.length]
+					: e.key === 'Home'
+						? QUEUES[0]
+						: e.key === 'End'
+							? QUEUES[QUEUES.length - 1]
+							: null;
+		if (!next) return;
+		e.preventDefault();
+		picked = next;
+		tabs[next]?.focus();
+	}
 </script>
 
-<Sheet bind:open title={m.queue_title()}>
+<Sheet bind:open title={m.queue_title()} width={760}>
 	<div class="wrap">
 		<div class="summary">
 			<span class="muted"
@@ -108,145 +137,196 @@
 			</button>
 		</div>
 
-		<div class="scroll">
-			{#each byQueue as group (group.queue)}
-				<section class="queue">
-					<header>
-						<h3>{queueLabel[group.queue]()}</h3>
+		<!-- Queues on the left, the chosen queue's tasks on the right with the
+		     whole height to itself. Both are grouped cards like the settings and
+		     account pages, top-aligned; the selected queue already names the list,
+		     so the list has no heading of its own. -->
+		<div class="panes">
+			<div
+				class="queues group"
+				role="tablist"
+				aria-label={m.queue_title()}
+				aria-orientation="vertical"
+			>
+				{#each byQueue as group (group.queue)}
+					<button
+						type="button"
+						role="tab"
+						id={tabId(group.queue)}
+						bind:this={tabs[group.queue]}
+						aria-selected={group.queue === selected}
+						aria-controls={panelId}
+						tabindex={group.queue === selected ? 0 : -1}
+						onclick={() => (picked = group.queue)}
+						onkeydown={onTabKey}
+					>
+						<span class="q-name">{queueLabel[group.queue]()}</span>
+						<span class="q-count">{group.rows.length}</span>
 						<span class="state {states[group.queue]}">{stateLabel[states[group.queue]]()}</span>
-						<span class="muted count"
-							>{group.rows.length === 1
-								? m.queue_tasks_one()
-								: m.queue_tasks({ count: group.rows.length })}</span
-						>
-					</header>
-					<div class="box">
-						{#if group.rows.length}
-							<ol>
-								{#each group.rows as row (row.task.id)}
-									<li
-										class:running={row.task.status === 'RUNNING'}
-										class:failed={row.task.attempts > 0 && row.task.status !== 'RUNNING'}
-									>
-										<div class="main">
-											<div class="job">
-												{#if row.task.status === 'RUNNING'}<span
-														class="dot"
-														aria-label={m.queue_running()}
-													></span>{/if}
-												{jobLabel[row.task.jobType]?.() ?? row.task.jobType}
-												{#if typeof row.task.payload.progress === 'number' && row.task.status === 'RUNNING'}<span
-														class="pct">{row.task.payload.progress}%</span
-													>{/if}
-											</div>
-											{#if row.subject}<div class="subject">{row.subject}</div>{/if}
-											{#if row.task.status === 'FAILED'}
-												<div class="error">{m.queue_parked()}</div>
-											{/if}
-											{#if row.task.errorMessage}
-												<div class="error">
-													{m.queue_attempts({ count: row.task.attempts })} · {row.task.errorMessage}
-												</div>
-											{/if}
+					</button>
+				{/each}
+			</div>
+
+			<div
+				class="panel group"
+				role="tabpanel"
+				id={panelId}
+				aria-labelledby={tabId(current.queue)}
+				tabindex="0"
+			>
+				{#if current.rows.length}
+					<ol>
+						{#each current.rows as row (row.task.id)}
+							<li
+								class:running={row.task.status === 'RUNNING'}
+								class:failed={row.task.attempts > 0 && row.task.status !== 'RUNNING'}
+							>
+								<div class="main">
+									<div class="job">
+										{#if row.task.status === 'RUNNING'}<span
+												class="dot"
+												aria-label={m.queue_running()}
+											></span>{/if}
+										{jobLabel[row.task.jobType]?.() ?? row.task.jobType}
+										{#if typeof row.task.payload.progress === 'number' && row.task.status === 'RUNNING'}<span
+												class="pct">{row.task.payload.progress}%</span
+											>{/if}
+									</div>
+									{#if row.subject}<div class="subject">{row.subject}</div>{/if}
+									{#if row.task.status === 'FAILED'}
+										<div class="error">{m.queue_parked()}</div>
+									{/if}
+									{#if row.task.errorMessage}
+										<div class="error wrap-2" title={row.task.errorMessage}>
+											{m.queue_attempts({ count: row.task.attempts })} · {row.task.errorMessage}
 										</div>
-										<span class="muted when"
-											>{new Date(row.task.createdAt).toLocaleTimeString()}</span
-										>
-										<button
-											type="button"
-											class="remove"
-											onclick={() => removeTask(row.task.id)}
-											disabled={row.task.status === 'RUNNING'}
-											aria-label={m.queue_remove()}
-										>
-											<Icon name="close" size={16} />
-										</button>
-									</li>
-								{/each}
-							</ol>
-						{:else}
-							<p class="none muted">{m.queue_no_tasks()}</p>
-						{/if}
-					</div>
-				</section>
-			{/each}
+									{/if}
+								</div>
+								<span class="muted when">{new Date(row.task.createdAt).toLocaleTimeString()}</span>
+								<button
+									type="button"
+									class="remove"
+									onclick={() => removeTask(row.task.id)}
+									disabled={row.task.status === 'RUNNING'}
+									aria-label={m.queue_remove()}
+								>
+									<Icon name="close" size={16} />
+								</button>
+							</li>
+						{/each}
+					</ol>
+				{:else}
+					<p class="none muted">{m.queue_no_tasks()}</p>
+				{/if}
+			</div>
 		</div>
 	</div>
 </Sheet>
 
 <style>
+	/* A fixed height, so switching queues or tasks finishing never resizes the sheet. */
 	.wrap {
-		height: min(560px, 72vh);
+		--group-bg: var(--bg-grouped);
+		height: min(520px, calc(100vh - 140px));
 		display: flex;
 		flex-direction: column;
-		gap: 12px;
+		gap: 16px;
+	}
+	/* In the dark the sheet is lifted, so its cards take the page cards' colour. */
+	:global(:root[data-scheme='dark']) .wrap {
+		--group-bg: var(--bg-elev);
 	}
 	.summary {
+		flex: none;
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
 		gap: 12px;
 		font: var(--text-paragraph-2);
 	}
-	/* One fixed slot per queue: a queue gaining or losing tasks never moves the others. */
-	.scroll {
+	.summary .btn {
+		flex: none;
+		white-space: nowrap;
+	}
+	.panes {
 		flex: 1 1 auto;
 		min-height: 0;
 		display: grid;
-		grid-template-rows: repeat(5, minmax(0, 1fr));
-		gap: 14px;
+		grid-template-columns: 220px minmax(0, 1fr);
+		gap: 16px;
 	}
-	.queue {
-		min-height: 0;
-		display: flex;
-		flex-direction: column;
-	}
-	.box {
-		flex: 1 1 auto;
+	.group {
 		min-height: 0;
 		overflow: auto;
-		border: 1px solid var(--border);
-		border-radius: 10px;
+		background: var(--group-bg);
+		border-radius: var(--radius);
+	}
+	/* The queues: a sidebar list, the selected one marked like the top navigation. */
+	.queues {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		padding: 6px;
+	}
+	.queues button {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		align-items: center;
+		row-gap: 2px;
+		column-gap: 8px;
+		padding: 10px 12px;
+		border-radius: 8px;
+		text-align: left;
+		color: var(--fg);
+	}
+	.queues button:hover {
+		background: color-mix(in srgb, var(--fg) 6%, transparent);
+	}
+	.queues button[aria-selected='true'] {
+		background: var(--accent-soft);
+	}
+	.queues button[aria-selected='true'] .q-name {
+		color: var(--accent);
+	}
+	.q-name {
+		font: var(--text-subheading);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.q-count {
+		font: var(--text-paragraph-2);
+		color: var(--secondary);
+		font-variant-numeric: tabular-nums;
+	}
+	/* The state as plain text, coloured only when it needs attention. */
+	.state {
+		grid-column: 1 / -1;
+		font: var(--text-paragraph-1);
+		color: var(--secondary);
+	}
+	.state.running {
+		color: var(--accent);
+	}
+	.state.retrying,
+	.state.offline,
+	.state.signed-out {
+		color: var(--error);
+	}
+	/* The tasks: rows with inset separators, as on the account page. */
+	.panel {
+		padding: 0 20px;
+	}
+	.panel:focus-visible {
+		outline: 2px solid var(--accent);
+		outline-offset: 2px;
 	}
 	.none {
 		margin: 0;
 		height: 100%;
 		display: grid;
 		place-items: center;
-		font: var(--text-paragraph-1);
-	}
-	.queue header {
-		flex: none;
-		display: flex;
-		align-items: center;
-		gap: 10px;
-		margin-bottom: 6px;
-	}
-	h3 {
-		font: var(--text-h4);
-		margin: 0;
-	}
-	.count {
-		margin-left: auto;
-		font: var(--text-paragraph-1);
-	}
-	.state {
-		font: var(--text-caption);
-		font-weight: 600;
-		padding: 2px 8px;
-		border-radius: 999px;
-		background: var(--bg-sunken);
-		color: var(--secondary);
-	}
-	.state.running {
-		background: var(--accent-soft);
-		color: var(--accent);
-	}
-	.state.retrying,
-	.state.offline,
-	.state.signed-out {
-		background: color-mix(in srgb, var(--error) 14%, transparent);
-		color: var(--error);
+		font: var(--text-paragraph-2);
 	}
 	ol {
 		list-style: none;
@@ -256,15 +336,15 @@
 	li {
 		display: flex;
 		align-items: center;
-		gap: 10px;
-		padding: 10px 12px;
+		gap: 12px;
+		padding: 14px 0;
 		border-top: 1px solid var(--border);
 	}
 	li:first-child {
 		border-top: 0;
 	}
-	li.running {
-		background: var(--accent-soft);
+	li.running .job {
+		color: var(--accent);
 	}
 	.main {
 		flex: 1;
@@ -273,8 +353,7 @@
 		gap: 2px;
 	}
 	.job {
-		font: var(--text-paragraph-2);
-		font-weight: 600;
+		font: var(--text-subheading);
 		display: flex;
 		align-items: center;
 		gap: 8px;
@@ -304,20 +383,33 @@
 	.error {
 		color: var(--error);
 	}
+	/* An error message gets two lines before it is cut; the full text is in its tooltip. */
+	.error.wrap-2 {
+		white-space: normal;
+		overflow-wrap: anywhere;
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		line-clamp: 2;
+	}
 	.when {
-		font: var(--text-caption);
+		font: var(--text-paragraph-1);
+		color: var(--secondary);
 		white-space: nowrap;
+		font-variant-numeric: tabular-nums;
 	}
 	.remove {
 		width: 28px;
 		height: 28px;
+		flex: none;
+		margin-right: -6px;
 		border-radius: 50%;
 		display: grid;
 		place-items: center;
 		color: var(--secondary);
 	}
 	.remove:hover:not(:disabled) {
-		background: var(--bg-sunken);
+		background: color-mix(in srgb, var(--fg) 8%, transparent);
 		color: var(--fg);
 	}
 	.remove:disabled {
@@ -328,5 +420,30 @@
 		margin-left: 6px;
 		color: var(--accent-2);
 		font-variant-numeric: tabular-nums;
+	}
+	/* Phones: the queues become a row of chips above the list. */
+	@media (max-width: 640px) {
+		.panes {
+			grid-template-columns: minmax(0, 1fr);
+			grid-template-rows: auto minmax(0, 1fr);
+			gap: 12px;
+		}
+		.queues {
+			flex-direction: row;
+			overflow-x: auto;
+			overflow-y: hidden;
+			padding: 4px;
+		}
+		.queues button {
+			flex: none;
+			grid-template-columns: auto auto;
+			padding: 8px 12px;
+		}
+		.queues .state {
+			display: none;
+		}
+		.panel {
+			padding: 0 16px;
+		}
 	}
 </style>

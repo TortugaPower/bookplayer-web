@@ -165,13 +165,14 @@ test('add a Jellyfin server, browse it, download a book and play it', async ({ p
 	await expect(page.getByRole('button', { name: /^Piranesi,/ })).toHaveCount(0);
 	await page.getByRole('button', { name: 'All', exact: true }).click();
 
-	// Streaming needs Lite or Pro; signed out it explains that.
+	// Streaming needs Lite or Pro; signed out it opens the plans and says why.
 	await page.getByRole('button', { name: 'Select', exact: true }).click();
 	await page.getByRole('button', { name: /^Piranesi,/ }).click();
 	await page.getByRole('button', { name: 'Stream' }).click();
-	await expect(
-		page.getByText(/Streaming from a server needs BookPlayer Lite or Pro/)
-	).toBeVisible();
+	const plans = page.getByRole('dialog', { name: 'Stream from your server' });
+	await expect(plans.getByText('Streaming from a server needs Lite or Pro.')).toBeVisible();
+	await plans.getByRole('button', { name: 'Close' }).click();
+	await expect(plans).toBeHidden();
 
 	// The downloaded book is in the library and plays.
 	await page.goto('/library');

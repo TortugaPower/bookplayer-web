@@ -8,6 +8,7 @@
 	import { can } from '$lib/core/auth/tier';
 	import { session } from '$lib/state/session.svelte';
 	import Icon from '$lib/components/Icon.svelte';
+	import { openUpgrade } from '$lib/state/upgrade.svelte';
 
 	const s = $derived(settings.value);
 	let storage = $state<{ usage: number; quota: number } | null>(null);
@@ -131,7 +132,14 @@
 			/>
 		</div>
 		<div class="row col">
-			<span id="theme-label">{m.settings_theme()}</span>
+			<div class="theme-head">
+				<span id="theme-label">{m.settings_theme()}</span>
+				{#if !themesUnlocked}
+					<button type="button" class="btn unlock" onclick={() => openUpgrade('themes')}
+						><Icon name="lock" size={14} />{m.settings_theme_unlock()}</button
+					>
+				{/if}
+			</div>
 			<!-- Every theme shows both of its versions: light on the left, dark on the right. -->
 			<div class="themes" role="radiogroup" aria-labelledby="theme-label">
 				{#each THEMES as t (t.title)}
@@ -144,7 +152,7 @@
 						aria-checked={activeTheme === t.title}
 						aria-disabled={locked}
 						title={locked ? m.settings_theme_locked() : undefined}
-						onclick={() => !locked && settings.set('app_theme', t.title)}
+						onclick={() => (locked ? openUpgrade('themes') : settings.set('app_theme', t.title))}
 					>
 						<span class="swatch" aria-hidden="true">
 							{#each [t.light, t.dark] as p, i (i)}
@@ -258,6 +266,21 @@
 	progress {
 		width: 100%;
 		accent-color: var(--accent);
+	}
+	.theme-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
+	}
+	.btn.unlock {
+		min-height: 32px;
+		padding: 0 12px;
+		gap: 6px;
+		background: var(--accent-soft);
+		color: var(--accent);
+		font: var(--text-paragraph-2);
+		font-weight: 600;
 	}
 	.themes {
 		display: grid;

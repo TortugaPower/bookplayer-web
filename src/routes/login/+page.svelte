@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
@@ -28,6 +29,8 @@
 	let busy = $state(false);
 	let error = $state<string | null>(null);
 	let googleEl = $state<HTMLDivElement>();
+	let newEmailInput = $state<HTMLInputElement>();
+	let codeInput = $state<HTMLInputElement>();
 
 	/** Inside the desktop app: sign in through the system browser instead. */
 	const desktopApp = isTauri();
@@ -40,8 +43,16 @@
 	let waiting = $state(false);
 	let handoffLink = $state<string | null>(null);
 
+	/** Where to go after signing in: a same-origin path only (the upgrade dialog sends one). */
+	const nextPath = $derived.by(() => {
+		const n = page.url.searchParams.get('next');
+		return n && n.startsWith('/') && !n.startsWith('//') ? n : null;
+	});
+
 	$effect(() => {
-		if (session.signedIn && !handoffState) void goto(resolve('/library'), { replaceState: true });
+		if (session.signedIn && !handoffState)
+			// eslint-disable-next-line svelte/no-navigation-without-resolve -- nextPath is a same-origin path
+			void goto(nextPath ?? resolve('/library'), { replaceState: true });
 	});
 
 	/** Send the signed-in session to the desktop app that opened this page. */
@@ -54,7 +65,8 @@
 
 	async function afterSignIn() {
 		if (handoffState) await handOff();
-		else await goto(resolve('/library'));
+		// eslint-disable-next-line svelte/no-navigation-without-resolve -- nextPath is a same-origin path
+		else await goto(nextPath ?? resolve('/library'));
 	}
 
 	async function openBrowser() {
@@ -132,6 +144,14 @@
 		step = 'email';
 		code = '';
 		error = null;
+		if (next === 'create') void tick().then(() => newEmailInput?.focus());
+	}
+
+	/** The step's form is replaced, so move focus into the new one. */
+	async function showStep(next: 'email' | 'code') {
+		step = next;
+		await tick();
+		(next === 'code' ? codeInput : newEmailInput)?.focus();
 	}
 
 	async function startRegister() {
@@ -140,7 +160,7 @@
 		try {
 			await auth.sendCode(email.trim());
 			code = '';
-			step = 'code';
+			await showStep('code');
 		} catch (err) {
 			if (err instanceof ApiError && err.code === 'EMAIL_ALREADY_REGISTERED') {
 				switchMode('signin');
@@ -215,6 +235,97 @@
 		'#6b5a2c'
 	];
 </script>
+
+{#snippet createSteps()}
+	<!-- Both steps have the same rows (intro, field, button, note, one link) and
+	     share one cell, so the card keeps a single height and nothing moves. -->
+	<div class="steps">
+		<form
+			class="form"
+			class:current={step === 'email'}
+			inert={step !== 'email'}
+			onsubmit={(e) => {
+				e.preventDefault();
+				void startRegister();
+			}}
+		>
+			<p class="muted">{m.login_create_hint()}</p>
+			<label class="visually-hidden" for="new-email">{m.login_email()}</label>
+			<input
+				id="new-email"
+				bind:this={newEmailInput}
+				type="email"
+				autocomplete="email"
+				placeholder={m.login_email()}
+				bind:value={email}
+				required
+			/>
+			<button type="submit" class="cta" disabled={busy || !email}>{m.login_send_code()}</button>
+			<div class="step-foot">
+				<p class="muted small">{m.login_create_no_password()}</p>
+				<p class="foot-action muted">
+					{m.login_have_account()}
+					<button type="button" class="link" onclick={() => switchMode('signin')}
+						>{m.login_sign_in_instead()}</button
+					>
+				</p>
+			</div>
+		</form>
+		<form
+			class="form"
+			class:current={step === 'code'}
+			inert={step !== 'code'}
+			onsubmit={(e) => {
+				e.preventDefault();
+				void verify();
+			}}
+		>
+			<p class="muted">{m.login_code_sent({ email })}</p>
+			<label class="visually-hidden" for="code">{m.login_code()}</label>
+			<input
+				id="code"
+				bind:this={codeInput}
+				inputmode="numeric"
+				pattern={'[0-9]{6}'}
+				maxlength="6"
+				autocomplete="one-time-code"
+				placeholder={m.login_code()}
+				bind:value={code}
+				required
+			/>
+			<button type="submit" class="cta" disabled={busy || code.length < 6}>
+				<svg
+					width="18"
+					height="18"
+					viewBox="0 0 24 24"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="2"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+					aria-hidden="true"
+					><path d="M7 11V7a5 5 0 0 1 10 0v4" /><rect
+						x="4"
+						y="11"
+						width="16"
+						height="10"
+						rx="2"
+					/></svg
+				>
+				{m.login_verify_create()}
+			</button>
+			<div class="step-foot">
+				<p class="muted small">{m.login_create_passkey_hint()}</p>
+				<p class="foot-action">
+					<button type="button" class="link" onclick={() => showStep('email')} disabled={busy}
+						>{m.login_change_email()}</button
+					>
+				</p>
+			</div>
+		</form>
+	</div>
+	{#if error}<p class="error" role="alert">{error}</p>{/if}
+{/snippet}
 
 {#snippet signInMethods()}
 	<!-- Apple and Google first: one tap for most people. Passkeys below. -->
@@ -295,80 +406,7 @@
 				<h2>{m.login_create_title()}</h2>
 				<span class="muted">{m.login_step({ n: step === 'email' ? 1 : 2, total: 2 })}</span>
 			</div>
-			{#if step === 'email'}
-				<form
-					class="form"
-					onsubmit={(e) => {
-						e.preventDefault();
-						void startRegister();
-					}}
-				>
-					<p class="muted">{m.login_create_hint()}</p>
-					<label class="visually-hidden" for="new-email">{m.login_email()}</label>
-					<input
-						id="new-email"
-						type="email"
-						autocomplete="email"
-						placeholder={m.login_email()}
-						bind:value={email}
-						required
-					/>
-					<button type="submit" class="cta" disabled={busy || !email}>{m.login_send_code()}</button>
-				</form>
-			{:else}
-				<form
-					class="form"
-					onsubmit={(e) => {
-						e.preventDefault();
-						void verify();
-					}}
-				>
-					<p class="muted">{m.login_code_sent({ email })}</p>
-					<label class="visually-hidden" for="code">{m.login_code()}</label>
-					<input
-						id="code"
-						inputmode="numeric"
-						pattern={'[0-9]{6}'}
-						maxlength="6"
-						autocomplete="one-time-code"
-						placeholder={m.login_code()}
-						bind:value={code}
-						required
-					/>
-					<button type="submit" class="cta" disabled={busy || code.length < 6}>
-						<svg
-							width="18"
-							height="18"
-							viewBox="0 0 24 24"
-							fill="none"
-							stroke="currentColor"
-							stroke-width="2"
-							stroke-linecap="round"
-							stroke-linejoin="round"
-							aria-hidden="true"
-							><path d="M7 11V7a5 5 0 0 1 10 0v4" /><rect
-								x="4"
-								y="11"
-								width="16"
-								height="10"
-								rx="2"
-							/></svg
-						>
-						{m.login_verify_create()}
-					</button>
-					<p class="muted small">{m.login_create_passkey_hint()}</p>
-					<button type="button" class="link" onclick={() => (step = 'email')} disabled={busy}
-						>{m.login_change_email()}</button
-					>
-				</form>
-			{/if}
-			{#if error}<p class="error" role="alert">{error}</p>{/if}
-			<p class="switch muted">
-				{m.login_have_account()}
-				<button type="button" class="link" onclick={() => switchMode('signin')}
-					>{m.login_sign_in_instead()}</button
-				>
-			</p>
+			{@render createSteps()}
 		</div>
 	{/if}
 {/snippet}
@@ -412,6 +450,19 @@
 				{/if}
 			</div>
 			<p class="device-note muted">{m.handoff_note()}</p>
+		</div>
+	{:else if mode === 'create' && !desktopApp}
+		<!-- Creating an account: the plain page of the desktop hand-off, held at
+		     the top rather than centered, so moving between steps never shifts it. -->
+		<div class="device create-page">
+			<AppIcon size={72} shadow />
+			<div class="create-title">
+				<h1>{m.login_create_title()}</h1>
+				<span class="muted">{m.login_step({ n: step === 'email' ? 1 : 2, total: 2 })}</span>
+			</div>
+			<div class="device-card">
+				{@render createSteps()}
+			</div>
 		</div>
 	{:else}
 		<div class="split">
@@ -620,11 +671,54 @@
 		font: var(--text-paragraph-2);
 		white-space: nowrap;
 	}
-	.create .form p {
+	.create .form,
+	.create-page .form {
+		gap: 12px;
+	}
+	.create .form p,
+	.create-page .form p {
 		margin: 0;
+	}
+	.create .form p {
 		text-align: start;
 	}
-	.create .form p.small {
+	/* The two steps overlap in one cell and share its rows through subgrid:
+	   each row (intro, field, button, foot) is as tall as the taller step's,
+	   so even when one intro wraps to two lines nothing moves between steps.
+	   The hidden labels are absolutely placed and take no row. */
+	.steps {
+		display: grid;
+		grid-template-rows: repeat(4, auto);
+		row-gap: 12px;
+	}
+	.steps > .form {
+		grid-row: 1 / -1;
+		grid-column: 1;
+		display: grid;
+		grid-template-rows: subgrid;
+		visibility: hidden;
+	}
+	.steps > .form.current {
+		visibility: visible;
+	}
+	.steps .form > p:first-child {
+		align-self: center;
+	}
+	.step-foot {
+		padding-top: 6px;
+		display: grid;
+		justify-items: center;
+		gap: 4px;
+	}
+	/* Both steps' last rows have the same type size and height. */
+	.foot-action {
+		font: var(--text-paragraph-2);
+		text-align: center;
+	}
+	.foot-action .link {
+		padding: 6px 2px;
+	}
+	.step-foot p.small {
 		font: var(--text-paragraph-2);
 		text-align: center;
 	}
@@ -818,6 +912,25 @@
 		place-items: center;
 		background: var(--accent);
 		color: var(--accent-fg);
+	}
+	.create-page {
+		justify-content: flex-start;
+		padding-top: clamp(40px, 12vh, 120px);
+	}
+	.create-page .device-card {
+		width: 100%;
+		max-width: 400px;
+		padding: 28px;
+	}
+	.create-title {
+		display: grid;
+		gap: 4px;
+	}
+	.create-title h1 {
+		margin: 4px 0 0;
+	}
+	.create-title span {
+		font: var(--text-paragraph-2);
 	}
 	.device-note {
 		margin: 0;
