@@ -7,6 +7,7 @@ import { getStore, kvGet, kvSet } from '../db';
 import { uuid } from '../id';
 import {
 	ancestors,
+	baseName,
 	isDescendant,
 	isDirectChild,
 	joinPath,
@@ -284,7 +285,7 @@ export async function renameItem(uuid: string, newTitle: string): Promise<Librar
 	if (newPath !== item.relativePath && (await getItemByPath(newPath)))
 		throw new Error('DUPLICATE_NAME');
 	const subtree = await descendantsOf(item.relativePath);
-	const updated = { ...item, title: newTitle, relativePath: newPath };
+	const updated = { ...item, title: newTitle, relativePath: newPath, originalFileName: newTitle };
 	await store.putMany('library_items', [
 		updated,
 		...subtree.map((s) => ({
@@ -363,7 +364,9 @@ export async function createFolder(
 		relativePath,
 		remoteURL: null,
 		artworkURL: null,
-		originalFileName: null,
+		// The iOS and Android apps store a container's name here, and iOS
+		// can't decode a library listing with a null one.
+		originalFileName: name,
 		orderRank: await nextOrderRank(parentPathStr),
 		isFinished: false,
 		lastPlayDate: null,
@@ -388,7 +391,8 @@ export function toWire(item: LibraryItem): SyncableItem {
 		title: item.title,
 		details: item.type === ItemType.BOOK ? (item.author ?? '') : CONTAINER_DETAILS(item),
 		relativePath: item.relativePath,
-		originalFileName: item.originalFileName ?? undefined,
+		// Rows from older builds or the server can lack it; the path segment is the name.
+		originalFileName: item.originalFileName ?? baseName(item.relativePath),
 		duration: item.duration,
 		currentTime: item.currentTime,
 		percentCompleted: Math.round(item.percentCompleted * 100 * 100) / 100,
