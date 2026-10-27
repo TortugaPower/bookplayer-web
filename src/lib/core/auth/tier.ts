@@ -109,10 +109,10 @@ export async function currentSubscription(appUserId: string): Promise<Entitlemen
 
 /** Capability gates from the tier table. */
 /**
- * Every theme is free for now, on any tier. Set to false to lock the themes
- * marked `locked` in Themes.json again (they then need Plus, Lite or Pro).
+ * False: the themes marked `locked` in Themes.json need Plus (any tip), Lite
+ * or Pro. True makes every theme free on any tier.
  */
-export const ALL_THEMES_UNLOCKED = true;
+export const ALL_THEMES_UNLOCKED = false;
 
 export const can = {
 	cloudSync: (t: Tier) => t === Tier.LITE || t === Tier.PRO,

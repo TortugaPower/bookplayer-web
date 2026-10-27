@@ -26,6 +26,8 @@
 	import NowPlaying from '$lib/components/NowPlaying.svelte';
 	import { nowPlaying, closeNowPlaying } from '$lib/state/now-playing.svelte';
 	import UpgradeDialog from '$lib/components/UpgradeDialog.svelte';
+	import TipDialog from '$lib/components/TipDialog.svelte';
+	import { TIP_PARAM, thankForTip } from '$lib/state/tip.svelte';
 	import {
 		CHECKOUT_PARAM,
 		UPGRADE_FROM_PARAM,
@@ -109,15 +111,18 @@
 	});
 
 	// `?upgrade=pro&from=stream` opens the upgrade dialog (a toast action can link
-	// there); `?checkout=success&plan=pro` is Stripe sending the customer back.
+	// there); `?checkout=success&plan=pro` and `?tip=success` are Stripe sending
+	// the customer back.
 	$effect(() => {
 		if (!session.ready) return;
 		const q = page.url.searchParams;
 		const plan = q.get(UPGRADE_PARAM);
 		const checkout = q.get(CHECKOUT_PARAM);
-		if (!plan && !checkout) return;
+		const tip = q.get(TIP_PARAM);
+		if (!plan && !checkout && !tip) return;
 		untrack(() => {
-			if (checkout === 'success' && session.signedIn)
+			if (tip === 'success') thankForTip();
+			else if (checkout === 'success' && session.signedIn)
 				resumeUpgrade(q.get('plan') === 'lite' ? 'lite' : 'pro');
 			else if (plan) {
 				const from = q.get(UPGRADE_FROM_PARAM);
@@ -127,7 +132,7 @@
 				);
 			}
 			const url = new URL(page.url);
-			for (const k of [UPGRADE_PARAM, UPGRADE_FROM_PARAM, CHECKOUT_PARAM, 'plan'])
+			for (const k of [UPGRADE_PARAM, UPGRADE_FROM_PARAM, CHECKOUT_PARAM, TIP_PARAM, 'plan'])
 				url.searchParams.delete(k);
 			// eslint-disable-next-line svelte/no-navigation-without-resolve -- the current URL, minus the dialog's parameters
 			void goto(url, { replaceState: true, noScroll: true, keepFocus: true });
@@ -168,6 +173,9 @@
 			<a href={resolve('/settings')} aria-current={path === '/settings' ? 'page' : undefined}
 				><Icon name="settings" size={20} /><span>{m.nav_settings()}</span></a
 			>
+			<a href={resolve('/tips')} aria-current={path === '/tips' ? 'page' : undefined}
+				><Icon name="heart" size={20} /><span>{m.tip_jar()}</span></a
+			>
 			{#if session.signedIn}
 				<a href={resolve('/account')} aria-current={path === '/account' ? 'page' : undefined}
 					><Icon name="account" size={20} /><span>{m.nav_account()}</span></a
@@ -194,6 +202,7 @@
 <VideoPanel />
 <Toasts />
 <UpgradeDialog />
+<TipDialog />
 <!-- The player's media element parks here when no surface shows it. Off-screen, never display:none, so playback continues. -->
 <div id="media-stash" class="media-stash" aria-hidden="true"></div>
 <select
@@ -295,8 +304,14 @@
 		nav {
 			gap: 2px;
 		}
+		/* Icons only, but each item keeps its name for screen readers. */
 		nav span {
-			display: none;
+			position: absolute;
+			width: 1px;
+			height: 1px;
+			overflow: hidden;
+			clip-path: inset(50%);
+			white-space: nowrap;
 		}
 		nav a {
 			min-width: 0;

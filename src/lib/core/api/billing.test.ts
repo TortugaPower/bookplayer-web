@@ -53,6 +53,43 @@ describe('billingApi', () => {
 		]);
 	});
 
+	it('keeps tips with a price and an amount, cheapest first', async () => {
+		http.get.mockResolvedValue({
+			tips: [
+				{
+					price_id: 'price_i',
+					tip_code: 'incredible',
+					name: 'Incredible tip',
+					amount: 9.99,
+					currency: 'usd'
+				},
+				{ price_id: 'price_k', tip_code: 'kind', amount: 2.99 },
+				{ tip_code: 'broken', amount: 1 },
+				{ price_id: 'price_x', tip_code: 'free' }
+			]
+		});
+		expect(await billingApi.tips()).toEqual([
+			{ priceId: 'price_k', code: 'kind', name: 'kind', amount: 2.99, currency: 'USD' },
+			{
+				priceId: 'price_i',
+				code: 'incredible',
+				name: 'Incredible tip',
+				amount: 9.99,
+				currency: 'USD'
+			}
+		]);
+	});
+
+	it('refuses a tip checkout without a page to open', async () => {
+		http.post.mockResolvedValue({ session_id: 'cs_1' });
+		await expect(billingApi.tip('price_k', 'https://a/ok', 'https://a/no')).rejects.toThrow();
+		expect(http.post).toHaveBeenCalledWith('/billing/tip', {
+			price_id: 'price_k',
+			success_url: 'https://a/ok',
+			cancel_url: 'https://a/no'
+		});
+	});
+
 	it('refuses a plan change the server did not confirm', async () => {
 		http.post.mockResolvedValue('<!doctype html>');
 		await expect(billingApi.changePlan('price_p')).rejects.toThrow();

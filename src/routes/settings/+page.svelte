@@ -9,6 +9,7 @@
 	import { session } from '$lib/state/session.svelte';
 	import Icon from '$lib/components/Icon.svelte';
 	import { openUpgrade } from '$lib/state/upgrade.svelte';
+	import { resolve } from '$app/paths';
 
 	const s = $derived(settings.value);
 	let storage = $state<{ usage: number; quota: number } | null>(null);
@@ -199,6 +200,17 @@
 	</div>
 	{#if persisted}<p class="hint">{m.settings_storage_persisted()}</p>{/if}
 
+	<h2>{m.settings_support()}</h2>
+	<div class="card group">
+		<div class="row">
+			<span class="stack">
+				<span>{m.tip_jar()}</span>
+				<span class="hint-inline">{m.tip_settings_hint()}</span>
+			</span>
+			<a class="btn" href={resolve('/tips')}><Icon name="heart" size={16} />{m.tip_title()}</a>
+		</div>
+	</div>
+
 	<h2>{m.settings_developer()}</h2>
 	<div class="card group">
 		<div class="row">
@@ -245,6 +257,14 @@
 	}
 	.row label {
 		cursor: pointer;
+	}
+	.stack {
+		display: grid;
+		gap: 2px;
+	}
+	.hint-inline {
+		font: var(--text-paragraph-1);
+		color: var(--secondary);
 	}
 	.hint {
 		color: var(--fg-muted);

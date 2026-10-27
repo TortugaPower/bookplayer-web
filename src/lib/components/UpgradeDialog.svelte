@@ -367,7 +367,19 @@
 				<button type="button" class="btn primary wide" disabled={busy || !chosen} onclick={next}
 					>{m.upgrade_continue()}</button
 				>
-				{#if session.signedIn}
+				{#if upgrade.from === 'themes'}
+					<p class="foot muted">
+						{m.upgrade_themes_tip_prefix()}
+						<button
+							type="button"
+							class="link"
+							onclick={() => {
+								close();
+								void goto(resolve('/tips'));
+							}}>{m.upgrade_themes_tip()}</button
+						>
+					</p>
+				{:else if session.signedIn}
 					<p class="foot muted">
 						{m.upgrade_refresh_prefix()}
 						<button type="button" class="link" disabled={busy} onclick={refreshStatus}

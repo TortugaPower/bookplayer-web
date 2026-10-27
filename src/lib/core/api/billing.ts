@@ -10,9 +10,13 @@
  *   POST /billing/change-plan          { price_id } → { plan_code, effective, effective_at }
  *   POST /billing/change-plan/preview  { price_id } → the same, plus the money
  *   GET  /billing/portal?return_url=   → { url }
+ *   GET  /billing/tips                 → { tips: [{ price_id, tip_code, name, amount, currency }] }
+ *   POST /billing/tip                  { price_id, success_url, cancel_url } → { url, session_id }
  *
  * Checkout opens a subscription and is refused (409 ALREADY_SUBSCRIBED) for a
- * subscriber; moving Lite to Pro goes through change-plan.
+ * subscriber; moving Lite to Pro goes through change-plan. A tip is a one-time
+ * payment; signed in, the backend links it to the account, whose RevenueCat
+ * `plus` entitlement the tier then reads.
  */
 import { ApiError, http } from './client';
 
@@ -26,6 +30,15 @@ export interface BillingPlan {
 	amount: number;
 	currency: string;
 	interval: 'month' | 'year';
+}
+
+export interface TipOption {
+	priceId: string;
+	code: string;
+	name: string;
+	/** Major units. */
+	amount: number;
+	currency: string;
 }
 
 export interface PlanChange {
@@ -79,6 +92,20 @@ function toPlan(r: Raw): BillingPlan | null {
 	};
 }
 
+function toTip(r: Raw): TipOption | null {
+	const priceId = str(r.price_id);
+	const amount = num(r.amount);
+	if (!priceId || amount === null) return null;
+	const code = str(r.tip_code) ?? priceId;
+	return {
+		priceId,
+		code,
+		name: str(r.name) ?? code,
+		amount,
+		currency: (str(r.currency) ?? 'USD').toUpperCase()
+	};
+}
+
 function toChange(r: Raw): PlanChange {
 	const effective = str(r.effective);
 	// The field is the whole answer: an SPA fallback page must not read as success.
@@ -100,6 +127,28 @@ export const billingApi = {
 
 	async checkout(priceId: string, successUrl: string, cancelUrl: string): Promise<string> {
 		const r = await http.post<Raw>('/billing/checkout', {
+			price_id: priceId,
+			success_url: successUrl,
+			cancel_url: cancelUrl
+		});
+		const url = str(r?.url);
+		if (!url) throw new Error('The server did not return a checkout page.');
+		return url;
+	},
+
+	/** The tip amounts, cheapest first. */
+	async tips(): Promise<TipOption[]> {
+		const r = await http.get<Raw>('/billing/tips', { auth: false });
+		const rows = Array.isArray(r?.tips) ? (r.tips as Raw[]) : [];
+		return rows
+			.map(toTip)
+			.filter((t): t is TipOption => t !== null)
+			.sort((a, b) => a.amount - b.amount);
+	},
+
+	/** A Stripe Checkout page for one tip. The session token goes along when there is one. */
+	async tip(priceId: string, successUrl: string, cancelUrl: string): Promise<string> {
+		const r = await http.post<Raw>('/billing/tip', {
 			price_id: priceId,
 			success_url: successUrl,
 			cancel_url: cancelUrl
