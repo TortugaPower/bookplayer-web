@@ -53,6 +53,13 @@
 	}
 </script>
 
+<!-- Back from Stripe out of the back/forward cache: the tiles would still be waiting. -->
+<svelte:window
+	onpageshow={(e) => {
+		if (e.persisted) opening = null;
+	}}
+/>
+
 <svelte:head><title>{m.tip_jar()} · {m.app_name()}</title></svelte:head>
 
 <div class="tips">

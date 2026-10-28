@@ -16,10 +16,20 @@
 		else if (!tipJar.open && dialog.open) dialog.close();
 	});
 
-	// Stripe only sends the tipper back once the payment went through. The
-	// `plus` entitlement follows it; pick that up for this account.
+	// Stripe only sends the tipper back once the payment went through, but the
+	// `plus` entitlement follows only after RevenueCat's webhook: check again
+	// every 3 s, for up to a minute, until it shows or the dialog closes.
 	$effect(() => {
-		if (tipJar.open && tipJar.step === 'thanks' && session.signedIn) void auth.refreshTier();
+		if (!(tipJar.open && tipJar.step === 'thanks' && session.signedIn)) return;
+		let stopped = false;
+		void (async () => {
+			for (let i = 0; i < 20 && !stopped; i++) {
+				await auth.refreshTier();
+				if (stopped || can.themes(session.tier)) return;
+				await new Promise((r) => setTimeout(r, 3000));
+			}
+		})();
+		return () => (stopped = true);
 	});
 
 	function close() {

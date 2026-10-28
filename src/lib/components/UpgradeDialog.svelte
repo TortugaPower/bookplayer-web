@@ -100,6 +100,31 @@
 		);
 	}
 	const options = $derived((['pro', 'lite'] as PlanCode[]).filter((c) => planFor(c)));
+	/** Options the person can pick: not the Lite plan they already have. */
+	const pickable = $derived(options.filter((c) => !(c === 'lite' && isLite)));
+	/** The one option in the tab order, as in a native radio group. */
+	const tabStop = $derived(pickable.includes(selected) ? selected : pickable[0]);
+	const optionEls: Partial<Record<PlanCode, HTMLButtonElement>> = $state({});
+
+	/** Arrow keys move the selection through the options, as native radios do. */
+	function onOptionKey(e: KeyboardEvent) {
+		const i = pickable.indexOf(selected);
+		const n = pickable.length;
+		const next =
+			e.key === 'ArrowDown' || e.key === 'ArrowRight'
+				? pickable[(i + 1) % n]
+				: e.key === 'ArrowUp' || e.key === 'ArrowLeft'
+					? pickable[(i - 1 + n) % n]
+					: e.key === 'Home'
+						? pickable[0]
+						: e.key === 'End'
+							? pickable[n - 1]
+							: null;
+		if (!next) return;
+		e.preventDefault();
+		selected = next;
+		optionEls[next]?.focus();
+	}
 	const chosen = $derived(planFor(selected));
 	/** Signed out: plan, account, payment. Signed in: plan, payment. */
 	const total = $derived(session.signedIn ? 2 : 3);
@@ -267,6 +292,13 @@
 	);
 </script>
 
+<!-- Back from Stripe out of the back/forward cache: the page is as it was left, mid-redirect. -->
+<svelte:window
+	onpageshow={(e) => {
+		if (e.persisted && step === 'redirecting') step = 'plans';
+	}}
+/>
+
 <dialog
 	bind:this={dialog}
 	class="upgrade"
@@ -332,8 +364,11 @@
 							role="radio"
 							class="option"
 							aria-checked={selected === code}
+							tabindex={code === tabStop ? 0 : -1}
 							disabled={current}
+							bind:this={optionEls[code]}
 							onclick={() => (selected = code)}
+							onkeydown={onOptionKey}
 						>
 							<span class="radio" aria-hidden="true"></span>
 							<span class="what">
