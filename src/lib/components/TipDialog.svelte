@@ -1,7 +1,7 @@
 <script lang="ts">
 	import Icon from './Icon.svelte';
 	import { auth } from '$lib/core/auth/service';
-	import { ALL_THEMES_UNLOCKED } from '$lib/core/auth/tier';
+	import { ALL_THEMES_UNLOCKED, can } from '$lib/core/auth/tier';
 	import { session } from '$lib/state/session.svelte';
 	import { tipJar } from '$lib/state/tip.svelte';
 	import { m } from '$lib/paraglide/messages';
@@ -56,8 +56,11 @@
 			<div class="done">
 				<span class="badge" aria-hidden="true"><Icon name="heart" size={28} /></span>
 				<h2 id={titleId}>{m.tip_thanks()}</h2>
+				<!-- Only once the tier says so: RevenueCat can lag Stripe, and anyone can open ?tip=success. -->
 				<p class="muted">
-					{!ALL_THEMES_UNLOCKED && session.signedIn ? m.tip_thanks_unlocked() : m.tip_thanks_body()}
+					{!ALL_THEMES_UNLOCKED && can.themes(session.tier)
+						? m.tip_thanks_unlocked()
+						: m.tip_thanks_body()}
 				</p>
 				<button type="button" class="btn primary wide" onclick={close}>{m.common_ok()}</button>
 			</div>

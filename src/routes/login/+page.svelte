@@ -46,7 +46,10 @@
 	/** Where to go after signing in: a same-origin path only (the upgrade dialog sends one). */
 	const nextPath = $derived.by(() => {
 		const n = page.url.searchParams.get('next');
-		return n && n.startsWith('/') && !n.startsWith('//') ? n : null;
+		if (!n?.startsWith('/')) return null;
+		// Resolve it rather than pattern-match: browsers read `/\evil.com` as `//evil.com`.
+		const u = new URL(n, page.url.origin);
+		return u.origin === page.url.origin ? u.pathname + u.search + u.hash : null;
 	});
 
 	$effect(() => {

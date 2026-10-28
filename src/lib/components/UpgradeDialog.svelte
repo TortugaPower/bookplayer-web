@@ -2,7 +2,6 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
-	import { PUBLIC_WEB_APP_URL } from '$env/static/public';
 	import Icon from './Icon.svelte';
 	import {
 		billingApi,
@@ -14,7 +13,7 @@
 		type PlanCode
 	} from '$lib/core/api/billing';
 	import { auth } from '$lib/core/auth/service';
-	import { isTauri } from '$lib/core/platform';
+	import { isTauri, webReturnBase } from '$lib/core/platform';
 	import { Tier } from '$lib/core/types';
 	import { session } from '$lib/state/session.svelte';
 	import { upgrade, upgradeHref } from '$lib/state/upgrade.svelte';
@@ -155,13 +154,6 @@
 		upgrade.open = false;
 	}
 
-	/** Where checkout sends people back: the hosted web app, even from the desktop app. */
-	function returnBase(): string {
-		return isTauri() && PUBLIC_WEB_APP_URL
-			? PUBLIC_WEB_APP_URL.replace(/\/$/, '')
-			: location.origin;
-	}
-
 	function next() {
 		error = null;
 		if (!session.signedIn) step = 'signin';
@@ -181,7 +173,7 @@
 		busy = true;
 		error = null;
 		try {
-			const base = returnBase();
+			const base = webReturnBase();
 			const url = await billingApi.checkout(
 				chosen.priceId,
 				`${base}/account?checkout=success&plan=${chosen.code}`,
@@ -206,14 +198,22 @@
 		}
 	}
 
+	/** The plan wasn't bought on the web (a store or a grant), so Stripe can't change it. */
+	let storeOwned = $state(false);
+	const ownedElsewhere = (err: unknown) =>
+		isBillingError(err, BillingError.NO_CUSTOMER) ||
+		isBillingError(err, BillingError.NO_SUBSCRIPTION);
+
 	async function openConfirm() {
 		step = 'confirm';
 		preview = null;
+		storeOwned = false;
 		if (!chosen) return;
 		try {
 			preview = await billingApi.previewChange(chosen.priceId);
 		} catch (err) {
-			error = errorText(err);
+			storeOwned = ownedElsewhere(err);
+			error = storeOwned ? m.upgrade_store_owned() : errorText(err);
 		}
 	}
 
@@ -226,7 +226,7 @@
 			await confirmPurchase();
 		} catch (err) {
 			if (isBillingError(err, BillingError.ALREADY_ON_PLAN)) step = 'already';
-			else if (isBillingError(err, BillingError.NO_CUSTOMER)) error = m.upgrade_store_owned();
+			else if (ownedElsewhere(err)) error = m.upgrade_store_owned();
 			else error = errorText(err);
 		} finally {
 			busy = false;
@@ -432,8 +432,11 @@
 				</div>
 			{/if}
 			{#if error}<p class="error" role="alert">{error}</p>{/if}
-			<button type="button" class="btn primary wide" disabled={busy} onclick={changePlan}
-				>{m.upgrade_confirm_button()}</button
+			<button
+				type="button"
+				class="btn primary wide"
+				disabled={busy || storeOwned}
+				onclick={changePlan}>{m.upgrade_confirm_button()}</button
 			>
 			<p class="foot muted">{m.upgrade_secure()}</p>
 		{:else if step === 'redirecting'}

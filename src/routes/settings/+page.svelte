@@ -150,8 +150,9 @@
 						role="radio"
 						class="theme"
 						class:on={activeTheme === t.title}
+						class:locked
 						aria-checked={activeTheme === t.title}
-						aria-disabled={locked}
+						aria-describedby={locked ? 'theme-locked-hint' : undefined}
 						title={locked ? m.settings_theme_locked() : undefined}
 						onclick={() => (locked ? openUpgrade('themes') : settings.set('app_theme', t.title))}
 					>
@@ -176,7 +177,7 @@
 		</div>
 	</div>
 
-	{#if !themesUnlocked}<p class="hint">{m.settings_theme_locked()}</p>{/if}
+	{#if !themesUnlocked}<p class="hint" id="theme-locked-hint">{m.settings_theme_locked()}</p>{/if}
 
 	<h2>{m.settings_storage()}</h2>
 	<div class="card group">
@@ -327,10 +328,7 @@
 		outline-color: var(--accent);
 	}
 	/* Locked themes keep their true colors; the lock and a muted name mark them. */
-	.theme[aria-disabled='true'] {
-		cursor: not-allowed;
-	}
-	.theme[aria-disabled='true'] .theme-name {
+	.theme.locked .theme-name {
 		color: var(--fg-muted);
 	}
 	.swatch {

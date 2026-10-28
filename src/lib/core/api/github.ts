@@ -16,8 +16,9 @@ export async function contributors(): Promise<Contributor[]> {
 			headers: { Accept: 'application/vnd.github+json' }
 		});
 		if (!res.ok) return [];
-		const rows = (await res.json()) as Record<string, unknown>[];
-		return rows.flatMap((r) =>
+		const rows: unknown = await res.json();
+		if (!Array.isArray(rows)) return [];
+		return (rows as Record<string, unknown>[]).flatMap((r) =>
 			typeof r.login === 'string' &&
 			typeof r.avatar_url === 'string' &&
 			typeof r.html_url === 'string' &&

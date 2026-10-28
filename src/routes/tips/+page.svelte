@@ -1,13 +1,12 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { PUBLIC_WEB_APP_URL } from '$env/static/public';
 	import Icon from '$lib/components/Icon.svelte';
 	import { toast } from '$lib/components/toast.svelte';
 	import { billingApi, formatPrice, type TipOption } from '$lib/core/api/billing';
 	import { contributors as loadContributors, type Contributor } from '$lib/core/api/github';
 	import { ALL_THEMES_UNLOCKED } from '$lib/core/auth/tier';
-	import { isTauri } from '$lib/core/platform';
+	import { isTauri, webReturnBase } from '$lib/core/platform';
 	import { session } from '$lib/state/session.svelte';
 	import { awaitTipInBrowser, TIP_PARAM } from '$lib/state/tip.svelte';
 	import { m } from '$lib/paraglide/messages';
@@ -33,9 +32,7 @@
 	async function tip(t: TipOption) {
 		opening = t.priceId;
 		try {
-			// Checkout returns to the hosted web app, even from the desktop app.
-			const base =
-				isTauri() && PUBLIC_WEB_APP_URL ? PUBLIC_WEB_APP_URL.replace(/\/$/, '') : location.origin;
+			const base = webReturnBase();
 			const url = await billingApi.tip(
 				t.priceId,
 				`${base}/tips?${TIP_PARAM}=success`,

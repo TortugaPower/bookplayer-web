@@ -9,10 +9,9 @@
 	import { toast } from '$lib/components/toast.svelte';
 	import { m } from '$lib/paraglide/messages';
 	import SyncQueueSheet from '$lib/components/SyncQueueSheet.svelte';
-	import { PUBLIC_WEB_APP_URL } from '$env/static/public';
 	import { billingApi, BillingError, isBillingError } from '$lib/core/api/billing';
 	import { can, currentSubscription, type Entitlement } from '$lib/core/auth/tier';
-	import { isTauri, openExternal } from '$lib/core/platform';
+	import { isTauri, openExternal, webReturnBase } from '$lib/core/platform';
 	import { Tier } from '$lib/core/types';
 	import { openUpgrade } from '$lib/state/upgrade.svelte';
 
@@ -110,6 +109,10 @@
 	};
 	const paid = $derived(session.tier === Tier.PRO || session.tier === Tier.LITE);
 	const store = $derived(paid && sub ? (STORES[sub.store] ?? null) : null);
+	/** Bought here, through Stripe: the only plans the billing page can manage. */
+	const web = $derived(paid && sub?.store === 'stripe');
+	/** A promotional grant or another store: nothing to manage from here. */
+	const elsewhere = $derived(paid && !!sub && !store && !web);
 	const cancelled = $derived(paid && !!sub && !sub.willRenew && sub.expiresAt !== null);
 	const fmtDate = (t: number) => new Date(t).toLocaleDateString(undefined, { dateStyle: 'long' });
 
@@ -136,11 +139,13 @@
 			? m.account_plan_hint_free()
 			: store
 				? m.account_plan_hint_store({ store: store.name() })
-				: cancelled
-					? m.account_plan_hint_cancelled()
-					: session.tier === Tier.LITE
-						? m.account_plan_hint_lite()
-						: m.account_plan_hint_web()
+				: elsewhere
+					? m.account_plan_hint_other()
+					: cancelled
+						? m.account_plan_hint_cancelled()
+						: session.tier === Tier.LITE
+							? m.account_plan_hint_lite()
+							: m.account_plan_hint_web()
 	);
 	const syncValue = $derived(
 		session.tier === Tier.PRO
@@ -154,10 +159,7 @@
 	async function manageBilling() {
 		busy = true;
 		try {
-			const back =
-				isTauri() && PUBLIC_WEB_APP_URL
-					? `${PUBLIC_WEB_APP_URL.replace(/\/$/, '')}/account`
-					: location.href;
+			const back = isTauri() ? `${webReturnBase()}/account` : location.href;
 			await openExternal(await billingApi.portal(back));
 		} catch (err) {
 			toast.show(
@@ -235,7 +237,7 @@
 						<button type="button" class="btn" onclick={() => openExternal(store.url)}
 							>{m.account_manage_store({ store: store.name() })}</button
 						>
-					{:else}
+					{:else if web}
 						<button
 							type="button"
 							class="btn"

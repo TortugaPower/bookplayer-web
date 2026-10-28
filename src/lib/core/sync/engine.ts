@@ -343,12 +343,13 @@ async function uploadMetadata(task: SyncTask): Promise<void> {
 	}
 }
 
+/** `account:uuid` of books already re-registered for a link, so another account starts fresh. */
 const reregisteredForLink = new Set<string>();
 
 /**
  * A link whose book the server lacks (item_not_found) re-registers the book
- * once per session and queues the link again behind it; a second miss parks it
- * so the queue moves on. A link to a book no longer here is dropped.
+ * once per session and account, and queues the link again behind it; a second
+ * miss parks it so the queue moves on. A link to a book no longer here is dropped.
  */
 async function uploadResource(task: SyncTask): Promise<void> {
 	const wire = task.payload as unknown as Parameters<typeof libraryApi.putExternal>[0];
@@ -359,8 +360,9 @@ async function uploadResource(task: SyncTask): Promise<void> {
 		const item = await repo.getItem(wire.uuid);
 		const link = item && (await getResource(item.uuid, wire.providerName));
 		if (!item || !link) return;
-		if (reregisteredForLink.has(item.uuid)) throw new ParkedError(`item_not_found: ${err.message}`);
-		reregisteredForLink.add(item.uuid);
+		const key = `${(await loadAccount())?.id ?? ''}:${item.uuid}`;
+		if (reregisteredForLink.has(key)) throw new ParkedError(`item_not_found: ${err.message}`);
+		reregisteredForLink.add(key);
 		await queueUploadMetadata(item, { withFile: item.hasLocalFile, withArtwork: true });
 		await queueResourceUpload(link);
 	}

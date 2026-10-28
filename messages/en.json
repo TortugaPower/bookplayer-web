@@ -585,10 +585,11 @@
 	"account_plan_hint_lite": "Upgrading charges only the difference for the rest of this period.",
 	"account_plan_hint_web": "Manage billing opens a secure page where you can update your card, see invoices or cancel.",
 	"account_plan_hint_store": "This subscription was bought on {store}, so it can only be changed or cancelled there.",
+	"account_plan_hint_other": "This plan wasn’t bought on this website, so it can’t be managed here.",
 	"account_plan_hint_cancelled": "After it ends, your books stay on this device. Only cloud features stop.",
 	"account_upsell_title": "Listen everywhere with BookPlayer Pro",
 	"account_upsell_body": "Your library, progress and bookmarks on iPhone, Android and the web.",
 	"settings_theme_unlock": "Unlock all themes",
 	"upgrade_none_found": "We couldn’t find a subscription on this account yet.",
-	"upgrade_store_owned": "Your current plan was bought in a phone’s app store, so it can only be changed there."
+	"upgrade_store_owned": "Your current plan wasn’t bought on this website, so it can only be changed where it was bought."
 }
