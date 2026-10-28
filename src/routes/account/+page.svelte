@@ -137,15 +137,17 @@
 	const planHint = $derived(
 		!paid
 			? m.account_plan_hint_free()
-			: store
-				? m.account_plan_hint_store({ store: store.name() })
-				: elsewhere
-					? m.account_plan_hint_other()
-					: cancelled
-						? m.account_plan_hint_cancelled()
-						: session.tier === Tier.LITE
-							? m.account_plan_hint_lite()
-							: m.account_plan_hint_web()
+			: !sub
+				? '' // Where it was bought isn't known yet, so neither is how to manage it.
+				: store
+					? m.account_plan_hint_store({ store: store.name() })
+					: elsewhere
+						? m.account_plan_hint_other()
+						: cancelled
+							? m.account_plan_hint_cancelled()
+							: session.tier === Tier.LITE
+								? m.account_plan_hint_lite()
+								: m.account_plan_hint_web()
 	);
 	const syncValue = $derived(
 		session.tier === Tier.PRO
@@ -234,7 +236,10 @@
 							>{m.upgrade_see_plans()}</button
 						>
 					{:else if store}
-						<button type="button" class="btn" onclick={() => openExternal(store.url)}
+						<button
+							type="button"
+							class="btn"
+							onclick={() => openExternal(store.url, { newTab: true })}
 							>{m.account_manage_store({ store: store.name() })}</button
 						>
 					{:else if web}

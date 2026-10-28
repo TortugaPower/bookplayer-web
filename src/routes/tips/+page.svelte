@@ -6,7 +6,7 @@
 	import { billingApi, formatPrice, type TipOption } from '$lib/core/api/billing';
 	import { contributors as loadContributors, type Contributor } from '$lib/core/api/github';
 	import { ALL_THEMES_UNLOCKED } from '$lib/core/auth/tier';
-	import { isTauri, webReturnBase } from '$lib/core/platform';
+	import { isTauri, openExternal, webReturnBase } from '$lib/core/platform';
 	import { session } from '$lib/state/session.svelte';
 	import { awaitTipInBrowser, TIP_PARAM } from '$lib/state/tip.svelte';
 	import { m } from '$lib/paraglide/messages';
@@ -38,12 +38,11 @@
 				`${base}/tips?${TIP_PARAM}=success`,
 				`${base}/tips`
 			);
+			await openExternal(url);
 			if (isTauri()) {
-				const { openUrl } = await import('@tauri-apps/plugin-opener');
-				await openUrl(url);
 				awaitTipInBrowser();
 				opening = null;
-			} else location.assign(url);
+			}
 		} catch (err) {
 			opening = null;
 			toast.show(
@@ -93,10 +92,16 @@
 			</div>
 		{/if}
 		<div class="foot">
-			<span>{ALL_THEMES_UNLOCKED ? m.tip_secure() : m.tip_unlocks()}</span>
+			<!-- A signed-out tip isn't linked to an account, so it unlocks nothing: don't promise it. -->
+			<span>{ALL_THEMES_UNLOCKED || !session.signedIn ? m.tip_secure() : m.tip_unlocks()}</span>
 			{#if !session.signedIn}
-				<button type="button" class="link" onclick={() => goto(resolve('/login'))}
-					>{m.tip_signed_out()}</button
+				<button
+					type="button"
+					class="link"
+					onclick={() =>
+						// eslint-disable-next-line svelte/no-navigation-without-resolve -- resolved path plus a query
+						goto(`${resolve('/login')}?next=${encodeURIComponent(resolve('/tips'))}`)}
+					>{ALL_THEMES_UNLOCKED ? m.tip_signed_out() : m.tip_signed_out_themes()}</button
 				>
 			{/if}
 		</div>

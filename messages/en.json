@@ -552,6 +552,7 @@
 	"tip_one_time": "One-time tip",
 	"tip_none": "Tips aren't available right now.",
 	"tip_signed_out": "Sign in first to link your tip to your account.",
+	"tip_signed_out_themes": "Sign in first: only a tip linked to your account unlocks the themes.",
 	"tip_secure": "Payment is handled by Stripe. Nothing renews.",
 	"tip_thanks": "Thanks for your support!",
 	"tip_thanks_body": "Your tip keeps BookPlayer going.",

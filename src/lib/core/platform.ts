@@ -5,12 +5,17 @@ export function isTauri(): boolean {
 	return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
-/** Open a page outside the app: the system browser on desktop, a navigation on the web. */
-export async function openExternal(url: string): Promise<void> {
+/**
+ * Open a page outside the app: the system browser on desktop. On the web it
+ * replaces this page (Stripe sends people back), or opens a new tab for pages
+ * that never return, such as a store's subscriptions page.
+ */
+export async function openExternal(url: string, opts: { newTab?: boolean } = {}): Promise<void> {
 	if (isTauri()) {
 		const { openUrl } = await import('@tauri-apps/plugin-opener');
 		await openUrl(url);
-	} else location.assign(url);
+	} else if (opts.newTab) window.open(url, '_blank', 'noopener');
+	else location.assign(url);
 }
 
 /**

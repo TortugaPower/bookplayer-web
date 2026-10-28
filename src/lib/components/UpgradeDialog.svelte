@@ -13,7 +13,7 @@
 		type PlanCode
 	} from '$lib/core/api/billing';
 	import { auth } from '$lib/core/auth/service';
-	import { isTauri, webReturnBase } from '$lib/core/platform';
+	import { isTauri, openExternal, webReturnBase } from '$lib/core/platform';
 	import { Tier } from '$lib/core/types';
 	import { session } from '$lib/state/session.svelte';
 	import { upgrade, upgradeHref } from '$lib/state/upgrade.svelte';
@@ -179,14 +179,10 @@
 				`${base}/account?checkout=success&plan=${chosen.code}`,
 				isTauri() ? `${base}/account` : location.href
 			);
-			if (isTauri()) {
-				const { openUrl } = await import('@tauri-apps/plugin-opener');
-				await openUrl(url);
-				step = 'browser';
-			} else {
-				step = 'redirecting';
-				location.assign(url);
-			}
+			const desktop = isTauri();
+			if (!desktop) step = 'redirecting';
+			await openExternal(url);
+			if (desktop) step = 'browser';
 		} catch (err) {
 			if (isBillingError(err, BillingError.ALREADY_SUBSCRIBED)) {
 				await auth.refreshTier();
