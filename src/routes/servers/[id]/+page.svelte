@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { openUpgrade } from '$lib/state/upgrade.svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -281,7 +282,7 @@
 			stopSelecting();
 			showDetail = false;
 		} catch (err) {
-			if (err instanceof StreamTierError) toast.show(m.server_stream_tier(), 'error');
+			if (err instanceof StreamTierError) openUpgrade('stream');
 			else if (err instanceof MultiFileError) toast.show(m.server_multi_file(), 'error');
 			else fail(err);
 		} finally {

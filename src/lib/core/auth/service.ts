@@ -15,6 +15,7 @@ import {
 	storeToken
 } from './session';
 import { resolveTier } from './tier';
+import { resetPurchases } from '../billing/revenuecat';
 import { clearOutbox, wakeQueues } from '../sync/outbox';
 import { cancelUploads } from '../sync/multipart';
 import { requestIdentifiersSync, requestPreferences } from '../sync/engine';
@@ -131,6 +132,7 @@ export const auth = {
 		clearToken();
 		await clearAccount();
 		await clearOutbox();
+		await resetPurchases();
 		notify(null);
 		wakeQueues();
 	},
@@ -139,6 +141,7 @@ export const auth = {
 		await authApi.deleteAccount();
 		clearToken();
 		await clearDatabase();
+		await resetPurchases();
 		notify(null);
 	}
 };

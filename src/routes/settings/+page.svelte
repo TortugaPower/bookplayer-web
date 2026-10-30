@@ -10,6 +10,8 @@
 	import Icon from '$lib/components/Icon.svelte';
 	import { updates } from '$lib/state/updates.svelte';
 	import { isTauri } from '$lib/core/platform';
+	import { openUpgrade } from '$lib/state/upgrade.svelte';
+	import { resolve } from '$app/paths';
 
 	const s = $derived(settings.value);
 	let storage = $state<{ usage: number; quota: number } | null>(null);
@@ -158,7 +160,14 @@
 			/>
 		</div>
 		<div class="row col">
-			<span id="theme-label">{m.settings_theme()}</span>
+			<div class="theme-head">
+				<span id="theme-label">{m.settings_theme()}</span>
+				{#if !themesUnlocked}
+					<button type="button" class="btn unlock" onclick={() => openUpgrade('themes')}
+						><Icon name="lock" size={14} />{m.settings_theme_unlock()}</button
+					>
+				{/if}
+			</div>
 			<!-- Every theme shows both of its versions: light on the left, dark on the right. -->
 			<div class="themes" role="radiogroup" aria-labelledby="theme-label">
 				{#each THEMES as t (t.title)}
@@ -168,10 +177,11 @@
 						role="radio"
 						class="theme"
 						class:on={activeTheme === t.title}
+						class:locked
 						aria-checked={activeTheme === t.title}
-						aria-disabled={locked}
+						aria-describedby={locked ? 'theme-locked-hint' : undefined}
 						title={locked ? m.settings_theme_locked() : undefined}
-						onclick={() => !locked && settings.set('app_theme', t.title)}
+						onclick={() => (locked ? openUpgrade('themes') : settings.set('app_theme', t.title))}
 					>
 						<span class="swatch" aria-hidden="true">
 							{#each [t.light, t.dark] as p, i (i)}
@@ -194,7 +204,7 @@
 		</div>
 	</div>
 
-	{#if !themesUnlocked}<p class="hint">{m.settings_theme_locked()}</p>{/if}
+	{#if !themesUnlocked}<p class="hint" id="theme-locked-hint">{m.settings_theme_locked()}</p>{/if}
 
 	<h2>{m.settings_storage()}</h2>
 	<div class="card group">
@@ -217,6 +227,17 @@
 		</div>
 	</div>
 	{#if persisted}<p class="hint">{m.settings_storage_persisted()}</p>{/if}
+
+	<h2>{m.settings_support()}</h2>
+	<div class="card group">
+		<div class="row">
+			<span class="stack">
+				<span>{m.tip_jar()}</span>
+				<span class="hint-inline">{m.tip_settings_hint()}</span>
+			</span>
+			<a class="btn" href={resolve('/tips')}><Icon name="heart" size={16} />{m.tip_title()}</a>
+		</div>
+	</div>
 
 	{#if desktop}
 		<h2>{m.settings_about()}</h2>
@@ -291,6 +312,14 @@
 	.row label {
 		cursor: pointer;
 	}
+	.stack {
+		display: grid;
+		gap: 2px;
+	}
+	.hint-inline {
+		font: var(--text-paragraph-1);
+		color: var(--secondary);
+	}
 	.hint {
 		color: var(--fg-muted);
 		font: var(--text-paragraph-2);
@@ -311,6 +340,21 @@
 	progress {
 		width: 100%;
 		accent-color: var(--accent);
+	}
+	.theme-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
+	}
+	.btn.unlock {
+		min-height: 32px;
+		padding: 0 12px;
+		gap: 6px;
+		background: var(--accent-soft);
+		color: var(--accent);
+		font: var(--text-paragraph-2);
+		font-weight: 600;
 	}
 	.themes {
 		display: grid;
@@ -337,10 +381,7 @@
 		outline-color: var(--accent);
 	}
 	/* Locked themes keep their true colors; the lock and a muted name mark them. */
-	.theme[aria-disabled='true'] {
-		cursor: not-allowed;
-	}
-	.theme[aria-disabled='true'] .theme-name {
+	.theme.locked .theme-name {
 		color: var(--fg-muted);
 	}
 	.swatch {

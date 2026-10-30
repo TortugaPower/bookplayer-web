@@ -5,7 +5,7 @@
  * tasks carry merged progress, and file tasks move bytes to presigned URLs.
  */
 import { libraryApi, preferencesApi } from '../api/library';
-import { presignedExpiresAt, presignedIsFresh, putPresigned } from '../api/client';
+import { ApiError, presignedExpiresAt, presignedIsFresh, putPresigned } from '../api/client';
 import { loadAccount } from '../auth/session';
 import { can } from '../auth/tier';
 import { getStore } from '../db';
@@ -21,6 +21,7 @@ import {
 } from '../types';
 import {
 	allResources,
+	getResource,
 	mergeResourcesFromWire,
 	queueResourceUpload
 } from '../integrations/external';
@@ -32,6 +33,7 @@ import {
 	configureOutbox,
 	enqueue,
 	hasActiveTasks,
+	ParkedError,
 	repointTasks,
 	startOutbox
 } from './outbox';
@@ -241,10 +243,7 @@ async function handleTask(task: SyncTask): Promise<void> {
 		case 'download_file':
 			return; // handled by the download module
 		case 'upload_external_resource':
-			await libraryApi.putExternal(
-				task.payload as unknown as Parameters<typeof libraryApi.putExternal>[0]
-			);
-			return;
+			return uploadResource(task);
 		case 'delete_external_resource':
 			await libraryApi.deleteExternal({
 				uuid: String(task.payload.uuid),
@@ -304,13 +303,20 @@ async function syncIdentifiers(): Promise<void> {
 	const keys = new Set(await libraryApi.keys());
 	await fetchContents('', false);
 	const locals = await repo.allItems();
+	const resources = await allResources();
+	// Streamed books have no file here but are this library's own, so they register
+	// like any other. Other fileless books are cloud copies with nothing to send.
+	const streamed = new Set(
+		resources.filter((r) => r.syncStatus === 'stream').map((r) => r.libraryItemUuid)
+	);
 	for (const item of locals) {
 		if (keys.has(item.relativePath)) continue;
-		if (item.type === ItemType.BOOK && !item.hasLocalFile) continue;
+		if (item.type === ItemType.BOOK && !item.hasLocalFile && !streamed.has(item.uuid)) continue;
 		await queueUploadMetadata(item, { withFile: item.hasLocalFile, withArtwork: true });
 	}
-	// Links made before subscribing, or while offline, reach the server here.
-	for (const r of await allResources()) await queueResourceUpload(r);
+	// Links made before subscribing, or while offline, reach the server here,
+	// queued after the registrations above.
+	for (const r of resources) await queueResourceUpload(r);
 }
 
 async function matchUuids(items: Record<string, string>): Promise<void> {
@@ -334,6 +340,31 @@ async function uploadMetadata(task: SyncTask): Promise<void> {
 	}
 	if (task.payload.withArtwork && (await repo.getArtwork(item.uuid))) {
 		await enqueue('upload_artwork', { uuid: item.uuid }, `upload_artwork:${item.uuid}`);
+	}
+}
+
+/** `account:uuid` of books already re-registered for a link, so another account starts fresh. */
+const reregisteredForLink = new Set<string>();
+
+/**
+ * A link whose book the server lacks (item_not_found) re-registers the book
+ * once per session and account, and queues the link again behind it; a second
+ * miss parks it so the queue moves on. A link to a book no longer here is dropped.
+ */
+async function uploadResource(task: SyncTask): Promise<void> {
+	const wire = task.payload as unknown as Parameters<typeof libraryApi.putExternal>[0];
+	try {
+		await libraryApi.putExternal(wire);
+	} catch (err) {
+		if (!(err instanceof ApiError) || err.code !== 'item_not_found') throw err;
+		const item = await repo.getItem(wire.uuid);
+		const link = item && (await getResource(item.uuid, wire.providerName));
+		if (!item || !link) return;
+		const key = `${(await loadAccount())?.id ?? ''}:${item.uuid}`;
+		if (reregisteredForLink.has(key)) throw new ParkedError(`item_not_found: ${err.message}`);
+		reregisteredForLink.add(key);
+		await queueUploadMetadata(item, { withFile: item.hasLocalFile, withArtwork: true });
+		await queueResourceUpload(link);
 	}
 }
 

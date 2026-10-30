@@ -25,7 +25,8 @@ export default defineConfig(({ mode }) => {
 				// beforeBuildCommand) skip it, since the shell also needs ipc: and asset:.
 				// connect/img/media stay open to any https host because users point the
 				// app at their own Jellyfin/Audiobookshelf servers; loopback is listed
-				// because Chrome exempts it from mixed-content blocking.
+				// because Chrome exempts it from mixed-content blocking. RevenueCat's
+				// checkout runs Stripe.js, which needs its scripts and frames.
 				csp: process.env.TAURI_ENV_PLATFORM
 					? undefined
 					: {
@@ -35,7 +36,9 @@ export default defineConfig(({ mode }) => {
 								'script-src': [
 									'self',
 									'https://accounts.google.com/gsi/client',
-									'https://appleid.cdn-apple.com'
+									'https://appleid.cdn-apple.com',
+									'https://js.stripe.com',
+									'https://*.js.stripe.com'
 								],
 								'style-src': [
 									'self',
@@ -60,7 +63,13 @@ export default defineConfig(({ mode }) => {
 									'http://127.0.0.1:*'
 								],
 								'connect-src': ['self', 'https:', 'http://localhost:*', 'http://127.0.0.1:*'],
-								'frame-src': ['https://accounts.google.com/gsi/', 'https://appleid.apple.com'],
+								'frame-src': [
+									'https://accounts.google.com/gsi/',
+									'https://appleid.apple.com',
+									'https://js.stripe.com',
+									'https://*.js.stripe.com',
+									'https://hooks.stripe.com'
+								],
 								'object-src': ['none'],
 								'base-uri': ['self'],
 								'form-action': ['self']

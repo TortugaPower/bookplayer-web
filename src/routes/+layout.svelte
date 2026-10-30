@@ -28,6 +28,10 @@
 	import AppIcon from '$lib/components/AppIcon.svelte';
 	import NowPlaying from '$lib/components/NowPlaying.svelte';
 	import { nowPlaying, closeNowPlaying } from '$lib/state/now-playing.svelte';
+	import UpgradeDialog from '$lib/components/UpgradeDialog.svelte';
+	import TipDialog from '$lib/components/TipDialog.svelte';
+	import { openUpgrade, UPGRADE_FROM_PARAM, UPGRADE_PARAM } from '$lib/state/upgrade.svelte';
+	import { untrack } from 'svelte';
 
 	let { children } = $props();
 
@@ -104,6 +108,25 @@
 		};
 	});
 
+	// `?upgrade=pro&from=stream` opens the upgrade dialog (a toast action can link there).
+	$effect(() => {
+		if (!session.ready) return;
+		const q = page.url.searchParams;
+		const plan = q.get(UPGRADE_PARAM);
+		if (!plan) return;
+		untrack(() => {
+			const from = q.get(UPGRADE_FROM_PARAM);
+			openUpgrade(
+				from === 'themes' || from === 'stream' || from === 'cloud' ? from : 'account',
+				plan === 'lite' ? 'lite' : 'pro'
+			);
+			const url = new URL(page.url);
+			for (const k of [UPGRADE_PARAM, UPGRADE_FROM_PARAM]) url.searchParams.delete(k);
+			// eslint-disable-next-line svelte/no-navigation-without-resolve -- the current URL, minus the dialog's parameters
+			void goto(url, { replaceState: true, noScroll: true, keepFocus: true });
+		});
+	});
+
 	const path = $derived(page.url.pathname);
 	const hasPlayer = $derived(playerView.s.item !== null && path !== '/login' && !nowPlaying.open);
 </script>
@@ -138,6 +161,9 @@
 			<a href={resolve('/settings')} aria-current={path === '/settings' ? 'page' : undefined}
 				><Icon name="settings" size={20} /><span>{m.nav_settings()}</span></a
 			>
+			<a href={resolve('/tips')} aria-current={path === '/tips' ? 'page' : undefined}
+				><Icon name="heart" size={20} /><span>{m.tip_jar()}</span></a
+			>
 			{#if session.signedIn}
 				<a href={resolve('/account')} aria-current={path === '/account' ? 'page' : undefined}
 					><Icon name="account" size={20} /><span>{m.nav_account()}</span></a
@@ -164,6 +190,8 @@
 <VideoPanel />
 <UpdatePrompt />
 <Toasts />
+<UpgradeDialog />
+<TipDialog />
 <!-- The player's media element parks here when no surface shows it. Off-screen, never display:none, so playback continues. -->
 <div id="media-stash" class="media-stash" aria-hidden="true"></div>
 <select
@@ -256,15 +284,35 @@
 		width: 100%;
 		padding: 28px 44px 40px;
 	}
+	/* On a phone the bar must fit the screen: with the desktop padding it was
+	   about 413px wide and gave every page a sideways scroll. */
 	@media (max-width: 600px) {
+		.top {
+			padding: 10px 16px;
+		}
+		nav {
+			gap: 2px;
+		}
+		/* Icons only, but each item keeps its name for screen readers. */
 		nav span {
-			display: none;
+			position: absolute;
+			width: 1px;
+			height: 1px;
+			overflow: hidden;
+			clip-path: inset(50%);
+			white-space: nowrap;
 		}
 		nav a {
 			min-width: 0;
+			padding: 6px 10px;
 		}
 		main {
 			padding: 16px;
+		}
+	}
+	@media (max-width: 359px) {
+		.brand span {
+			display: none;
 		}
 	}
 </style>

@@ -7,8 +7,16 @@
 		open = $bindable(false),
 		title,
 		children,
-		onclose
-	}: { open?: boolean; title: string; children: Snippet; onclose?: () => void } = $props();
+		onclose,
+		width = 520
+	}: {
+		open?: boolean;
+		title: string;
+		children: Snippet;
+		onclose?: () => void;
+		/** The widest the sheet gets, in px; it still leaves a margin on small screens. */
+		width?: number;
+	} = $props();
 
 	let dialog = $state<HTMLDialogElement>();
 	const uid = $props.id();
@@ -29,6 +37,7 @@
 <dialog
 	bind:this={dialog}
 	class="sheet"
+	style:--sheet-width="{width}px"
 	aria-labelledby={titleId}
 	onclose={() => {
 		// The event lands a task after dialog.close(); if the sheet was reopened
@@ -57,7 +66,7 @@
 		border: 0;
 		padding: 0;
 		background: transparent;
-		max-width: min(520px, calc(100vw - 32px));
+		max-width: min(var(--sheet-width), calc(100vw - 32px));
 		width: 100%;
 		max-height: calc(100vh - 32px);
 	}
