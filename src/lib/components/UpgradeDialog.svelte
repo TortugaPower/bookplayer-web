@@ -7,6 +7,8 @@
 	import {
 		activeEntitlements,
 		buy,
+		isWebPurchase,
+		storePageOf,
 		loadPlans,
 		type Entitlement,
 		type Plan,
@@ -25,6 +27,8 @@
 	let dialog = $state<HTMLDialogElement>();
 	let step = $state<Step>('plans');
 	let plans = $state<Plan[] | null>(null);
+	/** Why the plans didn't load, so a broken key or an outage isn't shown as "no plans". */
+	let loadError = $state<string | null>(null);
 	let period = $state<'month' | 'year'>('year');
 	let selected = $state<PlanCode>('pro');
 	/** The subscription the account already has, when it blocks a new one. */
@@ -86,14 +90,6 @@
 		stream: m.upgrade_reason_stream,
 		cloud: m.upgrade_reason_cloud
 	};
-	const STORES: Record<string, { name: () => string; url: string }> = {
-		play_store: { name: m.store_play, url: 'https://play.google.com/store/account/subscriptions' },
-		app_store: { name: m.store_app, url: 'https://apps.apple.com/account/subscriptions' },
-		mac_app_store: { name: m.store_app, url: 'https://apps.apple.com/account/subscriptions' }
-	};
-	/** Bought on the web, through RevenueCat: its billing page can change it. */
-	const WEB_STORES = ['rc_billing', 'stripe'];
-
 	const isLite = $derived(session.tier === Tier.LITE);
 	const periods = $derived([...new Set((plans ?? []).map((p) => p.interval))]);
 	function planFor(code: PlanCode): Plan | undefined {
@@ -148,10 +144,13 @@
 		// Keep a loaded catalog, but ask again after a failed or empty load.
 		if (!plans?.length) {
 			plans = null;
+			loadError = null;
 			try {
 				plans = await loadPlans(appUserId());
 				if (!plans.some((p) => p.interval === period) && plans[0]) period = plans[0].interval;
-			} catch {
+			} catch (err) {
+				console.warn('RevenueCat offerings failed', err);
+				loadError = errorText(err);
 				plans = [];
 			}
 		}
@@ -275,8 +274,9 @@
 	const ownedName = $derived(
 		session.tier === Tier.PRO ? m.upgrade_pro_name() : m.upgrade_lite_name()
 	);
-	const ownedStore = $derived(owned ? (STORES[owned.store] ?? null) : null);
-	const ownedWeb = $derived(!!owned?.managementUrl && WEB_STORES.includes(owned.store));
+	const ownedStore = $derived(owned ? storePageOf(owned) : null);
+	const ownedStoreName = $derived(ownedStore?.store === 'play' ? m.store_play() : m.store_app());
+	const ownedWeb = $derived(!!owned && isWebPurchase(owned));
 </script>
 
 <dialog
@@ -325,9 +325,18 @@
 				<p class="muted">{reason}</p>
 			</div>
 			{#if plans === null}
-				<div class="center"><span class="spinner" aria-label={m.common_loading()}></span></div>
+				<div class="center" role="status">
+					<span class="spinner" aria-hidden="true"></span>
+					<span class="visually-hidden">{m.common_loading()}</span>
+				</div>
 			{:else if options.length === 0}
-				<p class="muted" role="status">{m.upgrade_no_plans()}</p>
+				{#if loadError}
+					<p class="error" role="alert">{loadError}</p>
+					<button type="button" class="btn wide" onclick={fetchPlans}>{m.common_try_again()}</button
+					>
+				{:else}
+					<p class="muted" role="status">{m.upgrade_no_plans()}</p>
+				{/if}
 			{:else}
 				{#if periods.length > 1}
 					<div class="seg" role="group" aria-label={m.upgrade_period()}>
@@ -433,7 +442,7 @@
 					{ownedWeb
 						? m.upgrade_owned_web({ plan: NAMES[selected]() })
 						: ownedStore
-							? m.account_plan_hint_store({ store: ownedStore.name() })
+							? m.account_plan_hint_store({ store: ownedStoreName })
 							: m.upgrade_store_owned()}
 				</p>
 			</div>
@@ -449,7 +458,7 @@
 					type="button"
 					class="btn primary wide"
 					onclick={() => ownedStore && openExternal(ownedStore.url)}
-					>{m.account_manage_store({ store: ownedStore.name() })}</button
+					>{m.account_manage_store({ store: ownedStoreName })}</button
 				>
 			{:else}
 				<button type="button" class="btn primary wide" onclick={close}>{m.common_ok()}</button>

@@ -23,6 +23,13 @@ describe('openExternal', () => {
 		expect(openUrl).not.toHaveBeenCalled();
 	});
 
+	it('refuses anything but https', async () => {
+		await expect(openExternal('javascript:alert(1)')).rejects.toThrow('non-https');
+		await expect(openExternal('http://example.com')).rejects.toThrow('non-https');
+		expect(win.open).not.toHaveBeenCalled();
+		expect(openUrl).not.toHaveBeenCalled();
+	});
+
 	it('uses the system browser on desktop', async () => {
 		win.__TAURI_INTERNALS__ = {};
 		await openExternal('https://play.google.com/x');

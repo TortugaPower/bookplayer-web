@@ -10,6 +10,7 @@
 	import { m } from '$lib/paraglide/messages';
 	import SyncQueueSheet from '$lib/components/SyncQueueSheet.svelte';
 	import { can, currentSubscription, type Entitlement } from '$lib/core/auth/tier';
+	import { isWebPurchase, storePageOf } from '$lib/core/billing/revenuecat';
 	import { openExternal } from '$lib/core/platform';
 	import { Tier } from '$lib/core/types';
 	import { openUpgrade } from '$lib/state/upgrade.svelte';
@@ -102,17 +103,16 @@
 		return () => (stale = true);
 	});
 
-	const STORES: Record<string, { name: () => string; url: string }> = {
-		play_store: { name: m.store_play, url: 'https://play.google.com/store/account/subscriptions' },
-		app_store: { name: m.store_app, url: 'https://apps.apple.com/account/subscriptions' },
-		mac_app_store: { name: m.store_app, url: 'https://apps.apple.com/account/subscriptions' }
-	};
 	const paid = $derived(session.tier === Tier.PRO || session.tier === Tier.LITE);
-	const store = $derived(paid && sub ? (STORES[sub.store] ?? null) : null);
-	/** Bought on the web through RevenueCat: its billing page manages it. */
-	const web = $derived(
-		paid && !!sub?.managementUrl && (sub.store === 'rc_billing' || sub.store === 'stripe')
+	const storePage = $derived(paid && sub ? storePageOf(sub) : null);
+	const store = $derived(
+		storePage && {
+			url: storePage.url,
+			name: storePage.store === 'play' ? m.store_play : m.store_app
+		}
 	);
+	/** Bought on the web through RevenueCat: its billing page manages it. */
+	const web = $derived(paid && !!sub && isWebPurchase(sub));
 	/** A promotional grant or another store: nothing to manage from here. */
 	const elsewhere = $derived(paid && !!sub && !store && !web);
 	const cancelled = $derived(paid && !!sub && !sub.willRenew && sub.expiresAt !== null);

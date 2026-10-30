@@ -118,6 +118,29 @@ export function entitlementsOf(info: CustomerInfo): Entitlement[] {
 	}));
 }
 
+/** A phone store's own subscriptions page, for plans bought in the apps. */
+export interface StorePage {
+	store: 'app' | 'play';
+	url: string;
+}
+
+const APPLE: StorePage = { store: 'app', url: 'https://apps.apple.com/account/subscriptions' };
+const STORE_PAGES: Record<string, StorePage> = {
+	app_store: APPLE,
+	mac_app_store: APPLE,
+	play_store: { store: 'play', url: 'https://play.google.com/store/account/subscriptions' }
+};
+
+/** Where to manage a plan bought in the App Store or Google Play; null for anything else. */
+export function storePageOf(e: Entitlement): StorePage | null {
+	return STORE_PAGES[e.store] ?? null;
+}
+
+/** Bought on the web through RevenueCat, so its billing page (managementUrl) manages it. */
+export function isWebPurchase(e: Entitlement): boolean {
+	return !!e.managementUrl && (e.store === 'rc_billing' || e.store === 'stripe');
+}
+
 export async function activeEntitlements(appUserId: string): Promise<Entitlement[]> {
 	const p = await purchasesFor(appUserId);
 	return entitlementsOf(await p.getCustomerInfo());

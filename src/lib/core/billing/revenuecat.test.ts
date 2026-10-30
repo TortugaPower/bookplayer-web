@@ -186,6 +186,31 @@ describe('entitlementsOf', () => {
 	});
 });
 
+describe('where a plan is managed', () => {
+	const ent = (store: string, managementUrl: string | null = null) => ({
+		id: 'pro',
+		store,
+		expiresAt: null,
+		willRenew: true,
+		managementUrl
+	});
+
+	it('sends phone purchases to their store', () => {
+		expect(rc.storePageOf(ent('app_store'))?.store).toBe('app');
+		expect(rc.storePageOf(ent('mac_app_store'))?.store).toBe('app');
+		expect(rc.storePageOf(ent('play_store'))?.url).toMatch(/^https:\/\/play\.google\.com\//);
+		expect(rc.storePageOf(ent('rc_billing', 'https://pay.rev.cat/x'))).toBeNull();
+	});
+
+	it('treats web purchases with a billing page as manageable here', () => {
+		expect(rc.isWebPurchase(ent('rc_billing', 'https://pay.rev.cat/x'))).toBe(true);
+		expect(rc.isWebPurchase(ent('stripe', 'https://billing.stripe.com/x'))).toBe(true);
+		expect(rc.isWebPurchase(ent('rc_billing'))).toBe(false);
+		expect(rc.isWebPurchase(ent('promotional', 'https://x'))).toBe(false);
+		expect(rc.isWebPurchase(ent('app_store', 'https://apps.apple.com/x'))).toBe(false);
+	});
+});
+
 describe('catalog', () => {
 	it('names plans by package id, else product id, and reads the period from the product', () => {
 		const plans = rc.plansOf([

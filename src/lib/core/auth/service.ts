@@ -132,7 +132,8 @@ export const auth = {
 		clearToken();
 		await clearAccount();
 		await clearOutbox();
-		await resetPurchases();
+		// Signing out must finish even if the SDK can't be closed.
+		await resetPurchases().catch((err) => console.warn('RevenueCat reset failed', err));
 		notify(null);
 		wakeQueues();
 	},
@@ -141,7 +142,8 @@ export const auth = {
 		await authApi.deleteAccount();
 		clearToken();
 		await clearDatabase();
-		await resetPurchases();
+		// Signing out must finish even if the SDK can't be closed.
+		await resetPurchases().catch((err) => console.warn('RevenueCat reset failed', err));
 		notify(null);
 	}
 };

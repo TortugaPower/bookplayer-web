@@ -158,6 +158,7 @@
 	"common_close": "Close",
 	"common_confirm": "Confirm",
 	"common_loading": "Loading",
+	"common_try_again": "Try again",
 	"common_error": "Something went wrong: {message}",
 	"tier_FREE": "Free",
 	"tier_PLUS": "Plus",

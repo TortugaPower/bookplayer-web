@@ -15,6 +15,10 @@
 	const FEATURED = ['GianniCarlo', 'Hirobreak'];
 
 	let tips = $state<Tip[] | null>(null);
+	/** Why the tips didn't load, so a broken key or an outage isn't shown as "no tips". */
+	let loadError = $state<string | null>(null);
+	/** Bumped by Try again. */
+	let attempt = $state(0);
 	let people = $state<Contributor[]>([]);
 	/** The tip whose checkout is open. */
 	let opening = $state<string | null>(null);
@@ -29,10 +33,18 @@
 	// Tips are read for whoever is buying: the account, or an anonymous visitor.
 	$effect(() => {
 		if (!session.ready) return;
+		void attempt;
 		let stale = false;
+		tips = null;
+		loadError = null;
 		void loadTips(appUserId)
 			.then((t) => !stale && (tips = t))
-			.catch(() => !stale && (tips = []));
+			.catch((err) => {
+				if (stale) return;
+				console.warn('RevenueCat offerings failed', err);
+				loadError = m.common_error({ message: err instanceof Error ? err.message : String(err) });
+				tips = [];
+			});
 		return () => (stale = true);
 	});
 
@@ -71,6 +83,11 @@
 			<div class="grid" aria-busy="true">
 				{#each [0, 1, 2] as i (i)}<div class="tile placeholder"></div>{/each}
 			</div>
+		{:else if loadError}
+			<p class="error" role="alert">{loadError}</p>
+			<button type="button" class="btn retry" onclick={() => attempt++}
+				>{m.common_try_again()}</button
+			>
 		{:else if tips.length === 0}
 			<p class="muted" role="status">{m.tip_none()}</p>
 		{:else}
@@ -90,7 +107,8 @@
 						</span>
 						<span class="pill">
 							{#if opening === t.id}
-								<span class="spinner" aria-label={m.upgrade_redirecting()}></span>
+								<span class="spinner" aria-hidden="true"></span>
+								<span class="visually-hidden">{m.upgrade_redirecting()}</span>
 							{:else}
 								{t.price}
 							{/if}
@@ -225,6 +243,15 @@
 		background: var(--accent);
 		color: var(--accent-fg);
 		font-weight: 600;
+	}
+	.retry {
+		align-self: start;
+		justify-self: start;
+	}
+	.error {
+		margin: 0;
+		color: var(--danger);
+		font: var(--text-paragraph-2);
 	}
 	.spinner {
 		width: 16px;
