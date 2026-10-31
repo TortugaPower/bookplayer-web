@@ -549,6 +549,7 @@
 	"upgrade_welcome_lite": "Connect a server from Integrations to start streaming.",
 	"upgrade_already": "You already have {plan}",
 	"upgrade_already_body": "Your subscription works here too.",
+	"billing_no_customer_id": "This account can't buy on the web yet. Please contact support.",
 	"upgrade_owned_web": "One subscription per account: to move to {plan}, change your plan on the billing page.",
 	"upgrade_back": "Back",
 	"tip_jar": "Tip Jar",

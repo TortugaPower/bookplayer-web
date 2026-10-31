@@ -48,7 +48,12 @@
 		const n = page.url.searchParams.get('next');
 		if (!n?.startsWith('/')) return null;
 		// Resolve it rather than pattern-match: browsers read `/\evil.com` as `//evil.com`.
-		const u = new URL(n, page.url.origin);
+		let u: URL;
+		try {
+			u = new URL(n, page.url.origin);
+		} catch {
+			return null; // `//[` and other invalid hosts
+		}
 		return u.origin === page.url.origin ? u.pathname + u.search + u.hash : null;
 	});
 

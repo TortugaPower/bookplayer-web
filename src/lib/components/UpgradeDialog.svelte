@@ -228,10 +228,17 @@
 				}
 				return;
 			}
+			// Reads can fall back to the account id, but a purchase must reach the
+			// customer the API's webhook knows: an account without one can't buy.
+			const buyerId = account.revenuecatId;
+			if (!buyerId) {
+				error = m.billing_no_customer_id();
+				return;
+			}
 			// RevenueCat's checkout opens over the page; a modal dialog would leave it inert.
 			step = 'paying';
 			dialog?.close();
-			const result = await buy(chosen.rcPackage, { appUserId: id, email: account.email });
+			const result = await buy(chosen.rcPackage, { appUserId: buyerId, email: account.email });
 			reopen();
 			if (result) await confirmPurchase();
 			else step = 'plans';

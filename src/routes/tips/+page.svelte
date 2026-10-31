@@ -53,11 +53,16 @@
 	/** Signed out, the tip goes to an anonymous RevenueCat user and unlocks nothing. */
 	async function tip(t: Tip) {
 		const account = session.account;
+		// A tip must reach the customer the API's webhook knows (see UpgradeDialog).
+		if (account && !account.revenuecatId) {
+			toast.show(m.billing_no_customer_id(), 'error');
+			return;
+		}
 		opening = t.id;
 		try {
 			const paid = await buy(
 				t.rcPackage,
-				account && appUserId ? { appUserId, email: account.email } : null
+				account?.revenuecatId ? { appUserId: account.revenuecatId, email: account.email } : null
 			);
 			if (!paid) return;
 			if (account) await auth.refreshTier();
