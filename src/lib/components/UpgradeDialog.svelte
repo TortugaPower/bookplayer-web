@@ -17,6 +17,7 @@
 	import { auth } from '$lib/core/auth/service';
 	import { currentPlan } from '$lib/core/auth/tier';
 	import { openExternal } from '$lib/core/platform';
+	import { toast } from './toast.svelte';
 	import { Tier } from '$lib/core/types';
 	import { session } from '$lib/state/session.svelte';
 	import { upgrade, upgradeHref } from '$lib/state/upgrade.svelte';
@@ -135,6 +136,11 @@
 
 	function errorText(err: unknown): string {
 		return m.common_error({ message: err instanceof Error ? err.message : String(err) });
+	}
+
+	/** A billing or store page; says so if it can't be opened. */
+	function openPage(url: string) {
+		openExternal(url).catch((err) => toast.show(errorText(err), 'error'));
 	}
 
 	const appUserId = () =>
@@ -450,14 +456,14 @@
 				<button
 					type="button"
 					class="btn primary wide"
-					onclick={() => owned?.managementUrl && openExternal(owned.managementUrl)}
+					onclick={() => owned?.managementUrl && openPage(owned.managementUrl)}
 					>{m.account_manage_billing()}</button
 				>
 			{:else if ownedStore}
 				<button
 					type="button"
 					class="btn primary wide"
-					onclick={() => ownedStore && openExternal(ownedStore.url)}
+					onclick={() => ownedStore && openPage(ownedStore.url)}
 					>{m.account_manage_store({ store: ownedStoreName })}</button
 				>
 			{:else}

@@ -159,9 +159,19 @@
 				: m.account_sync_off()
 	);
 
+	/** A billing or store page; says so if it can't be opened. */
+	function openPage(url: string) {
+		openExternal(url).catch((err) =>
+			toast.show(
+				m.common_error({ message: err instanceof Error ? err.message : String(err) }),
+				'error'
+			)
+		);
+	}
+
 	/** RevenueCat's billing page: card, receipts, plan changes, cancel and renew. */
 	function manageBilling() {
-		if (sub?.managementUrl) void openExternal(sub.managementUrl);
+		if (sub?.managementUrl) openPage(sub.managementUrl);
 	}
 
 	const tierLabel = $derived(
@@ -225,7 +235,7 @@
 							>{m.upgrade_see_plans()}</button
 						>
 					{:else if store}
-						<button type="button" class="btn" onclick={() => openExternal(store.url)}
+						<button type="button" class="btn" onclick={() => openPage(store.url)}
 							>{m.account_manage_store({ store: store.name() })}</button
 						>
 					{:else if web}
