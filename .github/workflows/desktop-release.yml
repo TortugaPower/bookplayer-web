@@ -173,7 +173,7 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           shopt -s nullglob globstar
-          for f in src-tauri/target/**/release/bundle/{dmg/*.dmg,macos/*.app.tar.gz*,nsis/*-setup.exe*,msi/*.msi*,appimage/*.AppImage*,deb/*.deb}; do
+          for f in src-tauri/target/**/release/bundle/{dmg/*.dmg,macos/*.app.tar.gz*,nsis/*-setup.exe*,appimage/*.AppImage*}; do
             cp "$f" dist/
           done
           ls -la dist
@@ -268,8 +268,6 @@ jobs:
           latest() { aws s3 cp "dist/$1" "$dest/$2"; }
           latest "$(cd dist && ls *.dmg)" BookPlayer.dmg
           latest "$(cd dist && ls *-setup.exe)" BookPlayer-setup.exe
-          latest "$(cd dist && ls *.msi)" BookPlayer.msi
           latest "$(cd dist && ls *.AppImage)" BookPlayer.AppImage
-          latest "$(cd dist && ls *.deb)" BookPlayer.deb
           # 3. Last: installed apps start updating once this lands.
           aws s3 cp dist/latest.json "$dest/latest.json" --content-type application/json

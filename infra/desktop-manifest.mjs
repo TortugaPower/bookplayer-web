@@ -8,6 +8,8 @@
 //   <base-url>  where <dir> will be served, e.g. https://download.bookplayer.app/desktop/v0.2.0
 //
 // The macOS build is universal, so one archive serves both Mac architectures.
+// One installer per OS, and it is the one the updater installs: an app installed
+// another way (an MSI or a .deb) would look for its own kind and fall back to this one.
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
