@@ -2,8 +2,14 @@
 # holds the update signing key, so a moved tag must not change what runs next to it.
 #
 # Builds the desktop app for macOS, Windows and Linux and publishes it with its
-# update manifest. Runs for the same version tags as deploy.yml. A manual dispatch only
-# builds: a published version can't be taken back, so only a v* tag publishes.
+# update manifest. Runs only for the same version tags as deploy.yml: there is no manual
+# run, since a manual run uses the workflow file from its branch, which anyone who can push
+# could edit to print the signing keys.
+#
+# The safeguards that matter live in GitHub settings, where a branch can't change them:
+#   - the production environment only deploys from v* tags (Deployment branches and tags),
+#     so a job from a branch gets none of its secrets;
+#   - a tag ruleset limits who can create, move or delete v* tags.
 #
 # Files land in the DESKTOP_RELEASE_BUCKET bucket under desktop/, served at
 # https://download.bookplayer.app/desktop/ (that path skips the host's app-store redirect):
@@ -30,14 +36,13 @@ name: Desktop release
 on:
   push:
     tags: ['v*']
-  workflow_dispatch:
 
 concurrency:
   group: desktop-release
   cancel-in-progress: false
 
-# Read-only for every job. Only publish can get AWS credentials: build runs npm, cargo and,
-# on a manual run, a branch's code, none of which should be able to assume the deploy role.
+# Read-only for every job. Only publish can get AWS credentials: build runs npm packages and
+# cargo build scripts, none of which should be able to assume the deploy role.
 permissions:
   contents: read
 
@@ -98,9 +103,7 @@ jobs:
         # A release is always signed and notarized: the updater would hand an unsigned build to
         # every installed Mac, where Gatekeeper blocks it, and a published version can't be
         # replaced. So a missing Apple value stops the run before anything is built.
-        # Release tags only: a manual run builds a branch's code, which shouldn't see the keys,
-        # so it builds unsigned, and that build is never published.
-        if: runner.os == 'macOS' && startsWith(github.ref, 'refs/tags/v')
+        if: runner.os == 'macOS'
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -131,18 +134,10 @@ jobs:
 
       - name: Build
         # Updater files only here: a local `tauri build` has no signing key and must still work.
-        # Only release tags get the update signing key, which every installed app trusts: a
-        # manual run builds a branch's code (and its dependencies), so it builds without it.
-        run: |
-          if [ "$RELEASE" = true ]; then
-            npx tauri build ${{ matrix.args }} --config '{"bundle":{"createUpdaterArtifacts":true}}'
-          else
-            npx tauri build ${{ matrix.args }}
-          fi
+        run: npx tauri build ${{ matrix.args }} --config '{"bundle":{"createUpdaterArtifacts":true}}'
         env:
-          RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           # The same public values deploy.yml compiles into the web app.
           PUBLIC_API_BASE_URL: ${{ vars.PUBLIC_API_BASE_URL }}
           PUBLIC_WEB_APP_URL: ${{ vars.PUBLIC_WEB_APP_URL }}
@@ -197,8 +192,6 @@ jobs:
     permissions:
       contents: read
       id-token: write # required for OIDC
-    # Installed apps take whatever lands here within minutes, and it can't be replaced.
-    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment: production
     steps:
