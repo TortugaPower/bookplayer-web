@@ -6,6 +6,7 @@
  */
 import type { Update } from '@tauri-apps/plugin-updater';
 import { isTauri } from '$lib/core/platform';
+import { player } from '$lib/core/player/engine';
 
 export type UpdatePhase =
 	'idle' | 'checking' | 'current' | 'downloading' | 'ready' | 'installing' | 'error';
@@ -77,11 +78,13 @@ class UpdatesState {
 	/**
 	 * Install the downloaded version and start it. On Windows the installer
 	 * closes the app and opens the new one itself; elsewhere we relaunch.
+	 * Neither fires beforeunload, so stop the book and save where it is first.
 	 */
 	async install() {
 		if (!this.#update || this.phase !== 'ready') return;
 		this.phase = 'installing';
 		try {
+			await player.pause();
 			await this.#update.install();
 			const { relaunch } = await import('@tauri-apps/plugin-process');
 			await relaunch();

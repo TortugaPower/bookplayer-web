@@ -3,9 +3,11 @@ import type { DownloadEvent } from '@tauri-apps/plugin-updater';
 
 const check = vi.fn();
 const relaunch = vi.fn(async () => {});
+const pause = vi.fn(async () => {});
 vi.mock('@tauri-apps/plugin-updater', () => ({ check }));
 vi.mock('@tauri-apps/plugin-process', () => ({ relaunch }));
 vi.mock('@tauri-apps/api/app', () => ({ getVersion: async () => '0.1.2' }));
+vi.mock('$lib/core/player/engine', () => ({ player: { pause } }));
 
 const { updates } = await import('./updates.svelte');
 
@@ -36,6 +38,7 @@ afterEach(() => {
 	vi.restoreAllMocks();
 	check.mockReset();
 	relaunch.mockClear();
+	pause.mockClear();
 });
 
 describe('updates', () => {
@@ -69,6 +72,15 @@ describe('updates', () => {
 		await updates.install();
 		expect(u.install).toHaveBeenCalledOnce();
 		expect(relaunch).toHaveBeenCalledOnce();
+	});
+
+	it('pauses the book and saves its place before installing', async () => {
+		const u = fakeUpdate();
+		check.mockResolvedValue(u);
+		await updates.check();
+		await updates.install();
+		expect(pause).toHaveBeenCalledOnce();
+		expect(pause.mock.invocationCallOrder[0]).toBeLessThan(u.install.mock.invocationCallOrder[0]);
 	});
 
 	it('reports a failed check, and can check again', async () => {

@@ -1,5 +1,6 @@
 # Builds the desktop app for macOS, Windows and Linux and publishes it with its
-# update manifest. Runs for the same version tags as deploy.yml, or a manual dispatch.
+# update manifest. Runs for the same version tags as deploy.yml. A manual dispatch only
+# builds: a published version can't be taken back, so only a v* tag publishes.
 #
 # Files land in the DESKTOP_RELEASE_BUCKET bucket under desktop/, served at
 # https://download.bookplayer.app/desktop/ (that path skips the host's app-store redirect):
@@ -108,7 +109,9 @@ jobs:
             fi
           done
           {
-            echo "APPLE_CERTIFICATE=$APPLE_CERTIFICATE"
+            # The certificate may be base64 wrapped over several lines.
+            eof="EOF_$(openssl rand -hex 8)"
+            printf 'APPLE_CERTIFICATE<<%s\n%s\n%s\n' "$eof" "$APPLE_CERTIFICATE" "$eof"
             echo "APPLE_CERTIFICATE_PASSWORD=$APPLE_CERTIFICATE_PASSWORD"
             echo "APPLE_SIGNING_IDENTITY=$APPLE_SIGNING_IDENTITY"
             echo "APPLE_ID=$APPLE_ID"
@@ -148,6 +151,8 @@ jobs:
   publish:
     name: Publish
     needs: build
+    # Installed apps take whatever lands here within minutes, and it can't be replaced.
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment: production
     steps:
@@ -162,7 +167,7 @@ jobs:
           set -euo pipefail
           pkg="$(node -p "require('./package.json').version")"
           ref="${GITHUB_REF#refs/tags/}"
-          if [ "${GITHUB_REF}" != "${ref}" ] && [ "v${pkg}" != "${ref}" ]; then
+          if [ "v${pkg}" != "${ref}" ]; then
             echo "::error::Tag ${ref} does not match package.json version ${pkg}. Bump package.json, or retag."
             exit 1
           fi
