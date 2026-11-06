@@ -92,7 +92,8 @@ jobs:
       - name: macOS signing (when configured)
         # An empty APPLE_CERTIFICATE would make tauri try to import it and fail, so only
         # pass the Apple values on when they are all set. Unsigned, Gatekeeper blocks the app.
-        if: runner.os == 'macOS'
+        # Release tags only: a manual run builds a branch's code, which shouldn't see the keys.
+        if: runner.os == 'macOS' && startsWith(github.ref, 'refs/tags/v')
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -121,10 +122,18 @@ jobs:
 
       - name: Build
         # Updater files only here: a local `tauri build` has no signing key and must still work.
-        run: npx tauri build ${{ matrix.args }} --config '{"bundle":{"createUpdaterArtifacts":true}}'
+        # Only release tags get the update signing key, which every installed app trusts: a
+        # manual run builds a branch's code (and its dependencies), so it builds without it.
+        run: |
+          if [ "$RELEASE" = true ]; then
+            npx tauri build ${{ matrix.args }} --config '{"bundle":{"createUpdaterArtifacts":true}}'
+          else
+            npx tauri build ${{ matrix.args }}
+          fi
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
           # The same public values deploy.yml compiles into the web app.
           PUBLIC_API_BASE_URL: ${{ vars.PUBLIC_API_BASE_URL }}
           PUBLIC_WEB_APP_URL: ${{ vars.PUBLIC_WEB_APP_URL }}
@@ -200,11 +209,20 @@ jobs:
         run: |
           set -euo pipefail
           url="https://download.bookplayer.app/desktop/v$VERSION/BookPlayer.app.tar.gz.sig"
-          code="$(curl -s -o /dev/null -w '%{http_code}' "$url")"
-          if [ "$code" = 200 ]; then
-            echo "::error::v$VERSION is already published. Bump package.json and tag again."
-            exit 1
-          fi
+          # Go on only on a clear "not there": the private bucket answers 403 for a missing
+          # file. Anything else, a network error (000) or a 5xx included, stops the run.
+          code="$(curl -s -o /dev/null -w '%{http_code}' --retry 3 --retry-all-errors "$url" || true)"
+          case "$code" in
+            403 | 404) ;;
+            200)
+              echo "::error::v$VERSION is already published. Bump package.json and tag again."
+              exit 1
+              ;;
+            *)
+              echo "::error::Couldn't tell whether v$VERSION is published (HTTP $code). Run it again."
+              exit 1
+              ;;
+          esac
 
       - name: Upload
         env:
