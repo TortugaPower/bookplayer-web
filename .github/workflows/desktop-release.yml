@@ -1,3 +1,6 @@
+# Every `uses:` is pinned to a commit SHA (version in the trailing comment): the build job
+# holds the update signing key, so a moved tag must not change what runs next to it.
+#
 # Builds the desktop app for macOS, Windows and Linux and publishes it with its
 # update manifest. Runs for the same version tags as deploy.yml. A manual dispatch only
 # builds: a published version can't be taken back, so only a v* tag publishes.
@@ -65,15 +68,15 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: .nvmrc
           cache: npm
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           targets: ${{ matrix.rust-targets }}
-      - uses: swatinem/rust-cache@v2
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
       - name: Linux build dependencies
@@ -142,6 +145,29 @@ jobs:
           PUBLIC_APPLE_REDIRECT_URI: ${{ vars.PUBLIC_APPLE_REDIRECT_URI }}
           PUBLIC_REVENUECAT_API_KEY: ${{ vars.PUBLIC_REVENUECAT_API_KEY }}
 
+      - name: Verify what shipped
+        # As in deploy.yml: a missing variable doesn't fail the build, it ships as an empty
+        # string, and here the auto-updater would take it to every installed app.
+        run: |
+          set -euo pipefail
+          if [ -z "${PUBLIC_API_BASE_URL:-}" ]; then
+            echo "::error::PUBLIC_API_BASE_URL is empty, set it on the production environment"
+            exit 1
+          fi
+          for f in PUBLIC_API_BASE_URL PUBLIC_GOOGLE_CLIENT_ID PUBLIC_APPLE_CLIENT_ID; do
+            v="${!f:-}"
+            if [ -z "$v" ]; then
+              echo "::warning::$f is empty, so that feature ships off"
+              continue
+            fi
+            grep -rqF "$v" build/_app/immutable || { echo "::error::$f did not reach the bundle"; exit 1; }
+          done
+          echo "bundle complete"
+        env:
+          PUBLIC_API_BASE_URL: ${{ vars.PUBLIC_API_BASE_URL }}
+          PUBLIC_GOOGLE_CLIENT_ID: ${{ vars.PUBLIC_GOOGLE_CLIENT_ID }}
+          PUBLIC_APPLE_CLIENT_ID: ${{ vars.PUBLIC_APPLE_CLIENT_ID }}
+
       - name: Collect the release files
         run: |
           set -euo pipefail
@@ -151,7 +177,7 @@ jobs:
             cp "$f" dist/
           done
           ls -la dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: desktop-${{ matrix.name }}
           path: dist/*
@@ -165,8 +191,8 @@ jobs:
     runs-on: ubuntu-latest
     environment: production
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: .nvmrc
 
@@ -182,7 +208,7 @@ jobs:
           fi
           echo "version=${pkg}" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: desktop-*
           path: dist
@@ -196,7 +222,7 @@ jobs:
           BASE: https://download.bookplayer.app/desktop
 
       - name: Configure AWS credentials (OIDC)
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
           aws-region: us-east-1
