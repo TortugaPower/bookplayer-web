@@ -24,11 +24,13 @@ class UpdatesState {
 	/** Download progress from 0 to 1, when the server sends a size. */
 	progress = $state<number | null>(null);
 	error = $state<string | null>(null);
-	/** "Later" hides the prompt until the next version. */
+	/** "Later" hides the prompt until a newer version is downloaded. */
 	dismissed = $state(false);
 
 	#update: Update | null = null;
 	#started = false;
+	/** A check running behind a waiting update, which keeps `phase` at 'ready'. */
+	#checkingBehind = false;
 
 	/** Desktop only: read the version, then check now and then. Safe to call twice. */
 	start({ auto = true }: { auto?: boolean } = {}) {
@@ -42,10 +44,14 @@ class UpdatesState {
 		setInterval(() => void this.check(), CHECK_EVERY_MS);
 	}
 
-	/** Look for a newer version and download it. Nothing to do while one is on its way or waiting. */
+	/**
+	 * Look for a newer version and download it. While one waits for a restart,
+	 * keep looking: a later release replaces it without hiding the prompt.
+	 */
 	async check() {
 		if (!isTauri()) return;
-		if (['checking', 'downloading', 'ready', 'installing'].includes(this.phase)) return;
+		if (this.phase === 'ready') return this.#checkBehind();
+		if (['checking', 'downloading', 'installing'].includes(this.phase)) return;
 		this.phase = 'checking';
 		this.error = null;
 		try {
@@ -72,6 +78,37 @@ class UpdatesState {
 			this.phase = 'ready';
 		} catch (err) {
 			this.#fail(err);
+		}
+	}
+
+	/**
+	 * A version is downloaded and waiting. Fetch a newer one quietly and swap it
+	 * in, unless the user has started installing meanwhile. A failure here keeps
+	 * the waiting version: it is still good to install.
+	 */
+	async #checkBehind() {
+		if (this.#checkingBehind) return;
+		this.#checkingBehind = true;
+		let update: Update | null = null;
+		try {
+			const { check } = await import('@tauri-apps/plugin-updater');
+			update = await check();
+			if (!update || update.version === this.version) return;
+			await update.download();
+			if (this.phase !== 'ready') return;
+			const old = this.#update;
+			this.#update = update;
+			update = null;
+			this.version = this.#update.version;
+			this.progress = 1;
+			this.dismissed = false;
+			void old?.close().catch(() => {});
+		} catch (err) {
+			console.warn('Checking for a newer update failed', err);
+		} finally {
+			// Not swapped in (same version, failed, or installing): let it go.
+			void update?.close().catch(() => {});
+			this.#checkingBehind = false;
 		}
 	}
 

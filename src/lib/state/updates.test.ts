@@ -15,13 +15,14 @@ const { updates } = await import('./updates.svelte');
 function fakeUpdate(version = '0.2.0') {
 	return {
 		version,
-		download: vi.fn(async (on: (e: DownloadEvent) => void) => {
-			on({ event: 'Started', data: { contentLength: 100 } });
-			on({ event: 'Progress', data: { chunkLength: 40 } });
-			on({ event: 'Progress', data: { chunkLength: 60 } });
-			on({ event: 'Finished' });
+		download: vi.fn(async (on?: (e: DownloadEvent) => void) => {
+			on?.({ event: 'Started', data: { contentLength: 100 } });
+			on?.({ event: 'Progress', data: { chunkLength: 40 } });
+			on?.({ event: 'Progress', data: { chunkLength: 60 } });
+			on?.({ event: 'Finished' });
 		}),
-		install: vi.fn(async () => {})
+		install: vi.fn(async () => {}),
+		close: vi.fn(async () => {})
 	};
 }
 
@@ -32,6 +33,7 @@ beforeEach(() => {
 	updates.version = null;
 	updates.progress = null;
 	updates.error = null;
+	updates.dismissed = false;
 });
 afterEach(() => {
 	vi.unstubAllGlobals();
@@ -58,11 +60,64 @@ describe('updates', () => {
 		expect(u.install).not.toHaveBeenCalled();
 	});
 
-	it('does not check again while a version is waiting', async () => {
-		check.mockResolvedValue(fakeUpdate());
+	it('keeps the waiting version when nothing newer is out', async () => {
+		const first = fakeUpdate('0.2.0');
+		check.mockResolvedValue(first);
 		await updates.check();
+		const same = fakeUpdate('0.2.0');
+		check.mockResolvedValue(same);
 		await updates.check();
-		expect(check).toHaveBeenCalledTimes(1);
+		expect(same.download).not.toHaveBeenCalled();
+		expect(same.close).toHaveBeenCalledOnce();
+		await updates.install();
+		expect(first.install).toHaveBeenCalledOnce();
+	});
+
+	it('swaps in a newer version while one waits, and shows the prompt again', async () => {
+		const first = fakeUpdate('0.2.0');
+		check.mockResolvedValue(first);
+		await updates.check();
+		updates.dismiss();
+		const newer = fakeUpdate('0.2.1');
+		check.mockResolvedValue(newer);
+		await updates.check();
+		expect(updates.phase).toBe('ready');
+		expect(updates.version).toBe('0.2.1');
+		expect(updates.dismissed).toBe(false);
+		expect(first.close).toHaveBeenCalledOnce();
+		await updates.install();
+		expect(newer.install).toHaveBeenCalledOnce();
+		expect(first.install).not.toHaveBeenCalled();
+	});
+
+	it('keeps the waiting version when looking for a newer one fails', async () => {
+		const first = fakeUpdate('0.2.0');
+		check.mockResolvedValue(first);
+		await updates.check();
+		check.mockRejectedValueOnce(new Error('offline'));
+		await updates.check();
+		expect(updates.phase).toBe('ready');
+		expect(updates.version).toBe('0.2.0');
+		await updates.install();
+		expect(first.install).toHaveBeenCalledOnce();
+	});
+
+	it('does not swap once installing has started', async () => {
+		const first = fakeUpdate('0.2.0');
+		check.mockResolvedValue(first);
+		await updates.check();
+		const newer = fakeUpdate('0.2.1');
+		let finish!: () => void;
+		newer.download = vi.fn(() => new Promise<void>((r) => (finish = r)));
+		check.mockResolvedValue(newer);
+		const behind = updates.check();
+		await vi.waitFor(() => expect(newer.download).toHaveBeenCalled());
+		const installing = updates.install();
+		finish();
+		await Promise.all([behind, installing]);
+		expect(first.install).toHaveBeenCalledOnce();
+		expect(newer.close).toHaveBeenCalledOnce();
+		expect(updates.version).toBe('0.2.0');
 	});
 
 	it('installs and relaunches on request', async () => {
