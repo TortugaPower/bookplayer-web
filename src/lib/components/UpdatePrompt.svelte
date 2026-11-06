@@ -1,5 +1,6 @@
 <script lang="ts">
 	import Icon from './Icon.svelte';
+	import { toast } from './toast.svelte';
 	import { updates } from '$lib/state/updates.svelte';
 	import { m } from '$lib/paraglide/messages';
 
@@ -8,6 +9,14 @@
 	const shown = $derived(
 		(updates.phase === 'ready' && !updates.dismissed) || updates.phase === 'installing'
 	);
+
+	/** A failed install hides the card, so say what happened. */
+	async function restart() {
+		await updates.install();
+		if (updates.phase === 'error') {
+			toast.show(m.update_failed({ message: updates.error ?? '' }), 'error');
+		}
+	}
 </script>
 
 <!-- Always in the page, so screen readers hear it appear. -->
@@ -30,7 +39,7 @@
 					type="button"
 					class="btn primary"
 					disabled={updates.phase === 'installing'}
-					onclick={() => updates.install()}
+					onclick={restart}
 					>{updates.phase === 'installing' ? m.update_installing() : m.update_restart()}</button
 				>
 			</div>
