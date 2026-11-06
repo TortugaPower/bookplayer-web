@@ -6,6 +6,9 @@
 	import Icon from '$lib/components/Icon.svelte';
 	import PlayerBar from '$lib/components/PlayerBar.svelte';
 	import Toasts from '$lib/components/Toasts.svelte';
+	import UpdatePrompt from '$lib/components/UpdatePrompt.svelte';
+	import { updates } from '$lib/state/updates.svelte';
+	import { dev } from '$app/environment';
 	import VideoPanel from '$lib/components/VideoPanel.svelte';
 	import { video } from '$lib/state/video.svelte';
 	import { session } from '$lib/state/session.svelte';
@@ -61,6 +64,8 @@
 				() => toast.show(m.desktop_rejected(), 'error')
 			);
 			initSync();
+			// Desktop: look for a new version now and then (not in `tauri dev`).
+			updates.start({ auto: !dev });
 			void repo.purgeAutomaticMarkers();
 			void getFiles().then((f) => f.requestPersistence());
 			const last = settings.value.last_item_uuid;
@@ -157,6 +162,7 @@
 {/if}
 <PlayerBar />
 <VideoPanel />
+<UpdatePrompt />
 <Toasts />
 <!-- The player's media element parks here when no surface shows it. Off-screen, never display:none, so playback continues. -->
 <div id="media-stash" class="media-stash" aria-hidden="true"></div>
