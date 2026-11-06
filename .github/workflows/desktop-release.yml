@@ -36,9 +36,10 @@ concurrency:
   group: desktop-release
   cancel-in-progress: false
 
+# Read-only for every job. Only publish can get AWS credentials: build runs npm, cargo and,
+# on a manual run, a branch's code, none of which should be able to assume the deploy role.
 permissions:
   contents: read
-  id-token: write # required for OIDC
 
 jobs:
   check:
@@ -191,6 +192,9 @@ jobs:
   publish:
     name: Publish
     needs: build
+    permissions:
+      contents: read
+      id-token: write # required for OIDC
     # Installed apps take whatever lands here within minutes, and it can't be replaced.
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
