@@ -36,9 +36,11 @@ class UpdatesState {
 	start({ auto = true }: { auto?: boolean } = {}) {
 		if (!isTauri() || this.#started) return;
 		this.#started = true;
-		void import('@tauri-apps/api/app').then(async ({ getVersion }) => {
-			this.current = await getVersion();
-		});
+		void import('@tauri-apps/api/app')
+			.then(async ({ getVersion }) => {
+				this.current = await getVersion();
+			})
+			.catch((err) => console.warn('Reading the app version failed', err));
 		if (!auto) return;
 		setTimeout(() => void this.check(), FIRST_CHECK_MS);
 		setInterval(() => void this.check(), CHECK_EVERY_MS);

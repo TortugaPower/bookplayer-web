@@ -178,10 +178,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          shopt -s nullglob globstar
-          for f in src-tauri/target/**/release/bundle/{dmg/*.dmg,macos/*.app.tar.gz*,nsis/*-setup.exe*,appimage/*.AppImage*}; do
-            cp "$f" dist/
-          done
+          # find, not a ** glob: that needs bash 4, and macOS runners may have bash 3.2.
+          # target/release on Windows and Linux, target/universal-apple-darwin/release on macOS.
+          find src-tauri/target -path '*/release/bundle/*' -type f \( \
+            -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.app.tar.gz.sig' \
+            -o -name '*-setup.exe' -o -name '*-setup.exe.sig' \
+            -o -name '*.AppImage' -o -name '*.AppImage.sig' \) -exec cp {} dist/ \;
           ls -la dist
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

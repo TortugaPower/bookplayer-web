@@ -10,10 +10,32 @@
 		(updates.phase === 'ready' && !updates.dismissed) || updates.phase === 'installing'
 	);
 
+	let card = $state<HTMLElement>();
+	/** Where keyboard focus was before it moved into the card. */
+	let cameFrom: HTMLElement | null = null;
+
+	function onFocusIn(e: FocusEvent) {
+		const from = e.relatedTarget;
+		if (from instanceof HTMLElement && !card?.contains(from)) cameFrom = from;
+	}
+
+	/** The card is going away: if focus is in it, send it back where it came from. */
+	function giveFocusBack() {
+		if (!card?.contains(document.activeElement)) return;
+		if (cameFrom?.isConnected) cameFrom.focus();
+		cameFrom = null;
+	}
+
+	function later() {
+		giveFocusBack();
+		updates.dismiss();
+	}
+
 	/** A failed install hides the card, so say what happened. */
 	async function restart() {
 		await updates.install();
 		if (updates.phase === 'error') {
+			giveFocusBack();
 			toast.show(m.update_failed({ message: updates.error ?? '' }), 'error');
 		}
 	}
@@ -22,18 +44,15 @@
 <!-- Always in the page, so screen readers hear it appear. -->
 <div class="anchor" aria-live="polite">
 	{#if shown}
-		<section class="prompt" aria-labelledby={titleId}>
+		<section class="prompt" aria-labelledby={titleId} bind:this={card} onfocusin={onFocusIn}>
 			<span class="badge" aria-hidden="true"><Icon name="download" size={20} /></span>
 			<div class="text">
 				<h2 id={titleId}>{m.update_ready_title()}</h2>
 				<p>{m.update_ready_body({ version: updates.version ?? '' })}</p>
 			</div>
 			<div class="actions">
-				<button
-					type="button"
-					class="btn"
-					disabled={updates.phase === 'installing'}
-					onclick={() => updates.dismiss()}>{m.update_later()}</button
+				<button type="button" class="btn" disabled={updates.phase === 'installing'} onclick={later}
+					>{m.update_later()}</button
 				>
 				<button
 					type="button"
