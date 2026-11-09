@@ -31,11 +31,16 @@
 		updates.dismiss();
 	}
 
-	/** A failed install hides the card, so say what happened. */
+	/**
+	 * A failed install hides the card, so say what happened. Where focus goes back
+	 * to is read first: by the time install() returns, the card is already gone.
+	 */
 	async function restart() {
+		const back = card?.contains(document.activeElement) ? cameFrom : null;
 		await updates.install();
 		if (updates.phase === 'error') {
-			giveFocusBack();
+			if (back?.isConnected) back.focus();
+			cameFrom = null;
 			toast.show(m.update_failed({ message: updates.error ?? '' }), 'error');
 		}
 	}

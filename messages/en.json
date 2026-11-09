@@ -184,8 +184,6 @@
 	"settings_skip_hint": "Adjust the amount skipped when using the buttons in the player or the system media controls.",
 	"settings_smart_rewind_desc": "Rewind a little after a pause, up to {limit} seconds",
 	"settings_boost_desc": "Enhances the volume. Use with caution and care for your hearing",
-	"settings_about": "About",
-	"settings_version": "Version {version}",
 	"update_check": "Check for updates",
 	"update_checking": "Checking for updates…",
 	"update_current": "BookPlayer is up to date.",

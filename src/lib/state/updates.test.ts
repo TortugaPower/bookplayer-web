@@ -133,9 +133,16 @@ describe('updates', () => {
 		const u = fakeUpdate();
 		check.mockResolvedValue(u);
 		await updates.check();
-		await updates.install();
+		// Held open: install() must wait for the save, not just call pause first.
+		let saved!: () => void;
+		pause.mockImplementationOnce(() => new Promise<void>((resolve) => (saved = resolve)));
+		const installing = updates.install();
+		await Promise.resolve();
 		expect(pause).toHaveBeenCalledOnce();
-		expect(pause.mock.invocationCallOrder[0]).toBeLessThan(u.install.mock.invocationCallOrder[0]);
+		expect(u.install).not.toHaveBeenCalled();
+		saved();
+		await installing;
+		expect(u.install).toHaveBeenCalledOnce();
 	});
 
 	it('reports a failed check, and can check again', async () => {

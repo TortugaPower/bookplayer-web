@@ -6,10 +6,11 @@
 # run, since a manual run uses the workflow file from its branch, which anyone who can push
 # could edit to print the signing keys.
 #
-# The safeguards that matter live in GitHub settings, where a branch can't change them:
-#   - the production environment only deploys from v* tags (Deployment branches and tags),
-#     so a job from a branch gets none of its secrets;
-#   - a tag ruleset limits who can create, move or delete v* tags.
+# What guards the secrets lives in GitHub settings, where a branch can't change them:
+#   - the production environment deploys only from v* tags (Deployment branches and tags,
+#     with no branch listed), so a job from a branch gets none of its secrets;
+#   - anyone with write access can push a v* tag, so write access is the real gate: tag
+#     rulesets need GitHub Pro or a public repository, which this one isn't.
 #
 # Files land in the DESKTOP_RELEASE_BUCKET bucket under desktop/, served at
 # https://download.bookplayer.app/desktop/ (that path skips the host's app-store redirect):
@@ -23,10 +24,8 @@
 # version that is already up stops the run. Files without Cache-Control are cached 5 minutes,
 # so a release reaches everyone within 5 minutes of latest.json landing.
 #
-# Variables (production environment):
-#   DESKTOP_RELEASE_BUCKET                                          the releases bucket's name
-#
 # Secrets (production environment):
+#   DESKTOP_RELEASE_BUCKET                                          the releases bucket's name
 #   TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD   update signing (required)
 #   APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY,
 #   APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID                         macOS signing and notarization
@@ -256,12 +255,12 @@ jobs:
 
       - name: Upload
         env:
-          BUCKET: ${{ vars.DESKTOP_RELEASE_BUCKET }}
+          BUCKET: ${{ secrets.DESKTOP_RELEASE_BUCKET }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
           if [ -z "$BUCKET" ]; then
-            echo "::error::Set the DESKTOP_RELEASE_BUCKET variable in the production environment"
+            echo "::error::Set the DESKTOP_RELEASE_BUCKET secret in the production environment"
             exit 1
           fi
           dest="s3://$BUCKET/desktop"
