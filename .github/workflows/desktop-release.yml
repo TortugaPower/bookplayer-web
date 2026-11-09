@@ -98,10 +98,11 @@ jobs:
             exit 1
           fi
 
-      - name: macOS signing
+      - name: macOS signing is set up
         # A release is always signed and notarized: the updater would hand an unsigned build to
         # every installed Mac, where Gatekeeper blocks it, and a published version can't be
-        # replaced. So a missing Apple value stops the run before anything is built.
+        # replaced. So a missing Apple value stops the run before anything is built. The values
+        # themselves reach only the Build step.
         if: runner.os == 'macOS'
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -120,16 +121,6 @@ jobs:
             echo "::error::Set ${missing[*]} on the production environment: a release can't ship an unsigned Mac app"
             exit 1
           fi
-          {
-            # The certificate may be base64 wrapped over several lines.
-            eof="EOF_$(openssl rand -hex 8)"
-            printf 'APPLE_CERTIFICATE<<%s\n%s\n%s\n' "$eof" "$APPLE_CERTIFICATE" "$eof"
-            echo "APPLE_CERTIFICATE_PASSWORD=$APPLE_CERTIFICATE_PASSWORD"
-            echo "APPLE_SIGNING_IDENTITY=$APPLE_SIGNING_IDENTITY"
-            echo "APPLE_ID=$APPLE_ID"
-            echo "APPLE_PASSWORD=$APPLE_PASSWORD"
-            echo "APPLE_TEAM_ID=$APPLE_TEAM_ID"
-          } >> "$GITHUB_ENV"
 
       - name: Build
         # Updater files only here: a local `tauri build` has no signing key and must still work.
@@ -137,6 +128,13 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # Mac signing and notarization, for this step only and only on the Mac runner.
+          APPLE_CERTIFICATE: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
           # The same public values deploy.yml compiles into the web app.
           PUBLIC_API_BASE_URL: ${{ vars.PUBLIC_API_BASE_URL }}
           PUBLIC_WEB_APP_URL: ${{ vars.PUBLIC_WEB_APP_URL }}
