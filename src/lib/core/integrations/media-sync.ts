@@ -135,7 +135,7 @@ export async function streamBooks(c: Connection, books: ServerBook[]): Promise<S
 			await repo.putChapters(id, [syntheticChapter(id, item.title, item.duration)]);
 			const cover = await fetchCover(c, b);
 			if (cover) await repo.putArtwork(id, cover);
-			// Registered first: the server rejects a link to a book it doesn't have.
+			// Registered first: the server silently drops a link to a book it doesn't have.
 			await queueUploadMetadata(item, { withArtwork: !!cover });
 			await saveResource({
 				libraryItemUuid: id,

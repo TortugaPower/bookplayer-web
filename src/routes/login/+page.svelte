@@ -74,13 +74,13 @@
 	async function afterSignIn() {
 		if (handoffState) await handOff();
 		// eslint-disable-next-line svelte/no-navigation-without-resolve -- nextPath is a same-origin path
-		else await goto(nextPath ?? resolve('/library'));
+		else await goto(nextPath ?? resolve('/library'), { replaceState: true });
 	}
 
 	async function openBrowser() {
 		error = null;
 		try {
-			await startBrowserSignIn();
+			await startBrowserSignIn(nextPath);
 			waiting = true;
 		} catch (err) {
 			error = m.login_error({ message: err instanceof Error ? err.message : String(err) });

@@ -72,6 +72,15 @@
 	}
 
 	async function deleteAccount() {
+		// Deleting the account doesn't reach RevenueCat, so a web subscription
+		// would keep renewing, and this page is the only way to its billing page.
+		const account = session.account;
+		const plan =
+			sub ?? (account ? await currentSubscription(account.revenuecatId ?? account.id) : null);
+		if (plan?.willRenew && isWebPurchase(plan)) {
+			alert(m.account_delete_cancel_first());
+			return;
+		}
 		if (!confirm(m.account_delete_confirm())) return;
 		busy = true;
 		try {

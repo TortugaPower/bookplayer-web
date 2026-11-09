@@ -3,12 +3,15 @@ import { ApiError } from '../api/client';
 import { ItemType, Tier, type LibraryItem, type SyncTask } from '../types';
 
 // The server, the local library and the outbox, faked.
-let putExternal: () => Promise<unknown>;
-const items = new Map<string, LibraryItem>();
-const links = new Set<string>();
-let account = { id: 'a1', email: 'a@b.c', tier: Tier.PRO, revenuecatId: null };
+let putExternal: (body: unknown) => Promise<unknown>;
+/** Uuids the server has never seen, active or deleted. */
+let unknownToServer: string[] = [];
+const statusCalls: string[][] = [];
+let serverKeys: string[] = [];
+let locals: LibraryItem[] = [];
+let resources: { libraryItemUuid: string; providerName: string; syncStatus: string }[] = [];
+const account = { id: 'a1', email: 'a@b.c', tier: Tier.PRO, revenuecatId: null };
 const enqueued: string[] = [];
-const resourceUploads: string[] = [];
 let handler: (task: SyncTask) => Promise<void>;
 
 vi.mock('$env/static/public', () => ({
@@ -17,7 +20,15 @@ vi.mock('$env/static/public', () => ({
 	PUBLIC_REVENUECAT_API_KEY: ''
 }));
 vi.mock('../api/library', () => ({
-	libraryApi: { putExternal: () => putExternal() },
+	libraryApi: {
+		putExternal: (body: unknown) => putExternal(body),
+		keys: async () => serverKeys,
+		contents: async () => ({ content: [] }),
+		status: async (uuids: string[]) => {
+			statusCalls.push(uuids);
+			return { unknown: uuids.filter((u) => unknownToServer.includes(u)), unsynced: [] };
+		}
+	},
 	preferencesApi: {}
 }));
 vi.mock('../auth/session', () => ({ loadAccount: async () => account }));
@@ -30,14 +41,17 @@ vi.mock('../settings', () => ({
 	sortKeyFor: vi.fn()
 }));
 vi.mock('../integrations/external', () => ({
-	allResources: async () => [],
-	getResource: async (uuid: string, provider: string) =>
-		links.has(`${uuid}:${provider}`) ? { libraryItemUuid: uuid, providerName: provider } : null,
+	allResources: async () => resources,
 	mergeResourcesFromWire: vi.fn(),
 	queueResourceUpload: async (r: { libraryItemUuid: string }) =>
-		void resourceUploads.push(r.libraryItemUuid)
+		void enqueued.push(`upload_external_resource:${r.libraryItemUuid}`)
 }));
-vi.mock('../library/repository', () => ({ getItem: async (uuid: string) => items.get(uuid) }));
+vi.mock('../library/repository', () => ({
+	allItems: async () => locals,
+	putItems: async () => {},
+	childrenOf: async () => [],
+	rollupPath: async () => {}
+}));
 vi.mock('../library/audio', () => ({ audioRead: vi.fn() }));
 vi.mock('./multipart', () => ({ runUpload: vi.fn() }));
 vi.mock('./outbox', async (actual) => ({
@@ -49,73 +63,76 @@ vi.mock('./outbox', async (actual) => ({
 }));
 
 const { initSync } = await import('./engine');
-const { ParkedError } = await import('./outbox');
 initSync();
 
-const linkTask = (uuid: string) =>
-	({
-		id: 't',
-		jobType: 'upload_external_resource',
-		payload: { uuid, providerName: 'jellyfin', providerId: 'j1' }
-	}) as unknown as SyncTask;
-const missing = () => Promise.reject(new ApiError(404, 'item_not_found', 'no item', null));
+const task = (jobType: string, payload: Record<string, unknown> = {}) =>
+	({ id: 't', jobType, payload }) as unknown as SyncTask;
 
-let n = 0;
-/** A fresh book with a Jellyfin link, so tests don't share the once-per-session memory. */
-function book(): string {
-	const uuid = `book-${++n}`;
-	items.set(uuid, { uuid, type: ItemType.BOOK, hasLocalFile: false } as LibraryItem);
-	links.add(`${uuid}:jellyfin`);
-	return uuid;
-}
+const book = (uuid: string, hasLocalFile = false) =>
+	({ uuid, relativePath: `${uuid}.m4b`, type: ItemType.BOOK, hasLocalFile }) as LibraryItem;
+const streamedLink = (uuid: string) => ({
+	libraryItemUuid: uuid,
+	providerName: 'jellyfin',
+	syncStatus: 'stream'
+});
 
 beforeEach(() => {
 	enqueued.length = 0;
-	resourceUploads.length = 0;
-	account = { ...account, id: 'a1' };
+	statusCalls.length = 0;
+	unknownToServer = [];
+	serverKeys = [];
+	locals = [];
+	resources = [];
 	putExternal = async () => ({});
 });
 
-describe('link upload when the server lacks the book', () => {
-	it('re-registers the book, then queues the link again behind it', async () => {
-		const uuid = book();
-		putExternal = missing;
-		await handler(linkTask(uuid));
-		expect(enqueued).toEqual([`upload_metadata:${uuid}`]);
-		expect(resourceUploads).toEqual([uuid]);
+describe('first sync of streamed books', () => {
+	it('registers a streamed book the server has never seen', async () => {
+		locals = [book('s1')];
+		resources = [streamedLink('s1')];
+		unknownToServer = ['s1'];
+		await handler(task('sync_identifiers'));
+		expect(enqueued).toContain('upload_metadata:s1');
 	});
 
-	it('parks the link on a second miss', async () => {
-		const uuid = book();
-		putExternal = missing;
-		await handler(linkTask(uuid));
-		await expect(handler(linkTask(uuid))).rejects.toBeInstanceOf(ParkedError);
-		expect(enqueued).toHaveLength(1);
+	it('leaves alone a streamed book the server knows, deleted elsewhere included', async () => {
+		locals = [book('s1')];
+		resources = [streamedLink('s1')];
+		await handler(task('sync_identifiers'));
+		expect(statusCalls).toEqual([['s1']]);
+		expect(enqueued).not.toContain('upload_metadata:s1');
 	});
 
-	it('tries again for another account', async () => {
-		const uuid = book();
-		putExternal = missing;
-		await handler(linkTask(uuid));
-		account = { ...account, id: 'a2' };
-		await handler(linkTask(uuid));
-		expect(enqueued).toEqual([`upload_metadata:${uuid}`, `upload_metadata:${uuid}`]);
+	it('asks only about streamed books, and not at all without any', async () => {
+		locals = [book('local', true), book('cloud-copy')];
+		await handler(task('sync_identifiers'));
+		expect(statusCalls).toEqual([]);
+		expect(enqueued).toEqual(['upload_metadata:local']);
 	});
 
-	it('drops the link when the book or the link is gone', async () => {
-		putExternal = missing;
-		await handler(linkTask('not-here'));
-		const uuid = book();
-		links.delete(`${uuid}:jellyfin`);
-		await handler(linkTask(uuid));
-		expect(enqueued).toEqual([]);
-		expect(resourceUploads).toEqual([]);
+	it('still registers books with a file that /keys lacks', async () => {
+		locals = [book('local', true), book('there', true), book('s1')];
+		resources = [streamedLink('s1')];
+		serverKeys = ['there.m4b'];
+		await handler(task('sync_identifiers'));
+		expect(statusCalls).toEqual([['s1']]);
+		expect(enqueued.filter((e) => e.startsWith('upload_metadata'))).toEqual([
+			'upload_metadata:local'
+		]);
+	});
+});
+
+describe('link upload', () => {
+	it('sends the link as is', async () => {
+		const sent: unknown[] = [];
+		putExternal = async (body) => void sent.push(body);
+		const payload = { uuid: 'b1', providerName: 'jellyfin', providerId: 'j1' };
+		await handler(task('upload_external_resource', payload));
+		expect(sent).toEqual([payload]);
 	});
 
-	it('rethrows any other error', async () => {
-		const uuid = book();
+	it('lets a failure through so the outbox retries', async () => {
 		putExternal = () => Promise.reject(new ApiError(500, null, 'boom', null));
-		await expect(handler(linkTask(uuid))).rejects.toThrow('boom');
-		expect(enqueued).toEqual([]);
+		await expect(handler(task('upload_external_resource', { uuid: 'b1' }))).rejects.toThrow('boom');
 	});
 });

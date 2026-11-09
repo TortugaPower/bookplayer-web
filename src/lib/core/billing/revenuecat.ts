@@ -217,9 +217,23 @@ export async function loadTips(appUserId: string | null): Promise<Tip[]> {
 }
 
 /**
+ * Apple's Hide My Email relay only forwards mail from sender domains registered
+ * on our developer account, and RevenueCat's isn't, so receipts sent there
+ * would never arrive.
+ */
+export function isAppleRelay(email: string): boolean {
+	return email.trim().toLowerCase().endsWith('@privaterelay.appleid.com');
+}
+
+/**
  * Buy a package: RevenueCat's checkout sheet over the page. Signed in, it
- * buys for the account, and the email is filled in. Resolves with the
+ * buys for the account, and the email is filled in, except an Apple relay
+ * address: the buyer types where receipts should go. Resolves with the
  * customer's entitlements after the purchase, or null if they closed it.
+ *
+ * RevenueCat's success page is skipped: closing it (its X, or Back) goes
+ * through the same handler as a cancel, so a paid purchase would read as
+ * closed. Our own dialogs thank and welcome the buyer instead.
  */
 export async function buy(
 	rcPackage: Package,
@@ -230,8 +244,9 @@ export async function buy(
 	try {
 		const { customerInfo } = await p.purchase({
 			rcPackage,
-			customerEmail: buyer?.email,
-			selectedLocale: navigator.language
+			customerEmail: buyer && !isAppleRelay(buyer.email) ? buyer.email : undefined,
+			selectedLocale: navigator.language,
+			skipSuccessPage: true
 		});
 		return entitlementsOf(customerInfo);
 	} catch (err) {

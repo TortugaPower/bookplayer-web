@@ -279,6 +279,23 @@ describe('buy', () => {
 		expect(p.purchase).toHaveBeenCalledWith(expect.objectContaining({ customerEmail: 'a@b.c' }));
 	});
 
+	it('skips RevenueCat’s success page, whose close reads as a cancel', async () => {
+		const p = await purchase();
+		p.purchase.mockResolvedValue({ customerInfo: info() });
+		await rc.buy(pkg('pro_yearly', '$1'), null);
+		expect(p.purchase).toHaveBeenCalledWith(expect.objectContaining({ skipSuccessPage: true }));
+	});
+
+	it('lets an Apple relay buyer type their own email', async () => {
+		const p = await purchase();
+		p.purchase.mockResolvedValue({ customerInfo: info() });
+		await rc.buy(pkg('pro_yearly', '$1'), {
+			appUserId: 'a',
+			email: 'x1y2@PrivateRelay.AppleID.com'
+		});
+		expect(p.purchase.mock.calls.at(-1)?.[0].customerEmail).toBeUndefined();
+	});
+
 	it('is null when the buyer closes the checkout', async () => {
 		const p = await purchase();
 		p.purchase.mockRejectedValue(new sdk.PurchasesError(1));

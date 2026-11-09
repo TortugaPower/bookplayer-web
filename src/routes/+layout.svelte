@@ -23,7 +23,6 @@
 	import { getFiles } from '$lib/core/storage/files';
 	import { getLocale, setLocale } from '$lib/paraglide/runtime';
 	import { applyPalette, usableTheme } from '$lib/core/themes';
-	import { can } from '$lib/core/auth/tier';
 	import { m } from '$lib/paraglide/messages';
 	import AppIcon from '$lib/components/AppIcon.svelte';
 	import NowPlaying from '$lib/components/NowPlaying.svelte';
@@ -41,7 +40,7 @@
 		const s = settings.value;
 		const mq = window.matchMedia('(prefers-color-scheme: dark)');
 		const apply = () => {
-			const theme = usableTheme(s.app_theme, can.themes(session.tier));
+			const theme = usableTheme(s.app_theme, session.themesUnlocked);
 			const dark = s.theme_use_system_mode ? mq.matches : s.theme_use_dark_variant;
 			applyPalette(dark ? theme.dark : theme.light, dark);
 		};
@@ -61,9 +60,12 @@
 			video.init();
 			// Desktop app: a session handed back from the browser sign-in.
 			stopHandoff = await listenForHandoff(
-				async (p) => {
+				async (p, next) => {
 					await auth.completeHandoff(p);
-					await goto(resolve('/library'));
+					// Back to where sign-in was headed (a plan picked in the upgrade dialog),
+					// replacing the login page so Back doesn't return to it.
+					// eslint-disable-next-line svelte/no-navigation-without-resolve -- next is a same-origin path from the login page
+					await goto(next ?? resolve('/library'), { replaceState: true });
 				},
 				() => toast.show(m.desktop_rejected(), 'error')
 			);

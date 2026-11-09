@@ -8,25 +8,27 @@ import {
 	consumeHandoffState,
 	newHandoffState,
 	parseHandoffUrl,
+	takeHandoffNext,
 	webLoginUrl,
 	type HandoffPayload
 } from './handoff';
 
 export const browserSignInConfigured = !!PUBLIC_WEB_APP_URL;
 
-export async function startBrowserSignIn(): Promise<void> {
+/** `next`: the same-origin path to open here once the browser hands the session back. */
+export async function startBrowserSignIn(next: string | null = null): Promise<void> {
 	if (!browserSignInConfigured) throw new Error('PUBLIC_WEB_APP_URL is not set');
 	const { openUrl } = await import('@tauri-apps/plugin-opener');
-	await openUrl(webLoginUrl(PUBLIC_WEB_APP_URL, newHandoffState()));
+	await openUrl(webLoginUrl(PUBLIC_WEB_APP_URL, newHandoffState(next)));
 }
 
 /**
  * Deliver every valid handoff link to `onSession`: those arriving while the
  * app runs, and the one that launched it. Links with a state this app did
- * not issue are dropped.
+ * not issue are dropped. `next` is where the sign-in was headed, if anywhere.
  */
 export async function listenForHandoff(
-	onSession: (p: HandoffPayload) => void,
+	onSession: (p: HandoffPayload, next: string | null) => void,
 	onRejected?: () => void
 ): Promise<() => void> {
 	if (!isTauri()) return () => undefined;
@@ -35,7 +37,7 @@ export async function listenForHandoff(
 		for (const u of urls ?? []) {
 			const p = parseHandoffUrl(u);
 			if (!p) continue;
-			if (consumeHandoffState(p.state)) onSession(p);
+			if (consumeHandoffState(p.state)) onSession(p, takeHandoffNext());
 			else onRejected?.();
 		}
 	};

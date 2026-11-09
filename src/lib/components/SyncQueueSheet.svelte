@@ -24,6 +24,8 @@
 	let rows = $state<Row[]>([]);
 	let states = $state<Record<QueueKey, QueueState>>(queueStates());
 	let lastSync = $state<number | null>(null);
+	/** Tasks whose error is shown in full: tapped open, as touch screens have no tooltip. */
+	let expanded = $state<Record<string, boolean>>({});
 
 	const jobLabel: Record<JobType, () => string> = {
 		sync_identifiers: m.job_sync_identifiers,
@@ -197,9 +199,16 @@
 										<div class="error">{m.queue_parked()}</div>
 									{/if}
 									{#if row.task.errorMessage}
-										<div class="error wrap-2" title={row.task.errorMessage}>
+										<button
+											type="button"
+											class="error wrap-2"
+											class:open={expanded[row.task.id]}
+											aria-expanded={!!expanded[row.task.id]}
+											title={row.task.errorMessage}
+											onclick={() => (expanded[row.task.id] = !expanded[row.task.id])}
+										>
 											{m.queue_attempts({ count: row.task.attempts })} · {row.task.errorMessage}
-										</div>
+										</button>
 									{/if}
 								</div>
 								<span class="muted when">{new Date(row.task.createdAt).toLocaleTimeString()}</span>
@@ -383,7 +392,7 @@
 	.error {
 		color: var(--error);
 	}
-	/* An error message gets two lines before it is cut; the full text is in its tooltip. */
+	/* An error message gets two lines before it is cut; a tap (or its tooltip) shows the rest. */
 	.error.wrap-2 {
 		white-space: normal;
 		overflow-wrap: anywhere;
@@ -391,6 +400,17 @@
 		-webkit-box-orient: vertical;
 		-webkit-line-clamp: 2;
 		line-clamp: 2;
+		width: 100%;
+		padding: 0;
+		border: 0;
+		background: none;
+		text-align: start;
+		cursor: pointer;
+	}
+	.error.wrap-2.open {
+		display: block;
+		-webkit-line-clamp: unset;
+		line-clamp: unset;
 	}
 	.when {
 		font: var(--text-paragraph-1);
@@ -439,7 +459,9 @@
 			grid-template-columns: auto auto;
 			padding: 8px 12px;
 		}
-		.queues .state {
+		/* A short state under each chip, so it still says why sync is stuck;
+		   only an idle queue, with nothing to say, shows none. */
+		.queues .state.idle {
 			display: none;
 		}
 		.panel {

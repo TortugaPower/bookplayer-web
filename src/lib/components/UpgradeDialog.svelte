@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
@@ -49,6 +49,30 @@
 	 * keep steady, so it fits its content instead of the plans step's height.
 	 */
 	let compact = $state(false);
+	/**
+	 * What had focus when the dialog opened. The dialog would hand focus back to
+	 * it on close, but reopening after checkout replaces it with <body>.
+	 */
+	let opener: HTMLElement | null = null;
+	/** The step last shown, to tell a step change from the dialog opening. */
+	let shownStep: Step | null = null;
+
+	// A new step destroys the button that led to it, dropping focus to <body>
+	// where screen readers say nothing: move it to the new step's heading.
+	$effect(() => {
+		const now = step;
+		untrack(() => {
+			const before = shownStep;
+			shownStep = now;
+			if (!before || before === now || now === 'paying' || !dialog?.open) return;
+			void tick().then(() => {
+				const h = dialog?.querySelector<HTMLElement>('h2');
+				if (!h || !dialog?.open) return;
+				h.tabIndex = -1;
+				h.focus({ preventScroll: true });
+			});
+		});
+	});
 
 	$effect(() => {
 		const el = inner;
@@ -177,6 +201,8 @@
 				busy = false;
 				selected = isLite ? 'pro' : upgrade.plan;
 				step = 'plans';
+				shownStep = 'plans';
+				opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 				dialog!.showModal();
 				void fetchPlans();
 			} else if (!open && dialog!.open) dialog!.close();
@@ -297,7 +323,10 @@
 	class="upgrade"
 	aria-labelledby={titleId}
 	onclose={() => {
-		if (!dialog?.open && step !== 'paying') close();
+		if (dialog?.open || step === 'paying') return;
+		close();
+		if (opener?.isConnected) opener.focus();
+		opener = null;
 	}}
 	onclick={(e) => {
 		if (e.target === dialog) close();
@@ -568,6 +597,10 @@
 	.head {
 		display: grid;
 		gap: 4px;
+	}
+	/* Focused from script when the step changes, to be read out; not a control. */
+	h2:focus {
+		outline: none;
 	}
 	h2 {
 		font: var(--text-h3);
