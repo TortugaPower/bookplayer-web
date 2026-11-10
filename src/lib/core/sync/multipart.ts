@@ -25,6 +25,13 @@ export const REQUESTED_PART_SIZE = 64 * MiB;
 export const WINDOW = 4;
 export const RESTART_BUDGET = 3;
 export const ATTEMPTS_PER_PART = 5;
+/**
+ * Part URLs asked for per request (the server takes up to 32). A few windows'
+ * worth, so URLs aren't held long enough to expire before their part goes.
+ */
+export const URL_BATCH = 8;
+/** A URL this close to expiring is fetched again rather than used. */
+const URL_MARGIN_MS = 60_000;
 export const PARTS_MISSING_ROUNDS = 5;
 
 export interface UploadState {
@@ -119,15 +126,49 @@ async function sendParts(
 	let restart: string | null = null;
 	let failure: UploadError | null = null;
 
+	// Part URLs come in batches: the one needed now plus the next parts not yet
+	// started. A refused (403) or nearly expired URL is fetched again.
+	const urls = new Map<number, { url: string; expiresAt: number | null }>();
+	const started = new Set<number>();
+	let refill: Promise<void> | null = null;
+	const urlFor = async (n: number): Promise<string> => {
+		for (;;) {
+			const hit = urls.get(n);
+			urls.delete(n);
+			if (hit && (hit.expiresAt === null || hit.expiresAt - URL_MARGIN_MS > Date.now()))
+				return hit.url;
+			if (refill) {
+				await refill;
+				if (urls.has(n)) continue;
+			}
+			const ask = [n, ...pending.filter((p) => p !== n && !started.has(p) && !urls.has(p))].slice(
+				0,
+				URL_BATCH
+			);
+			refill = libraryApi
+				.partUrls({ uuid, uploadId, partNumbers: ask })
+				.then((parts) => {
+					for (const p of parts)
+						if (p.url)
+							urls.set(p.partNumber, {
+								url: p.url,
+								expiresAt: p.expiresAt ? Date.parse(p.expiresAt) : null
+							});
+				})
+				.finally(() => (refill = null));
+			await refill;
+			if (!urls.has(n)) throw new UploadError('no_part_url');
+		}
+	};
+
 	const sendOne = async (n: number) => {
+		started.add(n);
 		const [from, to] = plan.range(n);
 		let refusals = 0;
 		let failures = 0;
 		for (;;) {
 			if (restart || failure) return;
-			const [part] = await libraryApi.partUrls({ uuid, uploadId, partNumbers: [n] });
-			if (!part?.url) throw new UploadError('no_part_url');
-			const status = await putPart(part.url, file.slice(from, to));
+			const status = await putPart(await urlFor(n), file.slice(from, to));
 			if (status !== null && status >= 200 && status < 300) {
 				doneBytes += to - from;
 				onProgress(doneBytes);

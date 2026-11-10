@@ -123,6 +123,13 @@ describe('multipart upload', () => {
 		expect(s3.parts.has(1)).toBe(true);
 	});
 
+	it('asks for part URLs in batches, not one request per part', async () => {
+		await runUpload(task(), item, deps(fileOf(6)));
+		const asks = calls.filter((c) => c.startsWith('url:'));
+		expect(asks).toEqual(['url:1,2,3,4,5,6']);
+		expect([...s3.parts].sort()).toEqual([1, 2, 3, 4, 5, 6]);
+	});
+
 	it('restarts when S3 lost the upload (404), counting it', async () => {
 		s3.putStatus = [404];
 		await runUpload(task(), item, deps(fileOf(1)));

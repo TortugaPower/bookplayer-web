@@ -106,14 +106,7 @@ export const libraryApi = {
 
 	/** DELETE /library/external: drop one link. */
 	deleteExternal: (body: { uuid: string; providerName: string; providerId: string }) =>
-		http.delete<unknown>('/library/external', body),
-
-	lastPlayed: (sign = true) =>
-		http
-			.get<{ lastItemPlayed?: SyncableItem | null }>('/library/last_played', {
-				query: { sign: sign ? 'true' : undefined }
-			})
-			.then((r) => r.lastItemPlayed ?? null)
+		http.delete<unknown>('/library/external', body)
 };
 
 export const preferencesApi = {

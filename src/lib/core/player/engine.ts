@@ -124,6 +124,9 @@ export class PlayerEngine {
 	/** The remote file already re-signed once after a failure in this load. */
 	private resignedFor: string | null = null;
 	private lastSaveAt = 0;
+	/** When progress last went to the cloud, and the trailing push a seek waits on. */
+	private lastPushAt = 0;
+	private pushTimer: ReturnType<typeof setTimeout> | null = null;
 	private pausedAt: number | null = null;
 	private tickTimer: number | null = null;
 	private loadToken = 0;
@@ -561,7 +564,9 @@ export class PlayerEngine {
 			this.emit({ playing: true });
 		}
 		this.checkChapterSleep();
-		await this.saveProgress(true);
+		// Saved here at once; sent at most every 10 s, so skipping through a book
+		// isn't a request per tap (iOS throttles the same way).
+		await this.saveProgress(true, false, { throttlePush: true });
 	}
 
 	async rewind(): Promise<void> {
@@ -850,7 +855,11 @@ export class PlayerEngine {
 	}
 
 	/** Save currentTime, isFinished, percentCompleted, lastPlayDate; queue the cloud update and folder rollup. */
-	async saveProgress(force = false, forceFinished = false): Promise<void> {
+	async saveProgress(
+		force = false,
+		forceFinished = false,
+		opts: { throttlePush?: boolean } = {}
+	): Promise<void> {
 		const item = this.state.item;
 		if (!item || !this.state.timeline) return;
 		if (!force && Date.now() - this.lastSaveAt < SAVE_INTERVAL_MS) return;
@@ -877,9 +886,28 @@ export class PlayerEngine {
 				completedAt: Date.now()
 			});
 		}
-		await queueUpdate(updated);
-		await rollupAndQueue(updated);
-		await onProgressSaved(updated);
+		const wait = SAVE_INTERVAL_MS - (Date.now() - this.lastPushAt);
+		if (opts.throttlePush && wait > 0) {
+			// The latest position goes out when the interval is up.
+			this.pushTimer ??= setTimeout(() => {
+				this.pushTimer = null;
+				void repo.getItem(updated.uuid).then((latest) => latest && this.pushProgress(latest));
+			}, wait);
+			return;
+		}
+		await this.pushProgress(updated);
+	}
+
+	/** Send a saved position on: the cloud update, its folders, Hardcover and media servers. */
+	private async pushProgress(item: LibraryItem): Promise<void> {
+		this.lastPushAt = Date.now();
+		if (this.pushTimer) {
+			clearTimeout(this.pushTimer);
+			this.pushTimer = null;
+		}
+		await queueUpdate(item);
+		await rollupAndQueue(item);
+		await onProgressSaved(item);
 	}
 
 	// ---------- sleep timer ----------
