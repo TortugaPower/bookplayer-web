@@ -26,7 +26,9 @@ export function serverPlayIsNewer(
  *   parked update, must not be swapped for an older book.)
  * - null: nothing to do.
  *
- * `current` should be the stored row: the player's copy can lag a save.
+ * `current` must be the player engine's own item. Every save updates it, while
+ * the stored row of a root book has already taken the server's date from the
+ * root merge that fired this check, so comparing with it never reloads.
  */
 export function resumeAction(
 	server: { uuid: string; lastPlayDate: number | null },
