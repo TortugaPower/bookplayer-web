@@ -293,9 +293,11 @@ async function handleTask(task: SyncTask): Promise<void> {
 async function fetchContents(relativePath: string, allowDelete: boolean): Promise<void> {
 	// Signed: under the API version we send, the server only includes cover
 	// (thumbnail) and file links when asked to sign them.
+	// Last-played only with the root, as on iOS: every folder fetch would
+	// otherwise run the resume check again.
 	const res = await libraryApi.contents(relativePath ? `${relativePath}/` : '', {
 		sign: true,
-		noLastItemPlayed: false
+		noLastItemPlayed: relativePath !== ''
 	});
 	const serverItems = res.content ?? [];
 	const missingUuid: Record<string, string> = {};
@@ -332,7 +334,7 @@ async function fetchContents(relativePath: string, allowDelete: boolean): Promis
 			}
 		}));
 	for (const l of listeners) l('fetched');
-	if (res.lastItemPlayed !== undefined)
+	if (!relativePath && res.lastItemPlayed !== undefined)
 		for (const l of listeners) l('lastPlayed', res.lastItemPlayed);
 }
 

@@ -212,6 +212,11 @@ export class PlayerEngine {
 			siblings?: LibraryItem[];
 			/** The player is moving on by itself (end of a book, past a failed one). */
 			continuing?: boolean;
+			/**
+			 * Don't save the outgoing book first: it is paused and already saved, and
+			 * saving would stamp it as played now, newer than the play being adopted.
+			 */
+			adopting?: boolean;
 		} = {}
 	): Promise<void> {
 		if (item.type === ItemType.FOLDER) return;
@@ -221,7 +226,7 @@ export class PlayerEngine {
 		this.advanceOnFailure = this.state.playing || !!opts.continuing;
 		const token = ++this.loadToken;
 		this.resignedFor = null;
-		await this.saveProgress(true);
+		if (!opts.adopting) await this.saveProgress(true);
 		this.clearSleepIfChapterArmed(item);
 		// If this load fails before a source is set, the previous book stays loaded.
 		const snapshot = this.snapshot();

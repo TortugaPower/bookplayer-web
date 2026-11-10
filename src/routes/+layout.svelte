@@ -15,6 +15,7 @@
 	import { settings } from '$lib/state/settings.svelte';
 	import { player, playerView } from '$lib/state/player.svelte';
 	import { initSync, onSyncEvent } from '$lib/core/sync/engine';
+	import { serverPlayIsNewer } from '$lib/core/sync/last-played';
 	import { auth } from '$lib/core/auth/service';
 	import { listenForHandoff } from '$lib/core/auth/desktop';
 	import { toast } from '$lib/components/toast.svelte';
@@ -85,23 +86,17 @@
 				}
 			}
 		})();
-		// Cross-device resume: after a fetch, when not playing, load the server's
-		// last-played book if it is newer or further along.
+		// Cross-device resume: after a root fetch, when not playing, load the
+		// server's last-played book if it was played more recently.
 		const off = onSyncEvent(async (event, payload) => {
 			if (event !== 'lastPlayed' || !payload || playerView.s.playing) return;
 			const local = await repo.getItemByPath(payload.relativePath);
 			const { item } = mergeFromWire(local, payload);
-			const current = playerView.s.item;
-			const serverDate = item.lastPlayDate ?? 0;
-			const newer =
-				!current ||
-				serverDate > (current.lastPlayDate ?? 0) ||
-				(current.uuid === item.uuid && item.currentTime > current.currentTime + 2);
-			if (newer && local)
-				await player.load(
-					{ ...local, currentTime: item.currentTime, lastPlayDate: item.lastPlayDate },
-					{ silent: true }
-				);
+			if (!local || !serverPlayIsNewer(item, playerView.s.item)) return;
+			await player.load(
+				{ ...local, currentTime: item.currentTime, lastPlayDate: item.lastPlayDate },
+				{ silent: true, adopting: true }
+			);
 		});
 		return () => {
 			cancelled = true;
