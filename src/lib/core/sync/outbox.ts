@@ -175,18 +175,18 @@ export async function hasActiveTasks(queue: QueueKey = 'sync'): Promise<boolean>
 	return rows.some((t) => t.status === 'PENDING' || t.status === 'RUNNING');
 }
 
-/**
- * Enqueue a task. `taskID` dedups: an existing PENDING task with the same id
- * takes the new job type (a delete queued behind its own pending set is a
- * delete) and has its payload merged, later fields winning, or through
- * `mergePayload` when a field needs combining rather than replacing.
- */
 /** Whether a task with this id is queued, running or parked. */
 export async function hasTask(taskID: string): Promise<boolean> {
 	const store = await getStore();
 	return !!(await store.getOneByIndex<SyncTask>('sync_tasks', 'taskID', taskID));
 }
 
+/**
+ * Enqueue a task. `taskID` dedups: an existing PENDING task with the same id
+ * takes the new job type (a delete queued behind its own pending set is a
+ * delete) and has its payload merged, later fields winning, or through
+ * `mergePayload` when a field needs combining rather than replacing.
+ */
 export async function enqueue(
 	jobType: JobType,
 	payload: Record<string, unknown>,
