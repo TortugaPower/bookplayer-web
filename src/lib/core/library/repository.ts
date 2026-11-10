@@ -187,6 +187,45 @@ export async function putBookmark(b: Bookmark): Promise<void> {
 	notify();
 }
 
+/**
+ * Bookmarks the server has for a book, merged as iOS does: matched by the
+ * second they point at, a new one is added and a changed note is taken.
+ * Nothing is removed here, and one deleted locally whose delete hasn't gone
+ * out yet stays deleted.
+ */
+export async function mergeRemoteBookmarks(
+	bookUuid: string,
+	remote: { time: number; note?: string | null }[]
+): Promise<void> {
+	const store = await getStore();
+	const rows = (await store.getByIndex<Bookmark>('bookmarks', 'bookUuid', bookUuid)).filter(
+		(b) => b.type === BookmarkType.USER
+	);
+	let changed = false;
+	for (const r of remote) {
+		const time = Math.floor(r.time);
+		const note = r.note || null;
+		const local = rows.find((b) => Math.floor(b.time) === time);
+		if (local) {
+			if (!local.active || (local.note || null) === note) continue;
+			await store.put('bookmarks', { ...local, note });
+		} else {
+			const added: Bookmark = {
+				id: uuid(),
+				bookUuid,
+				time,
+				note,
+				type: BookmarkType.USER,
+				active: true
+			};
+			rows.push(added);
+			await store.put('bookmarks', added);
+		}
+		changed = true;
+	}
+	if (changed) notify();
+}
+
 export async function nextOrderRank(folderPath: string): Promise<number> {
 	const siblings = await childrenOf(folderPath);
 	return siblings.reduce((m, s) => Math.max(m, s.orderRank), -1) + 1;

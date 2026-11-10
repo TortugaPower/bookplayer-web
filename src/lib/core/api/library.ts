@@ -39,6 +39,14 @@ export const libraryApi = {
 	deleteShallow: (relativePath: string, uuid: string) =>
 		http.delete<unknown>('/library/folder_in_out', { relativePath, uuid }),
 
+	/** GET /library/bookmarks: a book's active bookmarks, by uuid (its path for older rows). */
+	bookmarks: (uuid: string, relativePath: string) =>
+		http
+			.get<{
+				bookmarks?: { key: string; time: number; note: string | null }[];
+			}>('/library/bookmarks', { query: { uuid, relativePath } })
+			.then((r) => r.bookmarks ?? []),
+
 	setBookmark: (body: {
 		key: string;
 		time: number;

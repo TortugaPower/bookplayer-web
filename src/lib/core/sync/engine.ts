@@ -204,6 +204,25 @@ export async function queueSortPreference(folderUuid: string | null): Promise<vo
 	await enqueue('upload_preference', { key, sort: encodeSort(getSort(folderUuid)) }, `pref:${key}`);
 }
 
+/**
+ * A book's bookmarks from other devices, as iOS loads them when the playing
+ * book changes. Skipped while sync work is queued, so one still on its way up
+ * isn't taken for the server's view.
+ */
+export async function pullBookmarks(item: LibraryItem): Promise<void> {
+	if (item.type === ItemType.FOLDER) return;
+	if (!can.cloudSync(await currentTier())) return;
+	if (await hasActiveTasks('sync')) return;
+	try {
+		await repo.mergeRemoteBookmarks(
+			item.uuid,
+			await libraryApi.bookmarks(item.uuid, item.relativePath)
+		);
+	} catch (err) {
+		console.warn('Bookmarks pull failed', err);
+	}
+}
+
 /** Preferences are pulled at most this often unless forced (login), as on iOS. */
 const PREFERENCES_COOLDOWN_MS = 60_000;
 let lastPreferences = 0;
@@ -415,6 +434,9 @@ async function uploadMetadata(task: SyncTask): Promise<void> {
 	if (task.payload.withArtwork && (await repo.getArtwork(item.uuid))) {
 		await enqueue('upload_artwork', { uuid: item.uuid }, `upload_artwork:${item.uuid}`);
 	}
+	// Its bookmarks follow it, as on iOS: ones made before subscribing reach the server.
+	if (item.type !== ItemType.FOLDER)
+		for (const b of await repo.bookmarksOf(item.uuid)) await queueBookmark(item, b);
 }
 
 /** Multipart upload to S3 (sync/multipart.ts); the server confirms with `complete`. */
