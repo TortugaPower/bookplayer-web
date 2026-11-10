@@ -113,13 +113,17 @@ export async function listTasks(): Promise<SyncTask[]> {
 	);
 }
 
-/** Drop a pending task. A running one finishes first. */
+/**
+ * Drop a pending or parked task. A running one finishes first. Removing the
+ * task that held a queue (or every account queue) starts them again.
+ */
 export async function removeTask(id: string): Promise<void> {
 	const store = await getStore();
 	const t = await store.get<SyncTask>('sync_tasks', id);
 	if (!t || t.status === 'RUNNING') return;
 	await store.delete('sync_tasks', id);
 	await notify();
+	for (const q of QUEUES) void kick(q);
 }
 
 /** Skip any retry backoff, un-park failed tasks, and start every queue that has work. */

@@ -150,6 +150,22 @@ describe('outbox', () => {
 		expect(seen).toEqual([]);
 	});
 
+	it('starts the queue again when the task holding it is removed', async () => {
+		const seen: string[] = [];
+		outbox.configureOutbox({
+			handler: async (t) => {
+				if (t.payload.uuid === 'm') throw new Error('item_not_found');
+				seen.push(String(t.payload.uuid));
+			},
+			classify: () => 'queue'
+		});
+		const stuck = await outbox.enqueue('move', { uuid: 'm' });
+		await outbox.enqueue('update', { uuid: 'next' }, 'update:next');
+		await vi.waitFor(() => expect(outbox.queueStates().sync).toBe('parked'), { timeout: 3000 });
+		await outbox.removeTask(stuck.id);
+		await vi.waitFor(() => expect(seen).toEqual(['next']), { timeout: 3000 });
+	});
+
 	it('stops a queue the gate closes, saying why', async () => {
 		outbox.configureOutbox({
 			handler: async () => {},
