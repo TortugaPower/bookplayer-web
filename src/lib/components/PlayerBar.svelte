@@ -273,7 +273,7 @@
 	<Sheet
 		bind:open={problemOpen}
 		title={m.player_problem_title({ title: s.problem.file.title })}
-		onclose={() => player.clearProblem()}
+		onclose={() => void player.dismissProblem()}
 	>
 		<p>
 			{problemText}
@@ -287,7 +287,7 @@
 			</p>
 		{/if}
 		<div class="problem-actions">
-			<button type="button" class="btn" onclick={() => player.clearProblem()}
+			<button type="button" class="btn" onclick={() => void player.dismissProblem()}
 				>{m.common_dismiss()}</button
 			>
 			{#if s.problem.reason === 'server_missing'}

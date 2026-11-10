@@ -126,20 +126,27 @@ export async function recents(limit = 50): Promise<LibraryItem[]> {
 
 export function sortItems(items: LibraryItem[], pref: SortPreference): LibraryItem[] {
 	const out = [...items];
+	// Items that tie (books from several devices often share an orderRank) fall
+	// back to their path, so the order never depends on how rows were stored.
+	const byPath = (a: LibraryItem, b: LibraryItem) => naturalCompare(a.relativePath, b.relativePath);
 	switch (pref.sort) {
 		case 'metadataTitle':
-			out.sort((a, b) => naturalCompare(a.title, b.title));
+			out.sort((a, b) => naturalCompare(a.title, b.title) || byPath(a, b));
 			break;
 		case 'fileName':
-			out.sort((a, b) =>
-				naturalCompare(a.originalFileName ?? a.relativePath, b.originalFileName ?? b.relativePath)
+			out.sort(
+				(a, b) =>
+					naturalCompare(
+						a.originalFileName ?? a.relativePath,
+						b.originalFileName ?? b.relativePath
+					) || byPath(a, b)
 			);
 			break;
 		case 'mostRecent':
-			out.sort((a, b) => (b.lastPlayDate ?? 0) - (a.lastPlayDate ?? 0));
+			out.sort((a, b) => (b.lastPlayDate ?? 0) - (a.lastPlayDate ?? 0) || byPath(a, b));
 			break;
 		default:
-			out.sort((a, b) => a.orderRank - b.orderRank);
+			out.sort((a, b) => a.orderRank - b.orderRank || byPath(a, b));
 	}
 	return pref.reversed ? out.reverse() : out;
 }

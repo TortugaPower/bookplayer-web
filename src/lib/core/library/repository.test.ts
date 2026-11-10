@@ -15,7 +15,7 @@ const store = {
 };
 vi.mock('../db', () => ({ getStore: async () => store }));
 
-const { createFolder, renameItem, toWire } = await import('./repository');
+const { createFolder, renameItem, sortItems, toWire } = await import('./repository');
 
 beforeEach(() => rows.clear());
 
@@ -42,5 +42,22 @@ describe('toWire', () => {
 		const legacy = { ...folder, relativePath: 'Shelf/TEsto', originalFileName: null };
 		expect(toWire(legacy).originalFileName).toBe('TEsto');
 		expect(toWire({ ...legacy, relativePath: 'Root' }).originalFileName).toBe('Root');
+	});
+});
+
+describe('sortItems', () => {
+	const row = (relativePath: string, orderRank: number) =>
+		({ uuid: relativePath, relativePath, title: relativePath, orderRank }) as LibraryItem;
+
+	it('orders tied ranks by path, whatever order the rows come in', () => {
+		const a = row('Alpha.mp3', 0);
+		const b = row('Beta.mp3', 0);
+		const c = row('Gamma.mp3', 0);
+		const first = row('First.mp3', -1);
+		const pref = { sort: 'custom', reversed: false } as const;
+		const expected = ['First.mp3', 'Alpha.mp3', 'Beta.mp3', 'Gamma.mp3'];
+		expect(sortItems([a, b, c, first], pref).map((i) => i.relativePath)).toEqual(expected);
+		// A saved row read back last (SQLite) stays where it was.
+		expect(sortItems([b, c, first, a], pref).map((i) => i.relativePath)).toEqual(expected);
 	});
 });

@@ -113,6 +113,12 @@ export class PlayerEngine {
 	private objectUrl: string | null = null;
 	/** Whether a failure in the book being loaded may move on to the next one. */
 	private advanceOnFailure = false;
+	/** The book to move on to once the user closes the problem that stopped playback. */
+	private pendingSkip: { next: LibraryItem; autoplay: boolean } | null = null;
+	/** The book `state.timeline` was built for; during a load `state.item` is already the next one. */
+	private timelineItem: string | null = null;
+	/** Whether the loaded book actually played; one that never started isn't saved as played. */
+	private playedThisLoad = false;
 	/** The remote URL the element is playing, or null for a local file. */
 	private remoteSource: string | null = null;
 	/** The remote file already re-signed once after a failure in this load. */
@@ -193,7 +199,10 @@ export class PlayerEngine {
 			if (this.state.playing) this.emit({ playing: false });
 		});
 		a.addEventListener('waiting', () => this.emit({ loading: true }));
-		a.addEventListener('playing', () => this.emit({ loading: false }));
+		a.addEventListener('playing', () => {
+			this.playedThisLoad = true;
+			this.emit({ loading: false });
+		});
 		a.addEventListener('error', () => void this.onMediaError());
 		a.addEventListener('durationchange', () => void this.healDuration());
 		this.audio = a;
@@ -227,6 +236,7 @@ export class PlayerEngine {
 		// listening, or the player was moving on by itself. Tapping a book while
 		// idle or paused shows the problem and stays put.
 		this.advanceOnFailure = this.state.playing || !!opts.continuing;
+		this.pendingSkip = null;
 		const token = ++this.loadToken;
 		this.resignedFor = null;
 		if (opts.adopting) {
@@ -307,6 +317,8 @@ export class PlayerEngine {
 		const position = clamp(item.currentTime, 0, duration);
 		updateSettings({ last_item_uuid: item.uuid });
 		this.fileIndex = -1;
+		this.timelineItem = item.uuid;
+		this.playedThisLoad = false;
 		this.emit({
 			timeline,
 			duration,
@@ -602,12 +614,22 @@ export class PlayerEngine {
 
 	private snapshot() {
 		const { item, timeline, position, duration, chapterIndex, playing } = this.state;
-		return { item, timeline, position, duration, chapterIndex, playing, fileIndex: this.fileIndex };
+		return {
+			item,
+			timeline,
+			position,
+			duration,
+			chapterIndex,
+			playing,
+			fileIndex: this.fileIndex,
+			timelineItem: this.timelineItem
+		};
 	}
 
 	/** Put the previously loaded book back after a load that failed before touching the audio element. */
 	private restore(snap: ReturnType<PlayerEngine['snapshot']>) {
 		this.fileIndex = snap.fileIndex;
+		this.timelineItem = snap.timelineItem;
 		this.emit({
 			item: snap.item,
 			timeline: snap.timeline,
@@ -667,8 +689,9 @@ export class PlayerEngine {
 	}
 
 	/**
-	 * Surface a playback problem and, when there is a next book, continue with
-	 * it. The problem stays in state until the UI dismisses it.
+	 * Surface a playback problem. When there is a next book, playback moves on
+	 * to it once the user closes the problem (`dismissProblem`), so a run of
+	 * missing books shows one problem at a time instead of racing past them.
 	 */
 	private async reportAndSkip(
 		reason: ProblemReason,
@@ -688,7 +711,19 @@ export class PlayerEngine {
 			error: null
 		});
 		if (next) {
-			await this.load(next, { autoplay, silent: true, continuing: true });
+			if (snapshot && snapshot.item && snapshot.item.uuid !== item.uuid) {
+				// Keep what was loaded until then; the failed book never started.
+				this.restore(snapshot);
+			} else if (this.timelineItem === item.uuid) {
+				// It failed once loaded, e.g. a stream the server can't serve. Stop
+				// there, and unless it played, don't save it as played (that would
+				// stamp it as most recent and push its position).
+				this.audio?.pause();
+				if (!this.playedThisLoad) this.timelineItem = null;
+				this.emit({ playing: false });
+			}
+			// The next book may be the one that is still loaded and playing.
+			if (next.uuid !== this.state.item?.uuid) this.pendingSkip = { next, autoplay };
 			return;
 		}
 		if (snapshot && snapshot.item && snapshot.item.uuid !== item.uuid) {
@@ -712,8 +747,18 @@ export class PlayerEngine {
 		});
 	}
 
+	/** Close the problem without moving on, e.g. to fix it or to go elsewhere. */
 	clearProblem(): void {
+		this.pendingSkip = null;
 		this.emit({ problem: null, error: null });
+	}
+
+	/** Close the problem and move on to the next book, if it said it would. */
+	async dismissProblem(): Promise<void> {
+		const skip = this.pendingSkip;
+		this.clearProblem();
+		if (skip)
+			await this.load(skip.next, { autoplay: skip.autoplay, silent: true, continuing: true });
 	}
 
 	private neighbor(dir: 1 | -1): LibraryItem | null {
@@ -858,7 +903,9 @@ export class PlayerEngine {
 		opts: { throttlePush?: boolean } = {}
 	): Promise<void> {
 		const item = this.state.item;
-		if (!item || !this.state.timeline) return;
+		// Mid-load, the item is the incoming book but the position and timeline
+		// are still the outgoing one's: saving would stamp them on the wrong book.
+		if (!item || !this.state.timeline || this.timelineItem !== item.uuid) return;
 		if (!force && Date.now() - this.lastSaveAt < SAVE_INTERVAL_MS) return;
 		this.lastSaveAt = Date.now();
 		const duration = this.state.duration;

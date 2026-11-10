@@ -60,3 +60,44 @@ describe('play()', () => {
 		expect(load).not.toHaveBeenCalled();
 	});
 });
+
+describe('a book that cannot play', () => {
+	const missing = { uuid: 'b2', type: ItemType.BOOK, title: 'Gone' } as LibraryItem;
+	const next = { uuid: 'b3', type: ItemType.BOOK, title: 'Next' } as LibraryItem;
+	type Skipping = {
+		siblings: LibraryItem[];
+		advanceOnFailure: boolean;
+		reportAndSkip(
+			reason: string,
+			item: LibraryItem,
+			file: LibraryItem,
+			autoplay: boolean
+		): Promise<void>;
+	};
+
+	it('waits for the problem to be closed before moving on', async () => {
+		const engine = new PlayerEngine();
+		const load = vi.spyOn(engine, 'load').mockResolvedValue(undefined);
+		const internals = engine as unknown as Skipping;
+		internals.siblings = [book, missing, next];
+		internals.advanceOnFailure = true;
+		await internals.reportAndSkip('missing', missing, missing, true);
+		expect(engine.state.problem?.skipped).toBe(true);
+		expect(load).not.toHaveBeenCalled();
+		await engine.dismissProblem();
+		expect(engine.state.problem).toBeNull();
+		expect(load).toHaveBeenCalledWith(next, { autoplay: true, silent: true, continuing: true });
+	});
+
+	it('stays put when the problem is closed to fix it', async () => {
+		const engine = new PlayerEngine();
+		const load = vi.spyOn(engine, 'load').mockResolvedValue(undefined);
+		const internals = engine as unknown as Skipping;
+		internals.siblings = [book, missing, next];
+		internals.advanceOnFailure = true;
+		await internals.reportAndSkip('missing', missing, missing, true);
+		engine.clearProblem();
+		await engine.dismissProblem();
+		expect(load).not.toHaveBeenCalled();
+	});
+});
