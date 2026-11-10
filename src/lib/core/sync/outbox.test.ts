@@ -166,6 +166,24 @@ describe('outbox', () => {
 		await vi.waitFor(() => expect(seen).toEqual(['next']), { timeout: 3000 });
 	});
 
+	it('keeps a hold when the parked task is queued again', async () => {
+		const paused: string[] = [];
+		outbox.configureOutbox({
+			handler: async () => {
+				throw new Error('not_subscribed');
+			},
+			classify: () => 'account',
+			onAccountPause: (t) => void paused.push(String(t.payload.currentTime))
+		});
+		await outbox.enqueue('update', { uuid: 'u', currentTime: 1 }, 'update:u');
+		await vi.waitFor(() => expect(paused).toEqual(['1']), { timeout: 3000 });
+		await outbox.enqueue('update', { uuid: 'u', currentTime: 2 }, 'update:u');
+		const [t] = await outbox.listTasks();
+		expect(t).toMatchObject({ status: 'FAILED', pause: 'account', payload: { currentTime: 2 } });
+		await new Promise((r) => setTimeout(r, 400));
+		expect(paused).toEqual(['1']);
+	});
+
 	it('stops a queue the gate closes, saying why', async () => {
 		outbox.configureOutbox({
 			handler: async () => {},

@@ -198,6 +198,14 @@ export async function enqueue(
 			? mergePayload(existing.payload, payload)
 			: { ...existing.payload, ...payload };
 		task = { ...existing, jobType, payload: merged };
+	} else if (existing?.status === 'FAILED' && existing.pause && existing.pause !== 'task') {
+		// It holds its queue or the account: the new data waits in it, still
+		// parked, rather than replacing it and lifting the hold (a playing book
+		// re-queues its update every 10 s).
+		const merged = mergePayload
+			? mergePayload(existing.payload, payload)
+			: { ...existing.payload, ...payload };
+		task = { ...existing, jobType, payload: merged };
 	} else if (existing && existing.status === 'RUNNING') {
 		// Let the running one finish; queue a follow-up with a fresh id.
 		task = makeTask(jobType, payload, `${id}:${uuid()}`);

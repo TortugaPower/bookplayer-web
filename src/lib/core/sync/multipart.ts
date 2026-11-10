@@ -154,9 +154,12 @@ async function sendParts(
 			const now = Date.now();
 			for (const p of parts) if (p.url) urls.set(p.partNumber, { url: p.url, fetchedAt: now });
 		});
-		refill = request.finally(() => {
-			if (refill === guarded) refill = null;
-		});
+		// Waiters only need it settled; the error reaches this part's own await.
+		refill = request
+			.catch(() => {})
+			.finally(() => {
+				if (refill === guarded) refill = null;
+			});
 		const guarded = refill;
 		await request;
 		// Fetched for this part just now: used as is.
