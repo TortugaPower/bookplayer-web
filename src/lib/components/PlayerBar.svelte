@@ -248,6 +248,7 @@
 	</Sheet>
 	<Sheet bind:open={showBookmarks} title={m.player_bookmarks()}>
 		<BookmarksSheet
+			open={showBookmarks}
 			onselect={() => (showBookmarks = false)}
 			onchapters={() => {
 				showBookmarks = false;

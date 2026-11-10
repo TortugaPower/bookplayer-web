@@ -15,6 +15,7 @@
 	import { ItemType, type LibraryItem } from '$lib/core/types';
 	import { formatDuration } from '$lib/core/time';
 	import { addBookmark, deleteBookmark } from '$lib/core/library/bookmarks';
+	import { pullBookmarks } from '$lib/core/sync/engine';
 	import { settings } from '$lib/state/settings.svelte';
 	import type { Bookmark } from '$lib/core/types';
 	import { toast } from '$lib/components/toast.svelte';
@@ -86,6 +87,10 @@
 		}
 	}
 	let bookmarks = $state<Bookmark[]>([]);
+	// Bookmarks made on other devices, while the list is on screen.
+	$effect(() => {
+		if (listView === 'bookmarks') void pullBookmarks(uuid);
+	});
 	$effect(() => {
 		const id = uuid;
 		let cancelled = false;
@@ -514,6 +519,7 @@
 	>
 	<Sheet bind:open={showBookmarks} title={m.player_bookmarks()}>
 		<BookmarksSheet
+			open={showBookmarks}
 			onselect={() => (showBookmarks = false)}
 			onchapters={() => (showBookmarks = false)}
 		/>

@@ -13,13 +13,7 @@ import { getFiles } from '../storage/files';
 import { appFetch } from '../net';
 import { audioExists, audioRead, audioUrl } from '../library/audio';
 import { ensureVideoArtwork } from '../library/thumbnail';
-import {
-	freshRemoteURL,
-	pullBookmarks,
-	queueUpdate,
-	requestFetch,
-	rollupAndQueue
-} from '../sync/engine';
+import { freshRemoteURL, queueUpdate, requestFetch, rollupAndQueue } from '../sync/engine';
 import { parseRemote, syntheticChapter } from '../library/metadata';
 import { onProgressSaved } from '../integrations/progress';
 import { streamSourceFor } from '../integrations/media-sync';
@@ -308,7 +302,6 @@ export class PlayerEngine {
 		const duration = timeline.duration || item.duration;
 		const position = clamp(item.currentTime, 0, duration);
 		updateSettings({ last_item_uuid: item.uuid });
-		void pullBookmarks(item);
 		this.fileIndex = -1;
 		this.emit({
 			timeline,

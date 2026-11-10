@@ -17,6 +17,14 @@ class LibraryState {
 	constructor() {
 		onLibraryChange(() => void this.reload());
 		onOutboxChange((n) => (this.pendingTasks = n));
+		// Back in the tab: the folder on screen catches up too, as iOS syncs the
+		// list on screen on returning to the foreground (the root is fetched by
+		// the layout). The fetch keeps its throttle and busy-queue skip.
+		if (typeof document !== 'undefined')
+			document.addEventListener('visibilitychange', () => {
+				if (document.visibilityState === 'visible' && this.folder)
+					void requestFetch(this.folder.relativePath);
+			});
 	}
 
 	async open(path: string) {

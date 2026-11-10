@@ -200,15 +200,21 @@ export async function queueSortPreference(folderUuid: string | null): Promise<vo
 	await enqueue('upload_preference', { key, sort: encodeSort(getSort(folderUuid)) }, `pref:${key}`);
 }
 
+const BOOKMARKS_THROTTLE_MS = 30_000;
+const bookmarksPulled = new Map<string, number>();
+
 /**
- * A book's bookmarks from other devices, as iOS loads them when the playing
- * book changes. Skipped while sync work is queued, so one still on its way up
- * isn't taken for the server's view.
+ * A book's bookmarks from other devices, pulled while its bookmarks are on
+ * screen, as iOS does. At most every 30 s per book, and skipped while sync
+ * work is queued, so one still on its way up isn't taken for the server's view.
  */
-export async function pullBookmarks(item: LibraryItem): Promise<void> {
-	if (item.type === ItemType.FOLDER) return;
+export async function pullBookmarks(uuid: string): Promise<void> {
+	const item = await repo.getItem(uuid);
+	if (!item || item.type === ItemType.FOLDER) return;
+	if (Date.now() - (bookmarksPulled.get(uuid) ?? 0) < BOOKMARKS_THROTTLE_MS) return;
 	if (!can.cloudSync(await currentTier())) return;
 	if (await hasActiveTasks('sync')) return;
+	bookmarksPulled.set(uuid, Date.now());
 	try {
 		await repo.mergeRemoteBookmarks(
 			item.uuid,

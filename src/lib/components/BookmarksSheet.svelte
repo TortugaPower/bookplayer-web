@@ -3,11 +3,16 @@
 	import { player, playerView } from '$lib/state/player.svelte';
 	import { bookmarksOf, onLibraryChange } from '$lib/core/library/repository';
 	import { deleteBookmark, updateBookmarkNote } from '$lib/core/library/bookmarks';
+	import { pullBookmarks } from '$lib/core/sync/engine';
 	import { formatDuration } from '$lib/core/time';
 	import type { Bookmark } from '$lib/core/types';
 	import { m } from '$lib/paraglide/messages';
 
-	let { onselect, onchapters }: { onselect: () => void; onchapters: () => void } = $props();
+	let {
+		open = false,
+		onselect,
+		onchapters
+	}: { open?: boolean; onselect: () => void; onchapters: () => void } = $props();
 	let bookmarks = $state<Bookmark[]>([]);
 	let editing = $state<string | null>(null);
 	let note = $state('');
@@ -19,6 +24,11 @@
 	$effect(() => {
 		void load();
 		return onLibraryChange(() => void load());
+	});
+	// Bookmarks made on other devices, while the list is on screen.
+	$effect(() => {
+		const id = playerView.s.item?.uuid;
+		if (open && id) void pullBookmarks(id);
 	});
 
 	async function saveNote(b: Bookmark) {
