@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { resolve } from '$app/paths';
+	import { asset, resolve } from '$app/paths';
 	import { auth } from '$lib/core/auth/service';
 	import { passkeysSupported } from '$lib/core/auth/webauthn';
 	import { googleConfigured, renderGoogleButton } from '$lib/core/auth/google';
@@ -171,35 +171,36 @@
 	// Seconds for one full loop of each column's belt: slow, and never in step.
 	const BELT_SECONDS = [90, 110, 100, 120];
 
-	// The collage on the right: classic titles in the public domain, as on the original site.
+	// The collage on the right: first editions of classics in the public domain,
+	// from Wikimedia Commons (design/login-covers.md lists each source).
 	const columns = [
 		[
-			'Pride and Prejudice',
-			'Anne of Green Gables',
-			'The Return of Sherlock Holmes',
-			'Little Women',
-			'Dracula'
+			'pride-and-prejudice',
+			'anne-of-green-gables',
+			'return-of-sherlock-holmes',
+			'little-women',
+			'dracula'
 		],
 		[
-			'War and Peace',
-			'Twelve Years a Slave',
-			'To the Lighthouse',
-			'Frankenstein',
-			'The Secret Garden'
+			'war-and-peace',
+			'hound-of-the-baskervilles',
+			'call-of-the-wild',
+			'frankenstein',
+			'secret-garden'
 		],
 		[
-			'Dr. Jekyll and Mr. Hyde',
-			"Alice's Adventures in Wonderland",
-			'The Big Four',
-			'Wuthering Heights',
-			'The Art of War'
+			'jekyll-and-hyde',
+			'alice-in-wonderland',
+			'jungle-book',
+			'wuthering-heights',
+			'christmas-carol'
 		],
 		[
-			'An American Tragedy',
-			'The Great Gatsby',
-			'The Wonderful Wizard of Oz',
-			'Virginia Woolf',
-			'Agatha Christie'
+			'time-machine',
+			'great-gatsby',
+			'wizard-of-oz',
+			'war-of-the-worlds',
+			'mysterious-affair-at-styles'
 		]
 	];
 	const tints = [
@@ -471,12 +472,18 @@
 								style:animation-duration="{BELT_SECONDS[c % BELT_SECONDS.length]}s"
 								style:animation-delay="-{c * 17}s"
 							>
-								{#each [...col, ...col] as title, i (i)}
+								{#each [...col, ...col] as cover, i (i)}
+									<!-- The tint shows while the cover loads. -->
 									<div
 										class="tile"
 										style:background={tints[(c * 3 + (i % col.length)) % tints.length]}
 									>
-										<span>{title}</span>
+										<img
+											src={asset(`/books/${cover}.jpg`)}
+											alt=""
+											loading="lazy"
+											decoding="async"
+										/>
 									</div>
 								{/each}
 							</div>
@@ -727,16 +734,14 @@
 	.tile {
 		aspect-ratio: 3 / 4;
 		border-radius: 6px;
-		display: flex;
-		align-items: flex-end;
-		padding: 14px;
-		color: rgba(255, 255, 255, 0.92);
-		font:
-			600 14px/1.25 Georgia,
-			'Times New Roman',
-			serif;
-		letter-spacing: 0.01em;
-		box-shadow: inset 0 0 60px rgba(0, 0, 0, 0.25);
+		overflow: hidden;
+		box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+	}
+	.tile img {
+		display: block;
+		width: 100%;
+		height: 100%;
+		object-fit: cover;
 	}
 	@media (max-width: 860px) {
 		.split {
