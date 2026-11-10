@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { serverPlayIsNewer } from './last-played';
+import { resumeAction, serverPlayIsNewer } from './last-played';
 
 describe('serverPlayIsNewer', () => {
 	it('takes the server book when nothing is loaded', () => {
@@ -20,5 +20,26 @@ describe('serverPlayIsNewer', () => {
 		expect(
 			serverPlayIsNewer({ lastPlayDate: 1_762_700_002_000 }, { lastPlayDate: 1_762_700_000_400 })
 		).toBe(true);
+	});
+});
+
+describe('resumeAction', () => {
+	const here = { uuid: 'a', lastPlayDate: 1_762_700_000_400 };
+	const newer = { uuid: 'a', lastPlayDate: 1_762_700_100_000 };
+
+	it('reloads the book in the player at a newer position, even while playing', () => {
+		expect(resumeAction(newer, here, true)).toBe('reload');
+		expect(resumeAction(newer, here, false)).toBe('reload');
+	});
+
+	it('leaves the book alone when the server has our own play', () => {
+		expect(resumeAction({ uuid: 'a', lastPlayDate: 1_762_700_000_000 }, here, false)).toBeNull();
+	});
+
+	it('switches to another book only when nothing is playing', () => {
+		const other = { uuid: 'b', lastPlayDate: 1 };
+		expect(resumeAction(other, here, false)).toBe('switch');
+		expect(resumeAction(other, here, true)).toBeNull();
+		expect(resumeAction(other, null, false)).toBe('switch');
 	});
 });

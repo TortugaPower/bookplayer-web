@@ -13,3 +13,22 @@ export function serverPlayIsNewer(
 	const seconds = (ms: number | null) => Math.round((ms ?? 0) / 1000);
 	return seconds(server.lastPlayDate) > seconds(current.lastPlayDate);
 }
+
+/**
+ * What to do with the server's last-played book after a root fetch, as iOS
+ * does (SyncService.handleSyncedLastPlayed, ListSyncRefreshService):
+ * - `reload`: it's the book in the player and was played more recently
+ *   elsewhere. Reload it at that position, even mid-playback (playing on if
+ *   it was), so our next save can't overwrite the newer position.
+ * - `switch`: it's another book. Load it, paused, but only when nothing is
+ *   playing.
+ * - null: nothing to do.
+ */
+export function resumeAction(
+	server: { uuid: string; lastPlayDate: number | null },
+	current: { uuid: string; lastPlayDate: number | null } | null,
+	playing: boolean
+): 'reload' | 'switch' | null {
+	if (current?.uuid === server.uuid) return serverPlayIsNewer(server, current) ? 'reload' : null;
+	return playing ? null : 'switch';
+}

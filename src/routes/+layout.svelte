@@ -15,7 +15,7 @@
 	import { settings } from '$lib/state/settings.svelte';
 	import { player, playerView } from '$lib/state/player.svelte';
 	import { initSync, onSyncEvent, refreshOnReturn } from '$lib/core/sync/engine';
-	import { serverPlayIsNewer } from '$lib/core/sync/last-played';
+	import { resumeAction } from '$lib/core/sync/last-played';
 	import { auth } from '$lib/core/auth/service';
 	import { listenForHandoff } from '$lib/core/auth/desktop';
 	import { toast } from '$lib/components/toast.svelte';
@@ -89,16 +89,20 @@
 				}
 			}
 		})();
-		// Cross-device resume: after a root fetch, when not playing, load the
-		// server's last-played book if it was played more recently.
+		// Cross-device resume after a root fetch, as on iOS: the book in the player
+		// moves to a newer position from another device even mid-playback, and
+		// another book is loaded only when nothing is playing.
 		const off = onSyncEvent(async (event, payload) => {
-			if (event !== 'lastPlayed' || !payload || playerView.s.playing) return;
+			if (event !== 'lastPlayed' || !payload) return;
 			const local = await repo.getItemByPath(payload.relativePath);
+			if (!local) return;
 			const { item } = mergeFromWire(local, payload);
-			if (!local || !serverPlayIsNewer(item, playerView.s.item)) return;
+			const playing = playerView.s.playing;
+			const action = resumeAction(item, playerView.s.item, playing);
+			if (!action) return;
 			await player.load(
 				{ ...local, currentTime: item.currentTime, lastPlayDate: item.lastPlayDate },
-				{ silent: true, adopting: true }
+				{ silent: true, adopting: true, autoplay: action === 'reload' && playing }
 			);
 		});
 		const onVisible = () => {
