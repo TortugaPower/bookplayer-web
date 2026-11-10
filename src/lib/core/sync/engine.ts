@@ -19,11 +19,7 @@ import {
 	type SyncableItem,
 	Tier
 } from '../types';
-import {
-	allResources,
-	mergeResourcesFromWire,
-	queueResourceUpload
-} from '../integrations/external';
+import { mergeResourcesFromWire, queueResourceUpload, resourcesOf } from '../integrations/external';
 import * as repo from '../library/repository';
 import { audioRead } from '../library/audio';
 import { runUpload } from './multipart';
@@ -241,6 +237,7 @@ export async function requestPreferences(opts: { force?: boolean } = {}): Promis
  */
 export async function refreshOnReturn(): Promise<void> {
 	await requestFetch('');
+	if (passIsDue()) await requestIdentifiersSync();
 }
 
 // ---------- handlers ----------
@@ -374,36 +371,58 @@ async function fetchContents(relativePath: string, allowDelete: boolean): Promis
 		for (const l of listeners) l('lastPlayed', res.lastItemPlayed);
 }
 
+/** When the missing-items pass last finished, so it runs again weekly as on iOS. */
+const PASS_KEY = 'bookplayer.missingItemsPass';
+const PASS_EVERY_MS = 7 * 24 * 60 * 60 * 1000;
+
+function passIsDue(): boolean {
+	try {
+		return Date.now() - Number(localStorage.getItem(PASS_KEY) ?? 0) > PASS_EVERY_MS;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * The missing-items pass (the API's docs/multipart-uploads.md), as iOS runs
+ * it: after merging the root, ask the server about every local uuid.
+ * - `unknown` (no row has it, active or deleted): match its uuid, then
+ *   register it like an import, parents first, with its links (bookmarks
+ *   follow the registration). A book deleted on another device keeps its
+ *   uuid on the server, so it isn't brought back.
+ * - `unsynced` (a book with no file in storage): on Pro, upload the file if
+ *   it's here.
+ */
 async function syncIdentifiers(): Promise<void> {
-	const keys = new Set(await libraryApi.keys());
 	await fetchContents('', false);
 	const locals = await repo.allItems();
-	const resources = await allResources();
-	// Streamed books have no file here but are this library's own. They're never
-	// `synced`, so /keys never lists them: ask /status, which counts a uuid deleted
-	// on another device as known, and register only the ones the server has never
-	// seen. A streamed book deleted elsewhere then stays deleted. Other fileless
-	// books are cloud copies with nothing to send.
-	const streamed = new Set(
-		resources.filter((r) => r.syncStatus === 'stream').map((r) => r.libraryItemUuid)
-	);
-	const streamedHere = locals
-		.filter((i) => i.type === ItemType.BOOK && !i.hasLocalFile && streamed.has(i.uuid))
-		.map((i) => i.uuid);
-	const unknown = new Set(
-		streamedHere.length
-			? (await libraryApi.status(streamedHere)).unknown.map((u) => u.toLowerCase())
-			: []
-	);
-	for (const item of locals) {
-		if (keys.has(item.relativePath)) continue;
-		if (item.type === ItemType.BOOK && !item.hasLocalFile && !unknown.has(item.uuid.toLowerCase()))
-			continue;
-		await queueUploadMetadata(item, { withFile: item.hasLocalFile, withArtwork: true });
+	if (locals.length) {
+		const status = await libraryApi.status(locals.map((i) => i.uuid));
+		const unknown = new Set(status.unknown.map((u) => u.toLowerCase()));
+		const missing = locals
+			.filter((i) => unknown.has(i.uuid.toLowerCase()))
+			.sort((a, b) => a.relativePath.split('/').length - b.relativePath.split('/').length);
+		if (missing.length) {
+			// A legacy row at the same path takes the uuid; another uuid there is adopted.
+			await matchUuids(Object.fromEntries(missing.map((i) => [i.relativePath, i.uuid])));
+			for (const before of missing) {
+				const item = (await repo.getItemByPath(before.relativePath)) ?? before;
+				await queueUploadMetadata(item, { withFile: item.hasLocalFile, withArtwork: true });
+				for (const r of await resourcesOf(item.uuid)) await queueResourceUpload(r);
+			}
+		}
+		if (can.upload(await currentTier())) {
+			const unsynced = new Set(status.unsynced.map((u) => u.toLowerCase()));
+			for (const i of locals)
+				if (i.type === ItemType.BOOK && i.hasLocalFile && unsynced.has(i.uuid.toLowerCase()))
+					await enqueue('upload_file', { uuid: i.uuid }, `upload_file:${i.uuid}`);
+		}
 	}
-	// Links made before subscribing, or while offline, reach the server here,
-	// queued after the registrations above.
-	for (const r of resources) await queueResourceUpload(r);
+	try {
+		localStorage.setItem(PASS_KEY, String(Date.now()));
+	} catch {
+		// Private mode: the pass runs at the next sign-in or plan change instead.
+	}
 }
 
 /** The server takes at most this many entries per request. */

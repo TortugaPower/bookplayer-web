@@ -6,8 +6,6 @@ export interface UploadMetadataResponse {
 }
 
 export const libraryApi = {
-	keys: () => http.get<{ content: string[] }>('/library/keys').then((r) => r.content ?? []),
-
 	contents: (
 		relativePath: string,
 		opts: { sign?: boolean; uuid?: string; noLastItemPlayed?: boolean } = {}
@@ -64,7 +62,7 @@ export const libraryApi = {
 
 	/**
 	 * POST /library/status: of these uuids, the ones no row has, active or deleted
-	 * (`unknown`), and the books with no file (`unsynced`).
+	 * (`unknown`), and the books with no file in storage (`unsynced`).
 	 */
 	status: (uuids: string[]) =>
 		http

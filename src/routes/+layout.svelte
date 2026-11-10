@@ -14,12 +14,7 @@
 	import { session } from '$lib/state/session.svelte';
 	import { settings } from '$lib/state/settings.svelte';
 	import { player, playerView } from '$lib/state/player.svelte';
-	import {
-		initSync,
-		onSyncEvent,
-		refreshOnReturn,
-		requestPreferences
-	} from '$lib/core/sync/engine';
+	import { initSync, onSyncEvent, refreshOnReturn } from '$lib/core/sync/engine';
 	import { serverPlayIsNewer } from '$lib/core/sync/last-played';
 	import { auth } from '$lib/core/auth/service';
 	import { listenForHandoff } from '$lib/core/auth/desktop';
@@ -78,8 +73,9 @@
 			initSync();
 			// Desktop: look for a new version now and then (not in `tauri dev`).
 			updates.start({ auto: !dev });
-			// Settings changed on other devices since the last visit.
-			void requestPreferences();
+			// What other devices changed since the last visit: the root, preferences,
+			// and the weekly missing-items pass when it's due.
+			void refreshOnReturn();
 			void repo.purgeAutomaticMarkers();
 			void getFiles().then((f) => f.requestPersistence());
 			const last = settings.value.last_item_uuid;
