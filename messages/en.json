@@ -279,6 +279,8 @@
 	"queue_state_retrying": "Waiting to retry",
 	"queue_state_offline": "Offline",
 	"queue_state_signed-out": "Signed out",
+	"queue_state_needs-plan": "Needs Lite or Pro",
+	"queue_state_parked": "Stopped, tap Retry now",
 	"queue_attempts": "Attempt {count}",
 	"queue_retry_now": "Retry now",
 	"queue_remove": "Remove task",

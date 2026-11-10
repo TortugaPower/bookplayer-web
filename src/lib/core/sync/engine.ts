@@ -30,11 +30,14 @@ import { runUpload } from './multipart';
 import {
 	ACCOUNTLESS_QUEUES,
 	configureOutbox,
+	dropTask,
 	enqueue,
 	hasActiveTasks,
 	repointTasks,
-	startOutbox
+	startOutbox,
+	type GateResult
 } from './outbox';
+import { classifyFailure } from './failure';
 
 const fetchThrottle = new Map<string, number>();
 const FETCH_THROTTLE_MS = 30_000;
@@ -51,13 +54,38 @@ async function currentTier(): Promise<Tier> {
 	return (await loadAccount())?.tier ?? Tier.FREE;
 }
 
-/** Gate: no account means the worker pauses. Hardcover and media-server work needs none. */
-async function gate(queue: QueueKey): Promise<boolean> {
-	return ACCOUNTLESS_QUEUES.includes(queue) || !!(await loadAccount());
+/**
+ * Gate, checked before every task: account queues need an account and a plan
+ * that covers them, so a lapsed plan stops what was queued before it lapsed.
+ * Hardcover and media-server work needs neither.
+ */
+async function gate(queue: QueueKey): Promise<GateResult> {
+	if (ACCOUNTLESS_QUEUES.includes(queue)) return null;
+	const account = await loadAccount();
+	if (!account) return 'signed-out';
+	const allowed = queue === 'file' ? can.upload(account.tier) : can.cloudSync(account.tier);
+	return allowed ? null : 'needs-plan';
+}
+
+/**
+ * The server says the plan doesn't cover a task: ask RevenueCat. A lapsed plan
+ * runs the lapse path (queues cleared); Lite on a Pro-only task drops it;
+ * anything else keeps the queues held until Retry or the next launch.
+ */
+async function verifyAccount(task: SyncTask): Promise<void> {
+	const { auth } = await import('../auth/service');
+	const account = await auth.refreshTier();
+	if (!account || !can.cloudSync(account.tier)) return;
+	if (task.queueKey === 'file' && !can.upload(account.tier)) await dropTask(task.id);
 }
 
 export function initSync(): void {
-	configureOutbox({ handler: handleTask, gate });
+	configureOutbox({
+		handler: handleTask,
+		gate,
+		classify: classifyFailure,
+		onAccountPause: (task) => void verifyAccount(task).catch(() => {})
+	});
 	void startOutbox();
 }
 

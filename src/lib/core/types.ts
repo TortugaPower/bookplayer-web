@@ -130,7 +130,14 @@ export interface SyncTask {
 	createdAt: number;
 	errorMessage: string | null;
 	attempts: number;
+	/**
+	 * What a FAILED task holds back until Retry or the next launch: itself only,
+	 * every later task in its queue, or every queue of the account.
+	 */
+	pause?: TaskPause;
 }
+
+export type TaskPause = 'task' | 'queue' | 'account';
 
 /** Wire shape of a library item as the backend sends and receives it. */
 export interface SyncableItem {

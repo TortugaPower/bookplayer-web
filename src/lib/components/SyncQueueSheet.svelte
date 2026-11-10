@@ -62,7 +62,9 @@
 		running: m.queue_state_running,
 		retrying: m.queue_state_retrying,
 		offline: m.queue_state_offline,
-		'signed-out': m['queue_state_signed-out']
+		'signed-out': m['queue_state_signed-out'],
+		'needs-plan': m['queue_state_needs-plan'],
+		parked: m.queue_state_parked
 	};
 
 	/** What the task is about: the book's title, a path, or a preference key. */
@@ -319,7 +321,9 @@
 	}
 	.state.retrying,
 	.state.offline,
-	.state.signed-out {
+	.state.signed-out,
+	.state.needs-plan,
+	.state.parked {
 		color: var(--error);
 	}
 	/* The tasks: rows with inset separators, as on the account page. */

@@ -1,15 +1,24 @@
 /**
  * Durable task outbox. Tasks persist through the Store interface, run per
- * queue in insertion order with at most three queues concurrently, merge per
- * uuid for updates, retry forever with a 5 s sleep after a failure, and pause
- * 300 ms between tasks. RUNNING tasks left over from a previous session reset
- * to PENDING.
+ * queue in insertion order with every queue running at once, merge per uuid
+ * for updates, and pause 300 ms between tasks. RUNNING tasks left over from a
+ * previous session reset to PENDING.
+ *
+ * A failure is classified, as on iOS (SyncFailurePolicy): anything the
+ * classifier calls `retry` (network, 5xx, an answer with no error code) is
+ * tried again after 5 s, forever. A coded answer can never succeed as sent, so
+ * the task parks: alone, or holding its queue, or holding every account queue
+ * when the answer is about the account. Parked tasks run again on Retry and
+ * at the next launch.
  */
 import { getStore } from '../db';
 import { uuid } from '../id';
-import type { JobType, QueueKey, SyncTask } from '../types';
+import type { JobType, QueueKey, SyncTask, TaskPause } from '../types';
 
 export type TaskHandler = (task: SyncTask) => Promise<void>;
+
+/** What to do with a failed task. */
+export type FailureAction = 'retry' | TaskPause;
 
 /**
  * Thrown by a handler to park its task: it stays listed as failed and is not
@@ -64,13 +73,18 @@ const QUEUE_FOR: Record<JobType, QueueKey> = {
 };
 
 let handler: TaskHandler | null = null;
-let gate: ((queue: QueueKey) => Promise<boolean>) | null = null;
+/** Why a queue may not run now, or null when it may. */
+export type GateResult = null | 'signed-out' | 'needs-plan';
+let gate: ((queue: QueueKey) => Promise<GateResult>) | null = null;
+let classify: ((err: unknown, task: SyncTask) => FailureAction) | null = null;
+let onAccountPause: ((task: SyncTask) => void) | null = null;
 const running = new Set<QueueKey>();
 
 export const QUEUES: QueueKey[] = ['sync', 'file', 'preferences', 'hardcover', 'servers'];
 
 /** What each queue's worker is doing right now, for the queue view. */
-export type QueueState = 'idle' | 'running' | 'retrying' | 'offline' | 'signed-out';
+export type QueueState =
+	'idle' | 'running' | 'retrying' | 'offline' | 'signed-out' | 'needs-plan' | 'parked';
 const queueState: Record<QueueKey, QueueState> = {
 	sync: 'idle',
 	file: 'idle',
@@ -108,7 +122,6 @@ export async function removeTask(id: string): Promise<void> {
 	await notify();
 }
 
-/** Skip any retry backoff and start every queue that has work. */
 /** Skip any retry backoff, un-park failed tasks, and start every queue that has work. */
 export function wakeQueues(): void {
 	void (async () => {
@@ -116,7 +129,7 @@ export function wakeQueues(): void {
 		const parked = await store.getByIndex<SyncTask>('sync_tasks', 'status', 'FAILED');
 		await store.putMany(
 			'sync_tasks',
-			parked.map((t) => ({ ...t, status: 'PENDING' as const }))
+			parked.map((t) => ({ ...t, status: 'PENDING' as const, pause: undefined }))
 		);
 		for (const w of wakers.values()) w();
 		for (const q of QUEUES) void kick(q);
@@ -126,11 +139,17 @@ let counter = 0;
 
 export function configureOutbox(opts: {
 	handler: TaskHandler;
-	/** Whether a queue may run now; false pauses it as signed out. */
-	gate?: (queue: QueueKey) => Promise<boolean>;
+	/** Why a queue may not run now (signed out, no plan for it), or null. */
+	gate?: (queue: QueueKey) => Promise<GateResult>;
+	/** How a failure is handled. Without one, everything but ParkedError retries. */
+	classify?: (err: unknown, task: SyncTask) => FailureAction;
+	/** A task parked every account queue: check the account. */
+	onAccountPause?: (task: SyncTask) => void;
 }): void {
 	handler = opts.handler;
 	gate = opts.gate ?? null;
+	classify = opts.classify ?? null;
+	onAccountPause = opts.onAccountPause ?? null;
 }
 
 async function notify() {
@@ -212,19 +231,36 @@ export const ACCOUNTLESS_QUEUES: QueueKey[] = ['hardcover', 'servers'];
 
 /** Drop the account's tasks on sign-out. Hardcover and media-server work stays. */
 export async function clearOutbox(): Promise<void> {
+	await clearQueues(QUEUES.filter((q) => !ACCOUNTLESS_QUEUES.includes(q)));
+}
+
+/** Drop every task in these queues (a plan that no longer covers them). */
+export async function clearQueues(queues: QueueKey[]): Promise<void> {
 	const store = await getStore();
-	for (const q of QUEUES)
-		if (!ACCOUNTLESS_QUEUES.includes(q)) await store.deleteByIndex('sync_tasks', 'queueKey', q);
+	for (const q of queues) await store.deleteByIndex('sync_tasks', 'queueKey', q);
 	await notify();
 }
 
-/** Reset RUNNING leftovers and start a worker for every queue with pending work. */
+/** Drop one task, whatever its state, and let the queues it held move on. */
+export async function dropTask(id: string): Promise<void> {
+	await (await getStore()).delete('sync_tasks', id);
+	await notify();
+	for (const q of QUEUES) void kick(q);
+}
+
+/**
+ * Reset RUNNING leftovers, give parked tasks another try (once per launch, as
+ * on iOS), and start a worker for every queue with pending work.
+ */
 export async function startOutbox(): Promise<void> {
 	const store = await getStore();
-	const stuck = await store.getByIndex<SyncTask>('sync_tasks', 'status', 'RUNNING');
+	const stuck = [
+		...(await store.getByIndex<SyncTask>('sync_tasks', 'status', 'RUNNING')),
+		...(await store.getByIndex<SyncTask>('sync_tasks', 'status', 'FAILED'))
+	];
 	await store.putMany(
 		'sync_tasks',
-		stuck.map((t) => ({ ...t, status: 'PENDING' as const }))
+		stuck.map((t) => ({ ...t, status: 'PENDING' as const, pause: undefined }))
 	);
 	for (const q of QUEUES) void kick(q);
 	if (typeof window !== 'undefined') {
@@ -235,6 +271,16 @@ export async function startOutbox(): Promise<void> {
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Whether a parked task holds this queue: one of its own, or one that holds the account. */
+async function held(queue: QueueKey): Promise<boolean> {
+	const parked = await (await getStore()).getByIndex<SyncTask>('sync_tasks', 'status', 'FAILED');
+	return parked.some(
+		(t) =>
+			(t.pause === 'queue' && t.queueKey === queue) ||
+			(t.pause === 'account' && !ACCOUNTLESS_QUEUES.includes(queue))
+	);
+}
 
 async function nextPending(queue: QueueKey): Promise<SyncTask | undefined> {
 	const rows = await (await getStore()).getByIndex<SyncTask>('sync_tasks', 'queueKey', queue);
@@ -250,8 +296,13 @@ async function kick(queue: QueueKey): Promise<void> {
 				setState(queue, 'offline');
 				break;
 			}
-			if (gate && !(await gate(queue))) {
-				setState(queue, 'signed-out');
+			const closed = gate ? await gate(queue) : null;
+			if (closed) {
+				setState(queue, closed);
+				break;
+			}
+			if (await held(queue)) {
+				setState(queue, 'parked');
 				break;
 			}
 			const task = await nextPending(queue);
@@ -274,14 +325,19 @@ async function kick(queue: QueueKey): Promise<void> {
 				console.warn(`[outbox] ${task.jobType} failed: ${message}`);
 				// The handler may have saved state into the payload while running: keep it.
 				const latest = (await store.get<SyncTask>('sync_tasks', task.id)) ?? task;
-				if (err instanceof ParkedError) {
-					await store.put('sync_tasks', {
+				const action: FailureAction =
+					err instanceof ParkedError ? 'task' : (classify?.(err, task) ?? 'retry');
+				if (action !== 'retry') {
+					const parked: SyncTask = {
 						...latest,
 						status: 'FAILED',
 						errorMessage: message,
-						attempts: task.attempts + 1
-					});
+						attempts: task.attempts + 1,
+						pause: action
+					};
+					await store.put('sync_tasks', parked);
 					await notify();
+					if (action === 'account') onAccountPause?.(parked);
 					continue;
 				}
 				await store.put('sync_tasks', {

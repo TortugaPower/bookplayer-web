@@ -77,6 +77,91 @@ describe('outbox', () => {
 		});
 	});
 
+	it('parks a task that classifies as one, and runs the rest of its queue', async () => {
+		const seen: string[] = [];
+		outbox.configureOutbox({
+			handler: async (t) => {
+				if (t.payload.uuid === 'bad') throw new Error('item_not_found');
+				seen.push(String(t.payload.uuid));
+			},
+			classify: () => 'task'
+		});
+		await outbox.enqueue('update', { uuid: 'bad' }, 'update:bad');
+		await outbox.enqueue('update', { uuid: 'ok' }, 'update:ok');
+		await vi.waitFor(() => expect(seen).toEqual(['ok']), { timeout: 3000 });
+		const [t] = await outbox.listTasks();
+		expect(t).toMatchObject({ status: 'FAILED', pause: 'task' });
+	});
+
+	it('holds the queue behind a parked structural task until Retry', async () => {
+		let fail = true;
+		const seen: string[] = [];
+		outbox.configureOutbox({
+			handler: async (t) => {
+				if (fail && t.payload.uuid === 'm') throw new Error('item_not_found');
+				seen.push(String(t.payload.uuid));
+			},
+			classify: () => 'queue'
+		});
+		await outbox.enqueue('move', { uuid: 'm' });
+		await outbox.enqueue('update', { uuid: 'after' }, 'update:after');
+		await vi.waitFor(() => expect(outbox.queueStates().sync).toBe('parked'), { timeout: 3000 });
+		expect(seen).toEqual([]);
+		fail = false;
+		outbox.wakeQueues();
+		await vi.waitFor(() => expect(seen).toEqual(['m', 'after']), { timeout: 3000 });
+	});
+
+	it('holds every account queue on an account answer, and reports it once', async () => {
+		const paused: string[] = [];
+		const seen: string[] = [];
+		outbox.configureOutbox({
+			handler: async (t) => {
+				if (t.payload.uuid === 'u') throw new Error('not_subscribed');
+				seen.push(String(t.payload.uuid));
+			},
+			classify: () => 'account',
+			onAccountPause: (t) => void paused.push(String(t.payload.uuid))
+		});
+		await outbox.enqueue('update', { uuid: 'u' }, 'update:u');
+		await vi.waitFor(() => expect(paused).toEqual(['u']), { timeout: 3000 });
+		await outbox.enqueue('upload_preference', { uuid: 'p' }, 'pref:p');
+		await vi.waitFor(() => expect(outbox.queueStates().preferences).toBe('parked'), {
+			timeout: 3000
+		});
+		expect(seen).toEqual([]);
+	});
+
+	it('stops a queue the gate closes, saying why', async () => {
+		outbox.configureOutbox({
+			handler: async () => {},
+			gate: async () => 'needs-plan'
+		});
+		await outbox.enqueue('update', { uuid: 'x' }, 'update:x');
+		await vi.waitFor(() => expect(outbox.queueStates().sync).toBe('needs-plan'));
+		expect(await outbox.listTasks()).toHaveLength(1);
+	});
+
+	it('gives parked tasks another try at launch', async () => {
+		rows.set('p', {
+			id: 'p',
+			taskID: 'update:p',
+			queueKey: 'sync',
+			jobType: 'update',
+			position: 1,
+			payload: { uuid: 'p' },
+			status: 'FAILED',
+			pause: 'queue',
+			createdAt: 0,
+			errorMessage: 'x',
+			attempts: 1
+		});
+		const seen: string[] = [];
+		outbox.configureOutbox({ handler: async (t) => void seen.push(String(t.payload.uuid)) });
+		await outbox.startOutbox();
+		await vi.waitFor(() => expect(seen).toEqual(['p']), { timeout: 3000 });
+	});
+
 	it('removes a pending task on request', async () => {
 		outbox.configureOutbox({ handler: () => new Promise(() => undefined) });
 		await outbox.enqueue('upload_preference', { key: 'a' }, 'pref:a');
