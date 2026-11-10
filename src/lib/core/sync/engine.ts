@@ -324,7 +324,13 @@ async function fetchContents(relativePath: string, allowDelete: boolean): Promis
 	}
 	if (relativePath) await repo.rollupPath(relativePath);
 	if (Object.keys(missingUuid).length)
-		await enqueue('match_uuids', { items: missingUuid }, 'match_uuids');
+		// Pending matches from earlier fetches keep their entries.
+		await enqueue('match_uuids', { items: missingUuid }, 'match_uuids', (before, after) => ({
+			items: {
+				...(before.items as Record<string, string>),
+				...(after.items as Record<string, string>)
+			}
+		}));
 	for (const l of listeners) l('fetched');
 	if (res.lastItemPlayed !== undefined)
 		for (const l of listeners) l('lastPlayed', res.lastItemPlayed);
@@ -362,11 +368,17 @@ async function syncIdentifiers(): Promise<void> {
 	for (const r of resources) await queueResourceUpload(r);
 }
 
+/** The server takes at most this many entries per request. */
+const MATCH_BATCH = 1000;
+
 async function matchUuids(items: Record<string, string>): Promise<void> {
-	const r = await libraryApi.matchUuids(items);
-	for (const c of r.conflicts ?? []) {
-		await repo.repointUuid(c.key, c.uuid);
-		await repointTasks(c.key, c.uuid);
+	const entries = Object.entries(items);
+	for (let i = 0; i < entries.length; i += MATCH_BATCH) {
+		const r = await libraryApi.matchUuids(Object.fromEntries(entries.slice(i, i + MATCH_BATCH)));
+		for (const c of r.conflicts ?? []) {
+			await repo.repointUuid(c.key, c.uuid);
+			await repointTasks(c.key, c.uuid);
+		}
 	}
 }
 

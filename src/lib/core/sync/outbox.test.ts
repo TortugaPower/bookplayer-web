@@ -36,6 +36,24 @@ describe('outbox', () => {
 		expect(tasks[0].payload.currentTime).toBe(9);
 	});
 
+	it('turns a pending set into a delete when the delete follows it', async () => {
+		await outbox.enqueue('set_bookmark', { uuid: 'b', active: true }, 'bookmark:1');
+		await outbox.enqueue('delete_bookmark', { uuid: 'b', active: false }, 'bookmark:1');
+		const tasks = await outbox.listTasks();
+		expect(tasks).toHaveLength(1);
+		expect(tasks[0]).toMatchObject({ jobType: 'delete_bookmark', payload: { active: false } });
+	});
+
+	it('combines payloads through mergePayload', async () => {
+		const merge = (a: Record<string, unknown>, b: Record<string, unknown>) => ({
+			items: { ...(a.items as object), ...(b.items as object) }
+		});
+		await outbox.enqueue('match_uuids', { items: { a: '1' } }, 'match_uuids', merge);
+		await outbox.enqueue('match_uuids', { items: { b: '2' } }, 'match_uuids', merge);
+		const [t] = await outbox.listTasks();
+		expect(t.payload.items).toEqual({ a: '1', b: '2' });
+	});
+
 	it('routes jobs to their queue and lists them queue by queue in order', async () => {
 		await outbox.enqueue('upload_file', { uuid: 'f' });
 		await outbox.enqueue('update', { uuid: 'x' }, 'update:x');

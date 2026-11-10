@@ -172,19 +172,28 @@ export async function hasActiveTasks(queue: QueueKey = 'sync'): Promise<boolean>
 
 /**
  * Enqueue a task. `taskID` dedups: an existing PENDING task with the same id
- * has its payload merged (later fields win) instead of a new row.
+ * takes the new job type (a delete queued behind its own pending set is a
+ * delete) and has its payload merged, later fields winning, or through
+ * `mergePayload` when a field needs combining rather than replacing.
  */
 export async function enqueue(
 	jobType: JobType,
 	payload: Record<string, unknown>,
-	taskID?: string
+	taskID?: string,
+	mergePayload?: (
+		before: Record<string, unknown>,
+		after: Record<string, unknown>
+	) => Record<string, unknown>
 ): Promise<SyncTask> {
 	const store = await getStore();
 	const id = taskID ?? `${jobType}:${uuid()}`;
 	const existing = await store.getOneByIndex<SyncTask>('sync_tasks', 'taskID', id);
 	let task: SyncTask;
 	if (existing && existing.status === 'PENDING') {
-		task = { ...existing, payload: { ...existing.payload, ...payload } };
+		const merged = mergePayload
+			? mergePayload(existing.payload, payload)
+			: { ...existing.payload, ...payload };
+		task = { ...existing, jobType, payload: merged };
 	} else if (existing && existing.status === 'RUNNING') {
 		// Let the running one finish; queue a follow-up with a fresh id.
 		task = makeTask(jobType, payload, `${id}:${uuid()}`);
