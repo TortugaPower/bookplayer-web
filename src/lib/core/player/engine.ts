@@ -229,7 +229,11 @@ export class PlayerEngine {
 		this.advanceOnFailure = this.state.playing || !!opts.continuing;
 		const token = ++this.loadToken;
 		this.resignedFor = null;
-		if (!opts.adopting) await this.saveProgress(true);
+		if (opts.adopting) {
+			// A seek's push still waiting would send the older local position over
+			// the one being adopted.
+			this.cancelPendingPush();
+		} else await this.saveProgress(true);
 		this.clearSleepIfChapterArmed(item);
 		// If this load fails before a source is set, the previous book stays loaded.
 		const snapshot = this.snapshot();
@@ -891,13 +895,27 @@ export class PlayerEngine {
 		await this.pushProgress(updated);
 	}
 
+	private cancelPendingPush(): void {
+		if (this.pushTimer) clearTimeout(this.pushTimer);
+		this.pushTimer = null;
+	}
+
+	/**
+	 * Send a seek's waiting position now: the timer lives only in memory, so a
+	 * hidden or closing tab would lose it.
+	 */
+	async flushPendingPush(): Promise<void> {
+		const item = this.state.item;
+		if (!this.pushTimer || !item) return;
+		this.cancelPendingPush();
+		const latest = await repo.getItem(item.uuid);
+		if (latest) await this.pushProgress(latest);
+	}
+
 	/** Send a saved position on: the cloud update, its folders, Hardcover and media servers. */
 	private async pushProgress(item: LibraryItem): Promise<void> {
 		this.lastPushAt = Date.now();
-		if (this.pushTimer) {
-			clearTimeout(this.pushTimer);
-			this.pushTimer = null;
-		}
+		this.cancelPendingPush();
 		await queueUpdate(item);
 		await rollupAndQueue(item);
 		await onProgressSaved(item);
@@ -1015,6 +1033,9 @@ export const player = new PlayerEngine();
 if (typeof window !== 'undefined') {
 	window.addEventListener('beforeunload', () => {
 		void player.saveProgress(true);
+	});
+	document.addEventListener('visibilitychange', () => {
+		if (document.visibilityState === 'hidden') void player.flushPendingPush();
 	});
 }
 

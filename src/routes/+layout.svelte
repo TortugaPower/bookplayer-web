@@ -98,7 +98,10 @@
 			if (!local) return;
 			const { item } = mergeFromWire(local, payload);
 			const playing = playerView.s.playing;
-			const action = resumeAction(item, playerView.s.item, playing);
+			// The stored row: the player's copy of the item can lag its last save.
+			const inPlayer = playerView.s.item;
+			const current = inPlayer ? ((await repo.getItem(inPlayer.uuid)) ?? inPlayer) : null;
+			const action = resumeAction(item, current, playing);
 			if (!action) return;
 			await player.load(
 				{ ...local, currentTime: item.currentTime, lastPlayDate: item.lastPlayDate },

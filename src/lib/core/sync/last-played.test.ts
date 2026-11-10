@@ -36,10 +36,14 @@ describe('resumeAction', () => {
 		expect(resumeAction({ uuid: 'a', lastPlayDate: 1_762_700_000_000 }, here, false)).toBeNull();
 	});
 
-	it('switches to another book only when nothing is playing', () => {
-		const other = { uuid: 'b', lastPlayDate: 1 };
+	it('switches to another book played more recently, only when nothing is playing', () => {
+		const other = { uuid: 'b', lastPlayDate: 1_762_700_100_000 };
 		expect(resumeAction(other, here, false)).toBe('switch');
 		expect(resumeAction(other, here, true)).toBeNull();
 		expect(resumeAction(other, null, false)).toBe('switch');
+	});
+
+	it('keeps our book when the other one was played earlier', () => {
+		expect(resumeAction({ uuid: 'b', lastPlayDate: 1 }, here, false)).toBeNull();
 	});
 });

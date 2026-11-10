@@ -117,7 +117,9 @@
 	// for that is what made covers blink.
 	const uuid = $derived(item.uuid);
 	const type = $derived(item.type);
-	const remoteImage = $derived(item.artworkURL ? imageOf(item.artworkURL) : null);
+	// Freshness counts: after expired links, a fetch's new link to the same image
+	// must still bring the cover back.
+	const remoteImage = $derived(fresh(item.artworkURL) ? imageOf(item.artworkURL!) : null);
 
 	$effect(() => {
 		void remoteImage;

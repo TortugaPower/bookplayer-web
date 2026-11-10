@@ -20,9 +20,13 @@ export function serverPlayIsNewer(
  * - `reload`: it's the book in the player and was played more recently
  *   elsewhere. Reload it at that position, even mid-playback (playing on if
  *   it was), so our next save can't overwrite the newer position.
- * - `switch`: it's another book. Load it, paused, but only when nothing is
- *   playing.
+ * - `switch`: it's another book, played more recently than ours. Load it,
+ *   paused, but only when nothing is playing. (iOS switches whatever the
+ *   dates; here a play of ours that hasn't reached the server yet, such as a
+ *   parked update, must not be swapped for an older book.)
  * - null: nothing to do.
+ *
+ * `current` should be the stored row: the player's copy can lag a save.
  */
 export function resumeAction(
 	server: { uuid: string; lastPlayDate: number | null },
@@ -30,5 +34,5 @@ export function resumeAction(
 	playing: boolean
 ): 'reload' | 'switch' | null {
 	if (current?.uuid === server.uuid) return serverPlayIsNewer(server, current) ? 'reload' : null;
-	return playing ? null : 'switch';
+	return playing || !serverPlayIsNewer(server, current) ? null : 'switch';
 }
