@@ -34,7 +34,9 @@ vi.mock('../api/library', () => ({
 		}),
 		partUrls: vi.fn(async (b: { partNumbers: number[] }) => {
 			calls.push(`url:${b.partNumbers.join(',')}`);
-			return b.partNumbers.map((n) => ({ partNumber: n, url: `https://s3/${n}` }));
+			// As the API sends it: Unix seconds on the server's clock, here long past,
+			// as if this device's clock ran far ahead.
+			return b.partNumbers.map((n) => ({ partNumber: n, url: `https://s3/${n}`, expiresAt: 1 }));
 		}),
 		uploadComplete: vi.fn(async () => {
 			calls.push('complete');

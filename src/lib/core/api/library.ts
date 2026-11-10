@@ -93,7 +93,8 @@ export const libraryApi = {
 	partUrls: (body: { uuid: string; uploadId: string; partNumbers: number[] }) =>
 		http
 			.post<{
-				parts?: { partNumber: number; url: string; expiresAt?: string }[];
+				/** `expiresAt` is Unix seconds on the server's clock. */
+				parts?: { partNumber: number; url: string; expiresAt?: number }[];
 			}>('/library/upload/parts', body)
 			.then((r) => r.parts ?? []),
 

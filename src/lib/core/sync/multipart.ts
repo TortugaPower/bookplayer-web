@@ -30,8 +30,13 @@ export const ATTEMPTS_PER_PART = 5;
  * worth, so URLs aren't held long enough to expire before their part goes.
  */
 export const URL_BATCH = 8;
-/** A URL this close to expiring is fetched again rather than used. */
-const URL_MARGIN_MS = 60_000;
+/**
+ * How long a prefetched URL is used before asking again. Timed on this
+ * device's clock from when it was fetched, never against the server's expiry,
+ * so a clock that's off can't make every URL look stale. A URL S3 refuses
+ * (403) is fetched again anyway.
+ */
+const PREFETCH_FRESH_MS = 5 * 60_000;
 export const PARTS_MISSING_ROUNDS = 5;
 
 export interface UploadState {
@@ -127,38 +132,37 @@ async function sendParts(
 	let failure: UploadError | null = null;
 
 	// Part URLs come in batches: the one needed now plus the next parts not yet
-	// started. A refused (403) or nearly expired URL is fetched again.
-	const urls = new Map<number, { url: string; expiresAt: number | null }>();
+	// started. Each URL is used once; a refused (403) one is fetched again.
+	const urls = new Map<number, { url: string; fetchedAt: number }>();
 	const started = new Set<number>();
 	let refill: Promise<void> | null = null;
+	const take = (n: number, maxAge: number): string | null => {
+		const hit = urls.get(n);
+		urls.delete(n);
+		return hit && Date.now() - hit.fetchedAt < maxAge ? hit.url : null;
+	};
 	const urlFor = async (n: number): Promise<string> => {
-		for (;;) {
-			const hit = urls.get(n);
-			urls.delete(n);
-			if (hit && (hit.expiresAt === null || hit.expiresAt - URL_MARGIN_MS > Date.now()))
-				return hit.url;
-			if (refill) {
-				await refill;
-				if (urls.has(n)) continue;
-			}
-			const ask = [n, ...pending.filter((p) => p !== n && !started.has(p) && !urls.has(p))].slice(
-				0,
-				URL_BATCH
-			);
-			refill = libraryApi
-				.partUrls({ uuid, uploadId, partNumbers: ask })
-				.then((parts) => {
-					for (const p of parts)
-						if (p.url)
-							urls.set(p.partNumber, {
-								url: p.url,
-								expiresAt: p.expiresAt ? Date.parse(p.expiresAt) : null
-							});
-				})
-				.finally(() => (refill = null));
-			await refill;
-			if (!urls.has(n)) throw new UploadError('no_part_url');
-		}
+		// Prefetched by another part's request, or that request is under way.
+		if (refill) await refill;
+		const prefetched = take(n, PREFETCH_FRESH_MS);
+		if (prefetched) return prefetched;
+		const ask = [n, ...pending.filter((p) => p !== n && !started.has(p) && !urls.has(p))].slice(
+			0,
+			URL_BATCH
+		);
+		const request = libraryApi.partUrls({ uuid, uploadId, partNumbers: ask }).then((parts) => {
+			const now = Date.now();
+			for (const p of parts) if (p.url) urls.set(p.partNumber, { url: p.url, fetchedAt: now });
+		});
+		refill = request.finally(() => {
+			if (refill === guarded) refill = null;
+		});
+		const guarded = refill;
+		await request;
+		// Fetched for this part just now: used as is.
+		const own = take(n, Infinity);
+		if (!own) throw new UploadError('no_part_url');
+		return own;
 	};
 
 	const sendOne = async (n: number) => {
