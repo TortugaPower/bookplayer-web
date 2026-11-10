@@ -101,6 +101,8 @@ export async function requestFetch(
 	if (!opts.force && now - last < FETCH_THROTTLE_MS) return;
 	if (!opts.force && (await hasActiveTasks('sync'))) return;
 	fetchThrottle.set(relativePath, now);
+	// The root fetch brings preferences along, as iOS does with each list sync.
+	if (!relativePath) void requestPreferences();
 	await enqueue(
 		'fetch_contents',
 		{ relativePath, allowDelete: opts.allowDelete ?? true },
@@ -202,9 +204,24 @@ export async function queueSortPreference(folderUuid: string | null): Promise<vo
 	await enqueue('upload_preference', { key, sort: encodeSort(getSort(folderUuid)) }, `pref:${key}`);
 }
 
-export async function requestPreferences(): Promise<void> {
+/** Preferences are pulled at most this often unless forced (login), as on iOS. */
+const PREFERENCES_COOLDOWN_MS = 60_000;
+let lastPreferences = 0;
+
+export async function requestPreferences(opts: { force?: boolean } = {}): Promise<void> {
 	if (!can.cloudSync(await currentTier())) return;
+	if (!opts.force && Date.now() - lastPreferences < PREFERENCES_COOLDOWN_MS) return;
+	lastPreferences = Date.now();
 	await enqueue('fetch_preferences', {}, 'fetch_preferences');
+}
+
+/**
+ * The tab or window is back in front: catch up on what other devices changed,
+ * as iOS does on returning to the foreground. Both requests keep their
+ * throttles, so switching tabs back and forth costs nothing extra.
+ */
+export async function refreshOnReturn(): Promise<void> {
+	await requestFetch('');
 }
 
 // ---------- handlers ----------

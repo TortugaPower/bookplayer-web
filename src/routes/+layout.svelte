@@ -14,7 +14,12 @@
 	import { session } from '$lib/state/session.svelte';
 	import { settings } from '$lib/state/settings.svelte';
 	import { player, playerView } from '$lib/state/player.svelte';
-	import { initSync, onSyncEvent } from '$lib/core/sync/engine';
+	import {
+		initSync,
+		onSyncEvent,
+		refreshOnReturn,
+		requestPreferences
+	} from '$lib/core/sync/engine';
 	import { serverPlayIsNewer } from '$lib/core/sync/last-played';
 	import { auth } from '$lib/core/auth/service';
 	import { listenForHandoff } from '$lib/core/auth/desktop';
@@ -73,6 +78,8 @@
 			initSync();
 			// Desktop: look for a new version now and then (not in `tauri dev`).
 			updates.start({ auto: !dev });
+			// Settings changed on other devices since the last visit.
+			void requestPreferences();
 			void repo.purgeAutomaticMarkers();
 			void getFiles().then((f) => f.requestPersistence());
 			const last = settings.value.last_item_uuid;
@@ -98,10 +105,15 @@
 				{ silent: true, adopting: true }
 			);
 		});
+		const onVisible = () => {
+			if (document.visibilityState === 'visible') void refreshOnReturn();
+		};
+		document.addEventListener('visibilitychange', onVisible);
 		return () => {
 			cancelled = true;
 			off();
 			stopHandoff();
+			document.removeEventListener('visibilitychange', onVisible);
 		};
 	});
 

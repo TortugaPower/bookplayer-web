@@ -63,7 +63,7 @@ async function finishLogin(
 	wakeQueues();
 	if (tier === Tier.LITE || tier === Tier.PRO) {
 		void requestIdentifiersSync();
-		void requestPreferences();
+		void requestPreferences({ force: true });
 	}
 	return account;
 }
