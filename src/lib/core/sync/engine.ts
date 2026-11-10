@@ -29,6 +29,7 @@ import {
 	dropTask,
 	enqueue,
 	hasActiveTasks,
+	hasTask,
 	repointTasks,
 	startOutbox,
 	type GateResult
@@ -429,9 +430,14 @@ async function syncIdentifiers(): Promise<void> {
 		}
 		if (can.upload(await currentTier())) {
 			const unsynced = new Set(status.unsynced.map((u) => u.toLowerCase()));
-			for (const i of locals)
-				if (i.type === ItemType.BOOK && i.hasLocalFile && unsynced.has(i.uuid.toLowerCase()))
-					await enqueue('upload_file', { uuid: i.uuid }, `upload_file:${i.uuid}`);
+			for (const i of locals) {
+				if (i.type !== ItemType.BOOK || !i.hasLocalFile || !unsynced.has(i.uuid.toLowerCase()))
+					continue;
+				// A book still uploading is unsynced too: queuing it again would start
+				// a second full upload once the first one finishes.
+				const taskID = `upload_file:${i.uuid}`;
+				if (!(await hasTask(taskID))) await enqueue('upload_file', { uuid: i.uuid }, taskID);
+			}
 		}
 	}
 	try {

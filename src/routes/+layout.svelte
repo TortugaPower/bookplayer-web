@@ -98,10 +98,11 @@
 			const local = await repo.getItemByPath(payload.relativePath);
 			if (!local) return;
 			const { item } = mergeFromWire(local, payload);
-			const playing = playerView.s.playing;
-			// The stored row: the player's copy of the item can lag its last save.
-			const inPlayer = playerView.s.item;
-			const current = inPlayer ? ((await repo.getItem(inPlayer.uuid)) ?? inPlayer) : null;
+			const playing = player.state.playing;
+			// The engine's own copy: every save updates it, and unlike the stored
+			// row it isn't overwritten by the root merge that fired this event
+			// (that merge already wrote the server's date into a root book's row).
+			const current = player.state.item;
 			const action = resumeAction(item, current, playing);
 			if (!action) return;
 			await player.load(

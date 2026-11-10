@@ -59,8 +59,11 @@ vi.mock('../library/repository', () => ({
 }));
 vi.mock('../library/audio', () => ({ audioRead: vi.fn() }));
 vi.mock('./multipart', () => ({ runUpload: vi.fn() }));
+/** taskIDs the outbox already holds (queued, running or parked). */
+const existingTasks = new Set<string>();
 vi.mock('./outbox', async (actual) => ({
 	...(await actual<typeof import('./outbox')>()),
+	hasTask: async (taskID: string) => existingTasks.has(taskID),
 	configureOutbox: (o: { handler: typeof handler }) => void (handler = o.handler),
 	startOutbox: async () => {},
 	enqueue: async (job: string, payload: { uuid?: string }) =>
@@ -75,6 +78,7 @@ const item = (uuid: string, path: string, hasLocalFile = true, type = ItemType.B
 	({ uuid, relativePath: path, type, hasLocalFile }) as LibraryItem;
 
 beforeEach(() => {
+	existingTasks.clear();
 	locals = [];
 	unknownToServer = [];
 	unsyncedOnServer = [];
@@ -125,6 +129,14 @@ describe('the missing-items pass', () => {
 		expect(enqueued).toEqual(['upload_file:nofile']);
 		enqueued.length = 0;
 		account = { ...account, tier: Tier.LITE };
+		await pass();
+		expect(enqueued).toEqual([]);
+	});
+
+	it('leaves a book alone while its upload is queued or running', async () => {
+		locals = [item('uploading', 'u.m4b')];
+		unsyncedOnServer = ['uploading'];
+		existingTasks.add('upload_file:uploading');
 		await pass();
 		expect(enqueued).toEqual([]);
 	});

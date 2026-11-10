@@ -181,6 +181,12 @@ export async function hasActiveTasks(queue: QueueKey = 'sync'): Promise<boolean>
  * delete) and has its payload merged, later fields winning, or through
  * `mergePayload` when a field needs combining rather than replacing.
  */
+/** Whether a task with this id is queued, running or parked. */
+export async function hasTask(taskID: string): Promise<boolean> {
+	const store = await getStore();
+	return !!(await store.getOneByIndex<SyncTask>('sync_tasks', 'taskID', taskID));
+}
+
 export async function enqueue(
 	jobType: JobType,
 	payload: Record<string, unknown>,
