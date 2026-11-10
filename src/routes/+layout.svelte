@@ -15,6 +15,7 @@
 	import { settings } from '$lib/state/settings.svelte';
 	import { player, playerView } from '$lib/state/player.svelte';
 	import { initSync, onSyncEvent, refreshOnReturn } from '$lib/core/sync/engine';
+	import { library } from '$lib/state/library.svelte';
 	import { resumeAction } from '$lib/core/sync/last-played';
 	import { auth } from '$lib/core/auth/service';
 	import { listenForHandoff } from '$lib/core/auth/desktop';
@@ -109,7 +110,8 @@
 			);
 		});
 		const onVisible = () => {
-			if (document.visibilityState === 'visible') void refreshOnReturn();
+			if (document.visibilityState === 'visible')
+				void refreshOnReturn(library.folder?.relativePath ?? null);
 		};
 		document.addEventListener('visibilitychange', onVisible);
 		return () => {

@@ -242,7 +242,9 @@ export async function runUpload(
 		}
 		// Out of restarts: start clean on the manual retry.
 		await save({ ...s, uploadId: null, restartCount: 0, progress: 0 });
-		throw new ParkedError(`${cause}: the upload kept failing; press Retry to start over`);
+		throw new ParkedError(
+			`${cause}: the upload kept failing; it starts over on Retry or the next launch`
+		);
 	};
 
 	if (s.uploadId && s.fileSize !== file.size) await save({ ...s, uploadId: null });

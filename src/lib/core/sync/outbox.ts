@@ -21,9 +21,10 @@ export type TaskHandler = (task: SyncTask) => Promise<void>;
 export type FailureAction = 'retry' | TaskPause;
 
 /**
- * Thrown by a handler to park its task: it stays listed as failed and is not
- * retried until the user presses Retry (an upload past its restart budget, a
- * file too large to back up).
+ * Thrown by a handler to park its task: it stays listed as failed until the
+ * user presses Retry or the app starts again, which retries every parked task
+ * once, as iOS does (an upload past its restart budget, a file too large to
+ * back up).
  */
 export class ParkedError extends Error {
 	constructor(message: string) {

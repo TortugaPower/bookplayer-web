@@ -89,13 +89,18 @@ export function initSync(): void {
 
 export async function requestFetch(
 	relativePath: string,
-	opts: { force?: boolean; allowDelete?: boolean } = {}
+	opts: {
+		force?: boolean;
+		allowDelete?: boolean;
+		/** The caller already checked the sync queue was idle. */
+		idleChecked?: boolean;
+	} = {}
 ): Promise<void> {
 	if (!can.cloudSync(await currentTier())) return;
 	const now = Date.now();
 	const last = fetchThrottle.get(relativePath) ?? 0;
 	if (!opts.force && now - last < FETCH_THROTTLE_MS) return;
-	if (!opts.force && (await hasActiveTasks('sync'))) return;
+	if (!opts.force && !opts.idleChecked && (await hasActiveTasks('sync'))) return;
 	fetchThrottle.set(relativePath, now);
 	// The root fetch brings preferences along, as iOS does with each list sync.
 	if (!relativePath) void requestPreferences();
@@ -238,11 +243,16 @@ export async function requestPreferences(opts: { force?: boolean } = {}): Promis
 
 /**
  * The tab or window is back in front: catch up on what other devices changed,
- * as iOS does on returning to the foreground. Both requests keep their
- * throttles, so switching tabs back and forth costs nothing extra.
+ * as iOS does on returning to the foreground: the root (last-played and
+ * preferences) and the folder on screen. Idle is checked once for both, so
+ * the root's fetch doesn't make the folder's look busy. Each keeps its
+ * throttle, so switching tabs back and forth costs nothing extra.
  */
-export async function refreshOnReturn(): Promise<void> {
-	await requestFetch('');
+export async function refreshOnReturn(openFolder: string | null = null): Promise<void> {
+	if (!(await hasActiveTasks('sync'))) {
+		await requestFetch('', { idleChecked: true });
+		if (openFolder) await requestFetch(openFolder, { idleChecked: true });
+	}
 	if (passIsDue()) await requestIdentifiersSync();
 }
 
