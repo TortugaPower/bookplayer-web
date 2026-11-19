@@ -55,19 +55,24 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
+        # platform: the TAURI_ENV_PLATFORM `tauri build` would give the web build (the OS part of
+        # the target triple).
         include:
           - name: macOS
             os: macos-latest
             args: --target universal-apple-darwin
             rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
+            platform: darwin
           - name: Windows
             os: windows-latest
             args: ''
             rust-targets: ''
+            platform: windows
           - name: Linux
             os: ubuntu-22.04
             args: ''
             rust-targets: ''
+            platform: linux
     runs-on: ${{ matrix.os }}
     environment: production
     defaults:
@@ -102,7 +107,7 @@ jobs:
         # A release is always signed and notarized: the updater would hand an unsigned build to
         # every installed Mac, where Gatekeeper blocks it, and a published version can't be
         # replaced. So a missing Apple value stops the run before anything is built. The values
-        # themselves reach only the Build step.
+        # themselves reach only the desktop build step.
         if: runner.os == 'macOS'
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -122,19 +127,14 @@ jobs:
             exit 1
           fi
 
-      - name: Build
-        # Updater files only here: a local `tauri build` has no signing key and must still work.
-        run: npx tauri build ${{ matrix.args }} --config '{"bundle":{"createUpdaterArtifacts":true}}'
+      - name: Build the web app
+        # A step of its own, with no secrets: Vite and every npm package it loads run here, so none
+        # of them can read the signing key or the Apple certificate. TAURI_ENV_PLATFORM is what
+        # `tauri build` sets when it runs this build itself: vite.config.ts leaves out the web CSP
+        # when it is set, since the desktop shell needs ipc: and asset:.
+        run: npm run build
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # Mac signing and notarization, for this step only and only on the Mac runner.
-          APPLE_CERTIFICATE: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE || '' }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
-          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && secrets.APPLE_SIGNING_IDENTITY || '' }}
-          APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}
-          APPLE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_PASSWORD || '' }}
-          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
+          TAURI_ENV_PLATFORM: ${{ matrix.platform }}
           # The same public values deploy.yml compiles into the web app.
           PUBLIC_API_BASE_URL: ${{ vars.PUBLIC_API_BASE_URL }}
           PUBLIC_WEB_APP_URL: ${{ vars.PUBLIC_WEB_APP_URL }}
@@ -148,6 +148,11 @@ jobs:
         # string, and here the auto-updater would take it to every installed app.
         run: |
           set -euo pipefail
+          # The web CSP in the desktop app would block the shell's ipc: and asset: URLs.
+          if grep -qi 'http-equiv="content-security-policy"' build/index.html; then
+            echo "::error::build/index.html has the web CSP: the web build didn't get TAURI_ENV_PLATFORM"
+            exit 1
+          fi
           if [ -z "${PUBLIC_API_BASE_URL:-}" ]; then
             echo "::error::PUBLIC_API_BASE_URL is empty, set it on the production environment"
             exit 1
@@ -165,6 +170,22 @@ jobs:
           PUBLIC_API_BASE_URL: ${{ vars.PUBLIC_API_BASE_URL }}
           PUBLIC_GOOGLE_CLIENT_ID: ${{ vars.PUBLIC_GOOGLE_CLIENT_ID }}
           PUBLIC_APPLE_CLIENT_ID: ${{ vars.PUBLIC_APPLE_CLIENT_ID }}
+
+      - name: Build the desktop app
+        # The web app is already built, so beforeBuildCommand is off: only the Tauri CLI and the
+        # Rust build run with the keys. Updater files only here: a local `tauri build` has no
+        # signing key and must still work.
+        run: npx tauri build ${{ matrix.args }} --config '{"build":{"beforeBuildCommand":""},"bundle":{"createUpdaterArtifacts":true}}'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # Mac signing and notarization, for this step only and only on the Mac runner.
+          APPLE_CERTIFICATE: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
 
       - name: Collect the release files
         run: |
