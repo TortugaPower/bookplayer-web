@@ -9,6 +9,11 @@
 	import { toast } from '$lib/components/toast.svelte';
 	import { m } from '$lib/paraglide/messages';
 	import SyncQueueSheet from '$lib/components/SyncQueueSheet.svelte';
+	import { can, currentSubscription, type Entitlement } from '$lib/core/auth/tier';
+	import { isWebPurchase, storePageOf } from '$lib/core/billing/revenuecat';
+	import { openExternal } from '$lib/core/platform';
+	import { Tier } from '$lib/core/types';
+	import { openUpgrade } from '$lib/state/upgrade.svelte';
 
 	let passkeys = $state<{ id_passkey: string; device_name: string; created_at: string }[]>([]);
 	let busy = $state(false);
@@ -67,6 +72,15 @@
 	}
 
 	async function deleteAccount() {
+		// Deleting the account doesn't reach RevenueCat, so a web subscription
+		// would keep renewing, and this page is the only way to its billing page.
+		const account = session.account;
+		const plan =
+			sub ?? (account ? await currentSubscription(account.revenuecatId ?? account.id) : null);
+		if (plan?.willRenew && isWebPurchase(plan)) {
+			alert(m.account_delete_cancel_first());
+			return;
+		}
 		if (!confirm(m.account_delete_confirm())) return;
 		busy = true;
 		try {
@@ -81,6 +95,92 @@
 		} finally {
 			busy = false;
 		}
+	}
+
+	/** Where the current plan was bought and when it renews; null while unknown. */
+	let sub = $state<Entitlement | null>(null);
+	$effect(() => {
+		const account = session.account;
+		// Re-read when the tier moves, and on returning from the billing page.
+		void session.tier;
+		void session.billingChecks;
+		if (!account) return;
+		let stale = false;
+		void currentSubscription(account.revenuecatId ?? account.id).then((e) => {
+			if (!stale) sub = e;
+		});
+		return () => (stale = true);
+	});
+
+	const paid = $derived(session.tier === Tier.PRO || session.tier === Tier.LITE);
+	const storePage = $derived(paid && sub ? storePageOf(sub) : null);
+	const store = $derived(
+		storePage && {
+			url: storePage.url,
+			name: storePage.store === 'play' ? m.store_play : m.store_app
+		}
+	);
+	/** Bought on the web through RevenueCat: its billing page manages it. */
+	const web = $derived(paid && !!sub && isWebPurchase(sub));
+	/** A promotional grant or another store: nothing to manage from here. */
+	const elsewhere = $derived(paid && !!sub && !store && !web);
+	const cancelled = $derived(paid && !!sub && !sub.willRenew && sub.expiresAt !== null);
+	const fmtDate = (t: number) => new Date(t).toLocaleDateString(undefined, { dateStyle: 'long' });
+
+	const planTitle = $derived(
+		session.tier === Tier.PRO
+			? m.upgrade_pro_name()
+			: session.tier === Tier.LITE
+				? m.upgrade_lite_name()
+				: session.tier === Tier.PLUS
+					? m.tier_PLUS()
+					: m.tier_FREE()
+	);
+	const planSub = $derived.by(() => {
+		if (!paid)
+			return session.tier === Tier.PLUS ? m.account_plan_plus_sub() : m.account_plan_free_sub();
+		if (store) return m.account_plan_bought_in({ store: store.name() });
+		if (!sub?.expiresAt) return '';
+		return cancelled
+			? m.account_plan_ends({ date: fmtDate(sub.expiresAt) })
+			: m.account_plan_renews({ date: fmtDate(sub.expiresAt) });
+	});
+	const planHint = $derived(
+		!paid
+			? m.account_plan_hint_free()
+			: !sub
+				? '' // Where it was bought isn't known yet, so neither is how to manage it.
+				: store
+					? m.account_plan_hint_store({ store: store.name() })
+					: elsewhere
+						? m.account_plan_hint_other()
+						: cancelled
+							? m.account_plan_hint_cancelled()
+							: session.tier === Tier.LITE
+								? m.account_plan_hint_lite()
+								: m.account_plan_hint_web()
+	);
+	const syncValue = $derived(
+		session.tier === Tier.PRO
+			? m.account_sync_on()
+			: session.tier === Tier.LITE
+				? m.account_sync_library()
+				: m.account_sync_off()
+	);
+
+	/** A billing or store page; says so if it can't be opened. */
+	function openPage(url: string) {
+		openExternal(url).catch((err) =>
+			toast.show(
+				m.common_error({ message: err instanceof Error ? err.message : String(err) }),
+				'error'
+			)
+		);
+	}
+
+	/** RevenueCat's billing page: card, receipts, plan changes, cancel and renew. */
+	function manageBilling() {
+		if (sub?.managementUrl) openPage(sub.managementUrl);
 	}
 
 	const tierLabel = $derived(
@@ -113,14 +213,6 @@
 				<span class="value">{session.account.email}</span>
 			</div>
 			<div class="row">
-				<span>{m.account_plan_label()}</span>
-				<span class="value">{tierLabel}</span>
-			</div>
-			<div class="row">
-				<span>{m.account_sync_status()}</span>
-				<span class="value">{session.canSync ? m.account_sync_on() : m.account_sync_off()}</span>
-			</div>
-			<div class="row">
 				<span>{m.queue_title()}</span>
 				<button type="button" class="btn" onclick={() => (showQueue = true)}
 					>{m.queue_open()}</button
@@ -136,6 +228,44 @@
 				>
 			</div>
 		</div>
+
+		<h2>{m.account_plan_section()}</h2>
+		<div class="card group">
+			<div class="row plan">
+				<span class="stack">
+					<span class="plan-name"
+						>{planTitle}{#if paid}<span class="chip">{tierLabel}</span>{/if}</span
+					>
+					{#if planSub}<span class="value-left">{planSub}</span>{/if}
+				</span>
+				<span class="actions">
+					{#if !paid}
+						<button type="button" class="btn primary" onclick={() => openUpgrade('account')}
+							>{m.upgrade_see_plans()}</button
+						>
+					{:else if store}
+						<button type="button" class="btn" onclick={() => openPage(store.url)}
+							>{m.account_manage_store({ store: store.name() })}</button
+						>
+					{:else if web}
+						<button type="button" class="btn" class:primary={cancelled} onclick={manageBilling}
+							>{cancelled ? m.account_resubscribe() : m.account_manage_billing()}</button
+						>
+					{/if}
+				</span>
+			</div>
+			<div class="row">
+				<span>{m.account_sync_status()}</span>
+				<span class="value">{syncValue}</span>
+			</div>
+			<div class="row">
+				<span>{m.account_themes_row()}</span>
+				<span class="value"
+					>{can.themes(session.tier) ? m.account_themes_all() : m.account_themes_default()}</span
+				>
+			</div>
+		</div>
+		<p class="hint">{planHint}</p>
 
 		<h2>{m.account_passkeys()}</h2>
 		<div class="card group">
@@ -222,6 +352,33 @@
 		color: var(--fg-muted);
 		font: var(--text-paragraph-2);
 		margin: 10px 32px 22px;
+	}
+	.plan {
+		flex-wrap: wrap;
+	}
+	.plan-name {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		font: var(--text-h3);
+	}
+	.value-left {
+		color: var(--secondary);
+	}
+	.chip {
+		font-size: 11px;
+		font-weight: 700;
+		letter-spacing: 0.08em;
+		text-transform: uppercase;
+		padding: 2px 8px;
+		border-radius: 999px;
+		border: 1px solid currentColor;
+		color: var(--accent);
+	}
+	.actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px;
 	}
 	.btn.danger {
 		background: color-mix(in srgb, var(--error) 14%, transparent);

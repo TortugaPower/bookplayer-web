@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { openUpgrade } from '$lib/state/upgrade.svelte';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import Icon from './Icon.svelte';
@@ -226,7 +227,14 @@
 		</div>
 	{/if}
 	{#if errorText}
-		<div class="error" class:detail={onDetail} role="alert">{errorText}</div>
+		<div class="error" class:detail={onDetail} role="alert">
+			<span>{errorText}</span>
+			{#if s.error === 'tier' && !s.storageFull}
+				<button type="button" class="see-plans" onclick={() => openUpgrade('cloud')}
+					>{m.upgrade_see_plans()}</button
+				>
+			{/if}
+		</div>
 	{/if}
 
 	<Sheet bind:open={showChapters} title={m.player_chapters()}>
@@ -432,6 +440,20 @@
 		border-radius: 999px;
 		font-size: 13px;
 		z-index: 21;
+		display: flex;
+		align-items: center;
+		gap: 12px;
+	}
+	.see-plans {
+		flex: none;
+		border: 0;
+		border-radius: 999px;
+		padding: 4px 12px;
+		background: #fff;
+		color: var(--danger);
+		font: inherit;
+		font-weight: 600;
+		cursor: pointer;
 	}
 	/* Over the now playing panel, where the bar is hidden: above the panel and
 	   near the bottom, or under the top bar when a video fills the screen. */

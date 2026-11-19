@@ -3,6 +3,7 @@ import {
 	buildHandoffUrl,
 	consumeHandoffState,
 	newHandoffState,
+	takeHandoffNext,
 	parseHandoffUrl,
 	webLoginUrl
 } from './handoff';
@@ -46,6 +47,15 @@ describe('desktop handoff', () => {
 		expect(consumeHandoffState('someone-else')).toBe(false);
 		expect(consumeHandoffState(state)).toBe(true);
 		expect(consumeHandoffState(state)).toBe(false);
+	});
+
+	it('remembers where the sign-in was headed, once, and forgets it for the next attempt', () => {
+		newHandoffState('/library?upgrade=pro');
+		expect(takeHandoffNext()).toBe('/library?upgrade=pro');
+		expect(takeHandoffNext()).toBeNull();
+		newHandoffState('/account');
+		newHandoffState();
+		expect(takeHandoffNext()).toBeNull();
 	});
 
 	it('builds the hosted login URL', () => {

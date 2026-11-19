@@ -15,6 +15,7 @@ import {
 	storeToken
 } from './session';
 import { resolveTier } from './tier';
+import { resetPurchases } from '../billing/revenuecat';
 import { clearOutbox, wakeQueues } from '../sync/outbox';
 import { cancelUploads } from '../sync/multipart';
 import { requestIdentifiersSync, requestPreferences } from '../sync/engine';
@@ -131,6 +132,8 @@ export const auth = {
 		clearToken();
 		await clearAccount();
 		await clearOutbox();
+		// Signing out must finish even if the SDK can't be closed.
+		await resetPurchases().catch((err) => console.warn('RevenueCat reset failed', err));
 		notify(null);
 		wakeQueues();
 	},
@@ -139,6 +142,8 @@ export const auth = {
 		await authApi.deleteAccount();
 		clearToken();
 		await clearDatabase();
+		// Signing out must finish even if the SDK can't be closed.
+		await resetPurchases().catch((err) => console.warn('RevenueCat reset failed', err));
 		notify(null);
 	}
 };

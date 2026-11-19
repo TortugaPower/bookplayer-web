@@ -54,6 +54,15 @@ export const libraryApi = {
 		uploaded: boolean;
 	}) => http.post<{ thumbnail_url?: string }>('/library/thumbnail_set', body),
 
+	/**
+	 * POST /library/status: of these uuids, the ones no row has, active or deleted
+	 * (`unknown`), and the books with no file (`unsynced`).
+	 */
+	status: (uuids: string[]) =>
+		http
+			.post<{ unknown?: string[]; unsynced?: string[] }>('/library/status', { uuids })
+			.then((r) => ({ unknown: r.unknown ?? [], unsynced: r.unsynced ?? [] })),
+
 	matchUuids: (items: Record<string, string>) =>
 		http.post<{ applied?: string[]; conflicts?: { key: string; uuid: string }[] }>(
 			'/library/uuids',

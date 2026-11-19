@@ -241,6 +241,8 @@ async function handleTask(task: SyncTask): Promise<void> {
 		case 'download_file':
 			return; // handled by the download module
 		case 'upload_external_resource':
+			// The server answers success with nothing stored for a book it doesn't
+			// have, so a link queued before its book's registration is simply dropped.
 			await libraryApi.putExternal(
 				task.payload as unknown as Parameters<typeof libraryApi.putExternal>[0]
 			);
@@ -304,13 +306,32 @@ async function syncIdentifiers(): Promise<void> {
 	const keys = new Set(await libraryApi.keys());
 	await fetchContents('', false);
 	const locals = await repo.allItems();
+	const resources = await allResources();
+	// Streamed books have no file here but are this library's own. They're never
+	// `synced`, so /keys never lists them: ask /status, which counts a uuid deleted
+	// on another device as known, and register only the ones the server has never
+	// seen. A streamed book deleted elsewhere then stays deleted. Other fileless
+	// books are cloud copies with nothing to send.
+	const streamed = new Set(
+		resources.filter((r) => r.syncStatus === 'stream').map((r) => r.libraryItemUuid)
+	);
+	const streamedHere = locals
+		.filter((i) => i.type === ItemType.BOOK && !i.hasLocalFile && streamed.has(i.uuid))
+		.map((i) => i.uuid);
+	const unknown = new Set(
+		streamedHere.length
+			? (await libraryApi.status(streamedHere)).unknown.map((u) => u.toLowerCase())
+			: []
+	);
 	for (const item of locals) {
 		if (keys.has(item.relativePath)) continue;
-		if (item.type === ItemType.BOOK && !item.hasLocalFile) continue;
+		if (item.type === ItemType.BOOK && !item.hasLocalFile && !unknown.has(item.uuid.toLowerCase()))
+			continue;
 		await queueUploadMetadata(item, { withFile: item.hasLocalFile, withArtwork: true });
 	}
-	// Links made before subscribing, or while offline, reach the server here.
-	for (const r of await allResources()) await queueResourceUpload(r);
+	// Links made before subscribing, or while offline, reach the server here,
+	// queued after the registrations above.
+	for (const r of resources) await queueResourceUpload(r);
 }
 
 async function matchUuids(items: Record<string, string>): Promise<void> {

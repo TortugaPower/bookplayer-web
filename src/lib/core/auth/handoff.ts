@@ -15,6 +15,7 @@ import type { Account } from '../types';
 export const HANDOFF_SCHEME = 'bookplayer';
 export const HANDOFF_HOST = 'auth';
 const STATE_KEY = 'bookplayer.handoff.state';
+const NEXT_KEY = 'bookplayer.handoff.next';
 
 export interface HandoffPayload {
 	state: string;
@@ -52,12 +53,24 @@ export function parseHandoffUrl(raw: string): HandoffPayload | null {
 	return { state, token, id, email, revenuecatId: p.get('rc') };
 }
 
-/** Desktop side: create and remember the nonce for one sign-in attempt. */
-export function newHandoffState(): string {
+/**
+ * Desktop side: create and remember the nonce for one sign-in attempt, and
+ * the same-origin path to open once it succeeds.
+ */
+export function newHandoffState(next: string | null = null): string {
 	const bytes = crypto.getRandomValues(new Uint8Array(16));
 	const state = [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
 	sessionStorage.setItem(STATE_KEY, state);
+	if (next) sessionStorage.setItem(NEXT_KEY, next);
+	else sessionStorage.removeItem(NEXT_KEY);
 	return state;
+}
+
+/** Desktop side: where the sign-in that just finished was headed, once. */
+export function takeHandoffNext(): string | null {
+	const next = sessionStorage.getItem(NEXT_KEY);
+	sessionStorage.removeItem(NEXT_KEY);
+	return next;
 }
 
 /** Desktop side: true once for the nonce this app issued; the nonce is then spent. */
