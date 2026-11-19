@@ -8,6 +8,8 @@
 	import { can } from '$lib/core/auth/tier';
 	import { session } from '$lib/state/session.svelte';
 	import Icon from '$lib/components/Icon.svelte';
+	import { updates } from '$lib/state/updates.svelte';
+	import { isTauri } from '$lib/core/platform';
 
 	const s = $derived(settings.value);
 	let storage = $state<{ usage: number; quota: number } | null>(null);
@@ -24,6 +26,31 @@
 	const themesUnlocked = $derived(can.themes(session.tier));
 	// What is actually showing: a locked theme falls back to the default.
 	const activeTheme = $derived(usableTheme(s.app_theme, themesUnlocked).title);
+
+	/** Desktop only: where the app's own updates stand. */
+	const desktop = isTauri();
+	const updateStatus = $derived.by(() => {
+		switch (updates.phase) {
+			case 'checking':
+				return m.update_checking();
+			case 'current':
+				return m.update_current();
+			case 'downloading':
+				return updates.progress === null
+					? m.update_downloading({ version: updates.version ?? '' })
+					: m.update_downloading_pct({
+							version: updates.version ?? '',
+							percent: Math.round(updates.progress * 100)
+						});
+			case 'ready':
+			case 'installing':
+				return m.update_ready_body({ version: updates.version ?? '' });
+			case 'error':
+				return m.update_failed({ message: updates.error ?? '' });
+			default:
+				return null;
+		}
+	});
 </script>
 
 <svelte:head><title>{m.settings_title()} · {m.app_name()}</title></svelte:head>
@@ -190,6 +217,32 @@
 		</div>
 	</div>
 	{#if persisted}<p class="hint">{m.settings_storage_persisted()}</p>{/if}
+
+	{#if desktop}
+		<h2>{m.settings_about()}</h2>
+		<div class="card group">
+			<div class="row">
+				<span>{m.settings_version({ version: updates.current ?? '…' })}</span>
+				{#if updates.phase === 'ready' || updates.phase === 'installing'}
+					<button
+						type="button"
+						class="btn primary"
+						disabled={updates.phase === 'installing'}
+						onclick={() => updates.install()}
+						>{updates.phase === 'installing' ? m.update_installing() : m.update_restart()}</button
+					>
+				{:else}
+					<button
+						type="button"
+						class="btn"
+						disabled={updates.phase === 'checking' || updates.phase === 'downloading'}
+						onclick={() => updates.check()}>{m.update_check()}</button
+					>
+				{/if}
+			</div>
+		</div>
+		<p class="hint" role="status">{updateStatus ?? ''}</p>
+	{/if}
 
 	<h2>{m.settings_developer()}</h2>
 	<div class="card group">

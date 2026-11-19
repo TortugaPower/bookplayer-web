@@ -1,0 +1,8 @@
+{
+	"$schema": "../gen/schemas/desktop-schema.json",
+	"identifier": "desktop",
+	"description": "Checking for, installing and relaunching into app updates. Desktop only: the updater and process plugins are only built for desktop.",
+	"windows": ["main"],
+	"platforms": ["macOS", "windows", "linux"],
+	"permissions": ["updater:default", "process:allow-restart"]
+}

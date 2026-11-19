@@ -31,6 +31,13 @@ pub fn run() {
         use tauri_plugin_deep_link::DeepLinkExt;
         app.deep_link().register_all()?;
       }
+      // Updates: the app checks a signed manifest (plugins.updater in tauri.conf.json),
+      // and process relaunches it once the user agrees to install.
+      #[cfg(desktop)]
+      {
+        app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+        app.handle().plugin(tauri_plugin_process::init())?;
+      }
       if cfg!(debug_assertions) {
         app.handle().plugin(
           tauri_plugin_log::Builder::default()

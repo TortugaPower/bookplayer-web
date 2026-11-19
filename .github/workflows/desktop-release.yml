@@ -1,0 +1,297 @@
+# Every `uses:` is pinned to a commit SHA (version in the trailing comment): the build job
+# holds the update signing key, so a moved tag must not change what runs next to it.
+#
+# Builds the desktop app for macOS, Windows and Linux and publishes it with its
+# update manifest. Runs only for the same version tags as deploy.yml: there is no manual
+# run, since a manual run uses the workflow file from its branch, which anyone who can push
+# could edit to print the signing keys.
+#
+# What guards the secrets lives in GitHub settings, where a branch can't change them:
+#   - the production environment deploys only from v* tags (Deployment branches and tags,
+#     with no branch listed), so a job from a branch gets none of its secrets;
+#   - anyone with write access can push a v* tag, so write access is the real gate: tag
+#     rulesets need GitHub Pro or a public repository, which this one isn't.
+#
+# Files land in the DESKTOP_RELEASE_BUCKET bucket under desktop/, served at
+# https://download.bookplayer.app/desktop/ (that path skips the host's app-store redirect):
+#   desktop/v<version>/...        that release's files, cached for good
+#   desktop/BookPlayer.dmg ...    the newest installers under fixed names; /desktop itself
+#                                 redirects each OS to its one
+#   desktop/latest.json           what installed apps check; uploaded last, so it never
+#                                 points at a file that isn't there yet
+#
+# That distribution can't be invalidated, so a version's files are never overwritten: a
+# version that is already up stops the run. Files without Cache-Control are cached 5 minutes,
+# so a release reaches everyone within 5 minutes of latest.json landing.
+#
+# Secrets (production environment):
+#   DESKTOP_RELEASE_BUCKET                                          the releases bucket's name
+#   TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD   update signing (required)
+#   APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY,
+#   APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID                         macOS signing and notarization
+#                                                                   (required: a release never ships unsigned)
+name: Desktop release
+
+on:
+  push:
+    tags: ['v*']
+
+concurrency:
+  group: desktop-release
+  cancel-in-progress: false
+
+# Read-only for every job. Only publish can get AWS credentials: build runs npm packages and
+# cargo build scripts, none of which should be able to assume the deploy role.
+permissions:
+  contents: read
+
+jobs:
+  check:
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: Build (${{ matrix.name }})
+    needs: check
+    strategy:
+      fail-fast: true
+      matrix:
+        # platform: the TAURI_ENV_PLATFORM `tauri build` would give the web build (the OS part of
+        # the target triple).
+        include:
+          - name: macOS
+            os: macos-latest
+            args: --target universal-apple-darwin
+            rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
+            platform: darwin
+          - name: Windows
+            os: windows-latest
+            args: ''
+            rust-targets: ''
+            platform: windows
+          - name: Linux
+            os: ubuntu-22.04
+            args: ''
+            rust-targets: ''
+            platform: linux
+    runs-on: ${{ matrix.os }}
+    environment: production
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          targets: ${{ matrix.rust-targets }}
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - run: npm ci
+      - name: Updater public key is set
+        run: |
+          if grep -q REPLACE_WITH_UPDATER_PUBLIC_KEY src-tauri/tauri.conf.json; then
+            echo "::error::Put the updater public key in src-tauri/tauri.conf.json (plugins.updater.pubkey)"
+            exit 1
+          fi
+
+      - name: macOS signing is set up
+        # A release is always signed and notarized: the updater would hand an unsigned build to
+        # every installed Mac, where Gatekeeper blocks it, and a published version can't be
+        # replaced. So a missing Apple value stops the run before anything is built. The values
+        # themselves reach only the desktop build step.
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            [ -n "${!v:-}" ] || missing+=("$v")
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Set ${missing[*]} on the production environment: a release can't ship an unsigned Mac app"
+            exit 1
+          fi
+
+      - name: Build the web app
+        # A step of its own, with no secrets: Vite and the npm packages it loads no longer run with
+        # the signing key or the Apple certificate in their environment. They still run earlier in
+        # this job, so a package that rewrites files the desktop build runs later could still reach
+        # them. TAURI_ENV_PLATFORM is what `tauri build` sets when it runs this build itself:
+        # vite.config.ts leaves out the web CSP when it is set, since the desktop shell needs ipc:
+        # and asset:.
+        run: npm run build
+        env:
+          TAURI_ENV_PLATFORM: ${{ matrix.platform }}
+          # The same public values deploy.yml compiles into the web app.
+          PUBLIC_API_BASE_URL: ${{ vars.PUBLIC_API_BASE_URL }}
+          PUBLIC_WEB_APP_URL: ${{ vars.PUBLIC_WEB_APP_URL }}
+          PUBLIC_GOOGLE_CLIENT_ID: ${{ vars.PUBLIC_GOOGLE_CLIENT_ID }}
+          PUBLIC_APPLE_CLIENT_ID: ${{ vars.PUBLIC_APPLE_CLIENT_ID }}
+          PUBLIC_APPLE_REDIRECT_URI: ${{ vars.PUBLIC_APPLE_REDIRECT_URI }}
+          PUBLIC_REVENUECAT_API_KEY: ${{ vars.PUBLIC_REVENUECAT_API_KEY }}
+
+      - name: Verify what shipped
+        # As in deploy.yml: a missing variable doesn't fail the build, it ships as an empty
+        # string, and here the auto-updater would take it to every installed app.
+        run: |
+          set -euo pipefail
+          # The web CSP in the desktop app would block the shell's ipc: and asset: URLs.
+          if grep -qi 'http-equiv="content-security-policy"' build/index.html; then
+            echo "::error::build/index.html has the web CSP: the web build didn't get TAURI_ENV_PLATFORM"
+            exit 1
+          fi
+          if [ -z "${PUBLIC_API_BASE_URL:-}" ]; then
+            echo "::error::PUBLIC_API_BASE_URL is empty, set it on the production environment"
+            exit 1
+          fi
+          for f in PUBLIC_API_BASE_URL PUBLIC_GOOGLE_CLIENT_ID PUBLIC_APPLE_CLIENT_ID; do
+            v="${!f:-}"
+            if [ -z "$v" ]; then
+              echo "::warning::$f is empty, so that feature ships off"
+              continue
+            fi
+            grep -rqF "$v" build/_app/immutable || { echo "::error::$f did not reach the bundle"; exit 1; }
+          done
+          echo "bundle complete"
+        env:
+          PUBLIC_API_BASE_URL: ${{ vars.PUBLIC_API_BASE_URL }}
+          PUBLIC_GOOGLE_CLIENT_ID: ${{ vars.PUBLIC_GOOGLE_CLIENT_ID }}
+          PUBLIC_APPLE_CLIENT_ID: ${{ vars.PUBLIC_APPLE_CLIENT_ID }}
+
+      - name: Build the desktop app
+        # The web app is already built, so beforeBuildCommand is off: only the Tauri CLI and the
+        # Rust build run with the keys. Updater files only here: a local `tauri build` has no
+        # signing key and must still work.
+        run: npx tauri build ${{ matrix.args }} --config '{"build":{"beforeBuildCommand":""},"bundle":{"createUpdaterArtifacts":true}}'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # Mac signing and notarization, for this step only and only on the Mac runner.
+          APPLE_CERTIFICATE: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
+
+      - name: Collect the release files
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          # find, not a ** glob: that needs bash 4, and macOS runners may have bash 3.2.
+          # target/release on Windows and Linux, target/universal-apple-darwin/release on macOS.
+          find src-tauri/target -path '*/release/bundle/*' -type f \( \
+            -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.app.tar.gz.sig' \
+            -o -name '*-setup.exe' -o -name '*-setup.exe.sig' \
+            -o -name '*.AppImage' -o -name '*.AppImage.sig' \) -exec cp {} dist/ \;
+          ls -la dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: desktop-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: build
+    permissions:
+      contents: read
+      id-token: write # required for OIDC
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Version
+        id: version
+        run: |
+          set -euo pipefail
+          pkg="$(node -p "require('./package.json').version")"
+          ref="${GITHUB_REF#refs/tags/}"
+          if [ "v${pkg}" != "${ref}" ]; then
+            echo "::error::Tag ${ref} does not match package.json version ${pkg}. Bump package.json, or retag."
+            exit 1
+          fi
+          echo "version=${pkg}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: desktop-*
+          path: dist
+          merge-multiple: true
+
+      - name: Update manifest
+        run: node infra/desktop-manifest.mjs dist "$VERSION" "$BASE/v$VERSION"
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          # The same host as plugins.updater.endpoints in tauri.conf.json.
+          BASE: https://download.bookplayer.app/desktop
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: Version not published yet
+        # A rebuild has new signatures, while the cache would keep serving the old files for a
+        # year: never upload a version twice. Bump package.json and tag again instead.
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          url="https://download.bookplayer.app/desktop/v$VERSION/BookPlayer.app.tar.gz.sig"
+          # Go on only on a clear "not there": the private bucket answers 403 for a missing
+          # file. Anything else, a network error (000) or a 5xx included, stops the run.
+          code="$(curl -s -o /dev/null -w '%{http_code}' --retry 3 --retry-all-errors "$url" || true)"
+          case "$code" in
+            403 | 404) ;;
+            200)
+              echo "::error::v$VERSION is already published. Bump package.json and tag again."
+              exit 1
+              ;;
+            *)
+              echo "::error::Couldn't tell whether v$VERSION is published (HTTP $code). Run it again."
+              exit 1
+              ;;
+          esac
+
+      - name: Upload
+        env:
+          BUCKET: ${{ secrets.DESKTOP_RELEASE_BUCKET }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -z "$BUCKET" ]; then
+            echo "::error::Set the DESKTOP_RELEASE_BUCKET secret in the production environment"
+            exit 1
+          fi
+          dest="s3://$BUCKET/desktop"
+          # 1. This version's files. Never overwritten, so cached for good.
+          aws s3 cp dist "$dest/v$VERSION" --recursive --exclude latest.json \
+            --cache-control 'public, max-age=31536000, immutable'
+          # 2. The newest installers under fixed names, for download links (cached 5 minutes).
+          latest() { aws s3 cp "dist/$1" "$dest/$2"; }
+          latest "$(cd dist && ls *.dmg)" BookPlayer.dmg
+          latest "$(cd dist && ls *-setup.exe)" BookPlayer-setup.exe
+          latest "$(cd dist && ls *.AppImage)" BookPlayer.AppImage
+          # 3. Last: installed apps start updating once this lands.
+          aws s3 cp dist/latest.json "$dest/latest.json" --content-type application/json
