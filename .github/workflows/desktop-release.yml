@@ -128,10 +128,12 @@ jobs:
           fi
 
       - name: Build the web app
-        # A step of its own, with no secrets: Vite and every npm package it loads run here, so none
-        # of them can read the signing key or the Apple certificate. TAURI_ENV_PLATFORM is what
-        # `tauri build` sets when it runs this build itself: vite.config.ts leaves out the web CSP
-        # when it is set, since the desktop shell needs ipc: and asset:.
+        # A step of its own, with no secrets: Vite and the npm packages it loads no longer run with
+        # the signing key or the Apple certificate in their environment. They still run earlier in
+        # this job, so a package that rewrites files the desktop build runs later could still reach
+        # them. TAURI_ENV_PLATFORM is what `tauri build` sets when it runs this build itself:
+        # vite.config.ts leaves out the web CSP when it is set, since the desktop shell needs ipc:
+        # and asset:.
         run: npm run build
         env:
           TAURI_ENV_PLATFORM: ${{ matrix.platform }}
