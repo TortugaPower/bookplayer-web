@@ -201,9 +201,7 @@ export class PlayerEngine {
 		a.addEventListener('timeupdate', () => this.onTimeUpdate());
 		a.addEventListener('ended', () => void this.onEnded());
 		a.addEventListener('play', () => this.emit({ playing: true, loading: false }));
-		a.addEventListener('pause', () => {
-			if (this.state.playing) this.emit({ playing: false });
-		});
+		a.addEventListener('pause', () => this.onElementPause());
 		a.addEventListener('waiting', () => this.emit({ loading: true }));
 		a.addEventListener('playing', () => {
 			this.playedThisLoad = true;
@@ -468,7 +466,9 @@ export class PlayerEngine {
 		if (token !== this.loadToken) return;
 		this.emit({ loading: false, position, chapterIndex: chapterIndexAt(t, position) });
 		this.updateMediaSessionMetadata();
-		if (autoplay) await this.play();
+		// A load that plays has asked the server already (`load`), or is the player
+		// moving on by itself, which doesn't: start without asking again.
+		if (autoplay) await this.startLoaded();
 	}
 
 	private seekElement(local: number): Promise<void> {
@@ -535,6 +535,12 @@ export class PlayerEngine {
 				await this.load(stored, { silent: true, adopting: true });
 			if (ticket !== this.playTicket || !this.audio || this.fileIndex < 0) return;
 		}
+		await this.startLoaded();
+	}
+
+	/** Start the loaded file. */
+	private async startLoaded(): Promise<void> {
+		if (!this.state.item || !this.audio) return;
 		if (await (await getFiles()).storageCritical()) {
 			this.emit({ storageFull: true, playing: false });
 			return;
@@ -923,6 +929,18 @@ export class PlayerEngine {
 			this.emit({ sleepRemaining: remaining });
 			if (remaining <= 0) void this.fireSleep();
 		}
+	}
+
+	/**
+	 * The element paused while the player still thinks it plays: the browser did
+	 * it (headphones gone, the system took the audio, another tab). Saved now, as
+	 * a pause is: a later close or pause sees nothing playing and won't. Pauses
+	 * the player makes itself set `playing` first, so they aren't saved twice.
+	 */
+	private onElementPause(): void {
+		if (!this.state.playing) return;
+		this.emit({ playing: false });
+		void this.saveProgress(true);
 	}
 
 	/**

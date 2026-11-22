@@ -259,6 +259,28 @@ describe('queueing the same task again', () => {
 		});
 	});
 
+	it('leaves a running follow-up alone and queues the change beside it', async () => {
+		outbox.configureOutbox({ handler: async () => {}, gate: async () => 'needs-plan' });
+		rows.set('running', {
+			id: 'running',
+			taskID: 'update:g:next',
+			queueKey: 'sync',
+			jobType: 'update',
+			position: 1,
+			payload: { uuid: 'g', currentTime: 3 },
+			status: 'RUNNING',
+			createdAt: 1,
+			errorMessage: null,
+			attempts: 0
+		});
+		await outbox.enqueue('update', { uuid: 'g', currentTime: 8 }, 'update:g');
+		const tasks = await outbox.listTasks();
+		expect(tasks.find((t) => t.taskID === 'update:g:next')).toMatchObject({ status: 'RUNNING' });
+		expect(tasks.find((t) => t.taskID === 'update:g')).toMatchObject({
+			payload: { currentTime: 8 }
+		});
+	});
+
 	it('a follow-up the running task left behind still takes new data', async () => {
 		outbox.configureOutbox({ handler: async () => {}, gate: async () => 'needs-plan' });
 		rows.set('left', {

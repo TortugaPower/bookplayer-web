@@ -163,6 +163,20 @@ describe('leaving a book (another book loads, the tab closes)', () => {
 		expect(save).toHaveBeenCalledWith(true);
 	});
 
+	it('saves the spot when the browser pauses it on its own (headphones gone)', async () => {
+		const engine = new PlayerEngine();
+		const save = vi.spyOn(engine, 'saveProgress').mockResolvedValue(undefined);
+		const elementPaused = () => (engine as unknown as { onElementPause(): void }).onElementPause();
+		engine.state = { ...engine.state, item: book, playing: true };
+		elementPaused();
+		expect(engine.state.playing).toBe(false);
+		expect(save).toHaveBeenCalledWith(true);
+		// The player's own pauses set playing first: not saved twice.
+		save.mockClear();
+		elementPaused();
+		expect(save).not.toHaveBeenCalled();
+	});
+
 	it("doesn't stamp a book that only sat here as played now", async () => {
 		const engine = new PlayerEngine();
 		const save = vi.spyOn(engine, 'saveProgress').mockResolvedValue(undefined);

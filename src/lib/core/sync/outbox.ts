@@ -241,7 +241,8 @@ async function enqueueNow(
 		const next = await find(followUp);
 		if (next && takes(next)) task = merge(next);
 		else {
-			if (next) await store.delete('sync_tasks', next.id);
+			// A running follow-up is left alone (its id doesn't clash with `id`).
+			if (next && next.status !== 'RUNNING') await store.delete('sync_tasks', next.id);
 			task = makeTask(jobType, payload, existing ? followUp : id);
 		}
 	} else {
