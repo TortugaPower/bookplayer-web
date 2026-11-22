@@ -467,12 +467,16 @@ async function uploadMetadata(task: SyncTask): Promise<void> {
 	// The registration's single presigned URL is for old clients; files go
 	// through the multipart upload instead.
 	await libraryApi.uploadMetadata(repo.toWire(item));
+	// The plan as it is now, not when the registration was queued: one that went
+	// from Pro to Lite meanwhile would otherwise queue uploads Lite can't run
+	// (Android checks here too; iOS drops them when they run).
+	const uploads = can.upload(await currentTier());
 	if (task.payload.withFile && item.type === ItemType.BOOK) {
-		await enqueue('upload_file', { uuid: item.uuid }, `upload_file:${item.uuid}`);
+		if (uploads) await enqueue('upload_file', { uuid: item.uuid }, `upload_file:${item.uuid}`);
 	} else if (item.type !== ItemType.BOOK) {
 		await repo.putItem({ ...item, synced: true });
 	}
-	if (task.payload.withArtwork && (await repo.getArtwork(item.uuid))) {
+	if (uploads && task.payload.withArtwork && (await repo.getArtwork(item.uuid))) {
 		await enqueue('upload_artwork', { uuid: item.uuid }, `upload_artwork:${item.uuid}`);
 	}
 	// Its bookmarks follow it, as on iOS: ones made before subscribing reach the server.

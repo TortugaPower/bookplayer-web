@@ -223,3 +223,24 @@ describe('link upload', () => {
 		await expect(handler(task('upload_external_resource', { uuid: 'b1' }))).rejects.toThrow('boom');
 	});
 });
+
+describe('registering a book', () => {
+	const register = () =>
+		handler(task('upload_metadata', { uuid: 'b1', withFile: true, withArtwork: true }));
+
+	beforeEach(() => {
+		locals = [item('b1', 'b.m4b')];
+		artwork = { b1: new Blob() };
+	});
+
+	it('queues its file and cover on Pro', async () => {
+		await register();
+		expect(enqueued).toEqual(['upload_file:b1', 'upload_artwork:b1']);
+	});
+
+	it('queues neither once the plan went from Pro to Lite after it was queued', async () => {
+		account = { ...account, tier: Tier.LITE };
+		await register();
+		expect(enqueued).toEqual([]);
+	});
+});
