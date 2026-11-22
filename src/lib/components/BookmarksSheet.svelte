@@ -17,18 +17,22 @@
 	let editing = $state<string | null>(null);
 	let note = $state('');
 
-	async function load() {
-		const item = playerView.s.item;
-		bookmarks = item ? await bookmarksOf(item.uuid) : [];
+	// Only the book matters here: the player's state is replaced several times a
+	// second while it plays, and reading it in an effect would rerun the effect
+	// (a library read, a pull check) on every tick.
+	const bookUuid = $derived(playerView.s.item?.uuid ?? null);
+
+	async function load(uuid: string | null) {
+		bookmarks = uuid ? await bookmarksOf(uuid) : [];
 	}
 	$effect(() => {
-		void load();
-		return onLibraryChange(() => void load());
+		const uuid = bookUuid;
+		void load(uuid);
+		return onLibraryChange(() => void load(uuid));
 	});
 	// Bookmarks made on other devices, while the list is on screen.
 	$effect(() => {
-		const id = playerView.s.item?.uuid;
-		if (open && id) void pullBookmarks(id);
+		if (open && bookUuid) void pullBookmarks(bookUuid);
 	});
 
 	async function saveNote(b: Bookmark) {
