@@ -223,3 +223,59 @@ describe('outbox', () => {
 		expect((await outbox.listTasks()).some((t) => t.id === pending.id)).toBe(false);
 	});
 });
+
+describe('queueing the same task again', () => {
+	it('keeps both changes when two arrive at once: one task, the later data', async () => {
+		outbox.configureOutbox({ handler: async () => {}, gate: async () => 'needs-plan' });
+		await Promise.all([
+			outbox.enqueue('update', { uuid: 'c', currentTime: 1 }, 'update:c'),
+			outbox.enqueue('update', { uuid: 'c', currentTime: 2 }, 'update:c')
+		]);
+		const tasks = await outbox.listTasks();
+		expect(tasks).toHaveLength(1);
+		expect(tasks[0].payload.currentTime).toBe(2);
+	});
+
+	it('merges what comes while it runs into one follow-up, as Android does', async () => {
+		const finishers: (() => void)[] = [];
+		outbox.configureOutbox({
+			handler: () => new Promise<void>((resolve) => void finishers.push(resolve))
+		});
+		await outbox.enqueue('update', { uuid: 'r', currentTime: 1 }, 'update:r');
+		await vi.waitFor(() => expect(finishers).toHaveLength(1), { timeout: 3000 });
+		for (const t of [5, 9])
+			await outbox.enqueue('update', { uuid: 'r', currentTime: t }, 'update:r');
+
+		const tasks = await outbox.listTasks();
+		expect(tasks).toHaveLength(2);
+		expect(tasks.find((t) => t.status === 'PENDING')?.payload.currentTime).toBe(9);
+
+		// The running one finishes; a change made now still joins the waiting follow-up.
+		finishers[0]();
+		await vi.waitFor(() => expect(finishers).toHaveLength(2), { timeout: 3000 });
+		finishers[1]();
+		await vi.waitFor(async () => expect(await outbox.listTasks()).toHaveLength(0), {
+			timeout: 3000
+		});
+	});
+
+	it('a follow-up the running task left behind still takes new data', async () => {
+		outbox.configureOutbox({ handler: async () => {}, gate: async () => 'needs-plan' });
+		rows.set('left', {
+			id: 'left',
+			taskID: 'update:f:next',
+			queueKey: 'sync',
+			jobType: 'update',
+			position: 1,
+			payload: { uuid: 'f', currentTime: 3 },
+			status: 'PENDING',
+			createdAt: 1,
+			errorMessage: null,
+			attempts: 0
+		});
+		await outbox.enqueue('update', { uuid: 'f', currentTime: 7 }, 'update:f');
+		const tasks = await outbox.listTasks();
+		expect(tasks).toHaveLength(1);
+		expect(tasks[0]).toMatchObject({ taskID: 'update:f:next', payload: { currentTime: 7 } });
+	});
+});

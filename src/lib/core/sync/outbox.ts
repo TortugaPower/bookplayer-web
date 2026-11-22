@@ -186,8 +186,28 @@ export async function hasTask(taskID: string): Promise<boolean> {
  * takes the new job type (a delete queued behind its own pending set is a
  * delete) and has its payload merged, later fields winning, or through
  * `mergePayload` when a field needs combining rather than replacing.
+ *
+ * Calls run one at a time. Each reads the queue, then writes, and two that
+ * overlapped (the save on pause during the 10 s save while playing) both found
+ * no task and added one: the taskID index refused the second, and its update
+ * was lost.
  */
-export async function enqueue(
+export function enqueue(
+	jobType: JobType,
+	payload: Record<string, unknown>,
+	taskID?: string,
+	mergePayload?: (
+		before: Record<string, unknown>,
+		after: Record<string, unknown>
+	) => Record<string, unknown>
+): Promise<SyncTask> {
+	const run = enqueueing.then(() => enqueueNow(jobType, payload, taskID, mergePayload));
+	enqueueing = run.catch(() => undefined);
+	return run;
+}
+let enqueueing: Promise<unknown> = Promise.resolve();
+
+async function enqueueNow(
 	jobType: JobType,
 	payload: Record<string, unknown>,
 	taskID?: string,
@@ -198,26 +218,34 @@ export async function enqueue(
 ): Promise<SyncTask> {
 	const store = await getStore();
 	const id = taskID ?? `${jobType}:${uuid()}`;
-	const existing = await store.getOneByIndex<SyncTask>('sync_tasks', 'taskID', id);
+	const find = (key: string) => store.getOneByIndex<SyncTask>('sync_tasks', 'taskID', key);
+	// A pending task takes the new data. So does one parked holding its queue or
+	// the account: the data waits in it, still parked, rather than replacing it
+	// and lifting the hold (a playing book re-queues its update every 10 s).
+	const takes = (t: SyncTask) =>
+		t.status === 'PENDING' || (t.status === 'FAILED' && !!t.pause && t.pause !== 'task');
+	const merge = (into: SyncTask): SyncTask => ({
+		...into,
+		jobType,
+		payload: mergePayload ? mergePayload(into.payload, payload) : { ...into.payload, ...payload }
+	});
+	// While a task runs, what comes after it waits in ONE follow-up, merged as it
+	// comes, as Android merges into its pending task. It can outlive the running
+	// task, so it's looked for either way.
+	const followUp = `${id}:next`;
+	const existing = await find(id);
 	let task: SyncTask;
-	if (existing && existing.status === 'PENDING') {
-		const merged = mergePayload
-			? mergePayload(existing.payload, payload)
-			: { ...existing.payload, ...payload };
-		task = { ...existing, jobType, payload: merged };
-	} else if (existing?.status === 'FAILED' && existing.pause && existing.pause !== 'task') {
-		// It holds its queue or the account: the new data waits in it, still
-		// parked, rather than replacing it and lifting the hold (a playing book
-		// re-queues its update every 10 s).
-		const merged = mergePayload
-			? mergePayload(existing.payload, payload)
-			: { ...existing.payload, ...payload };
-		task = { ...existing, jobType, payload: merged };
-	} else if (existing && existing.status === 'RUNNING') {
-		// Let the running one finish; queue a follow-up with a fresh id.
-		task = makeTask(jobType, payload, `${id}:${uuid()}`);
+	if (existing && takes(existing)) {
+		task = merge(existing);
+	} else if (!existing || existing.status === 'RUNNING') {
+		const next = await find(followUp);
+		if (next && takes(next)) task = merge(next);
+		else {
+			if (next) await store.delete('sync_tasks', next.id);
+			task = makeTask(jobType, payload, existing ? followUp : id);
+		}
 	} else {
-		if (existing) await store.delete('sync_tasks', existing.id);
+		await store.delete('sync_tasks', existing.id);
 		task = makeTask(jobType, payload, id);
 	}
 	await store.put('sync_tasks', task);
