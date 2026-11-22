@@ -124,9 +124,6 @@ export class PlayerEngine {
 	/** The remote file already re-signed once after a failure in this load. */
 	private resignedFor: string | null = null;
 	private lastSaveAt = 0;
-	/** When progress last went to the cloud, and the trailing push a seek waits on. */
-	private lastPushAt = 0;
-	private pushTimer: ReturnType<typeof setTimeout> | null = null;
 	private pausedAt: number | null = null;
 	private tickTimer: number | null = null;
 	private loadToken = 0;
@@ -239,11 +236,7 @@ export class PlayerEngine {
 		this.pendingSkip = null;
 		const token = ++this.loadToken;
 		this.resignedFor = null;
-		if (opts.adopting) {
-			// A seek's push still waiting would send the older local position over
-			// the one being adopted.
-			this.cancelPendingPush();
-		} else await this.saveProgress(true);
+		if (!opts.adopting) await this.saveProgress(true);
 		this.clearSleepIfChapterArmed(item);
 		// If this load fails before a source is set, the previous book stays loaded.
 		const snapshot = this.snapshot();
@@ -573,9 +566,10 @@ export class PlayerEngine {
 			this.emit({ playing: true });
 		}
 		this.checkChapterSleep();
-		// Saved here at once; sent at most every 10 s, so skipping through a book
-		// isn't a request per tap (iOS throttles the same way).
-		await this.saveProgress(true, false, { throttlePush: true });
+		// Saved and queued at once, as Android does, so closing the tab right after
+		// a seek doesn't lose it. A run of skips still costs few requests: queued
+		// updates for the same book merge into one.
+		await this.saveProgress(true);
 	}
 
 	async rewind(): Promise<void> {
@@ -897,11 +891,7 @@ export class PlayerEngine {
 	}
 
 	/** Save currentTime, isFinished, percentCompleted, lastPlayDate; queue the cloud update and folder rollup. */
-	async saveProgress(
-		force = false,
-		forceFinished = false,
-		opts: { throttlePush?: boolean } = {}
-	): Promise<void> {
+	async saveProgress(force = false, forceFinished = false): Promise<void> {
 		const item = this.state.item;
 		// Mid-load, the item is the incoming book but the position and timeline
 		// are still the outgoing one's: saving would stamp them on the wrong book.
@@ -930,39 +920,11 @@ export class PlayerEngine {
 				completedAt: Date.now()
 			});
 		}
-		const wait = SAVE_INTERVAL_MS - (Date.now() - this.lastPushAt);
-		if (opts.throttlePush && wait > 0) {
-			// The latest position goes out when the interval is up.
-			this.pushTimer ??= setTimeout(() => {
-				this.pushTimer = null;
-				void repo.getItem(updated.uuid).then((latest) => latest && this.pushProgress(latest));
-			}, wait);
-			return;
-		}
 		await this.pushProgress(updated);
-	}
-
-	private cancelPendingPush(): void {
-		if (this.pushTimer) clearTimeout(this.pushTimer);
-		this.pushTimer = null;
-	}
-
-	/**
-	 * Send a seek's waiting position now: the timer lives only in memory, so a
-	 * hidden or closing tab would lose it.
-	 */
-	async flushPendingPush(): Promise<void> {
-		const item = this.state.item;
-		if (!this.pushTimer || !item) return;
-		this.cancelPendingPush();
-		const latest = await repo.getItem(item.uuid);
-		if (latest) await this.pushProgress(latest);
 	}
 
 	/** Send a saved position on: the cloud update, its folders, Hardcover and media servers. */
 	private async pushProgress(item: LibraryItem): Promise<void> {
-		this.lastPushAt = Date.now();
-		this.cancelPendingPush();
 		await queueUpdate(item);
 		await rollupAndQueue(item);
 		await onProgressSaved(item);
@@ -1080,9 +1042,6 @@ export const player = new PlayerEngine();
 if (typeof window !== 'undefined') {
 	window.addEventListener('beforeunload', () => {
 		void player.saveProgress(true);
-	});
-	document.addEventListener('visibilitychange', () => {
-		if (document.visibilityState === 'hidden') void player.flushPendingPush();
 	});
 }
 
