@@ -255,7 +255,7 @@ export class PlayerEngine {
 		this.pendingSkip = null;
 		const token = ++this.loadToken;
 		this.resignedFor = null;
-		if (!opts.adopting) await this.saveProgress(true);
+		if (!opts.adopting) await this.saveBeforeLeaving();
 		this.clearSleepIfChapterArmed(item);
 		// If this load fails before a source is set, the previous book stays loaded.
 		const snapshot = this.snapshot();
@@ -570,11 +570,14 @@ export class PlayerEngine {
 		// A play still waiting on the library fetch doesn't start after a pause.
 		this.playTicket++;
 		if (!this.audio) return;
+		const wasPlaying = this.state.playing;
 		this.audio.pause();
 		this.pausedAt = Date.now();
 		this.emit({ playing: false });
 		this.stopTicks();
-		await this.saveProgress(true);
+		// Saved only if it played: pausing a book that sat here (the desktop app
+		// does before installing an update) mustn't stamp it as played now.
+		if (wasPlaying) await this.saveProgress(true);
 	}
 
 	async toggle(): Promise<void> {
@@ -922,6 +925,16 @@ export class PlayerEngine {
 		}
 	}
 
+	/**
+	 * Before the book goes away (another book loads, the tab closes): saved only
+	 * while it plays. A pause, a seek or a skip saved already. Saving a book that
+	 * just sat here would stamp it as played now and send this tab's older spot
+	 * as the newest, over another device's play.
+	 */
+	async saveBeforeLeaving(): Promise<void> {
+		if (this.state.playing) await this.saveProgress(true);
+	}
+
 	/** Save currentTime, isFinished, percentCompleted, lastPlayDate; queue the cloud update and folder rollup. */
 	async saveProgress(force = false, forceFinished = false): Promise<void> {
 		const item = this.state.item;
@@ -1073,7 +1086,7 @@ export const player = new PlayerEngine();
 
 if (typeof window !== 'undefined') {
 	window.addEventListener('beforeunload', () => {
-		void player.saveProgress(true);
+		void player.saveBeforeLeaving();
 	});
 }
 

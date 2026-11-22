@@ -141,3 +141,33 @@ describe('a book that cannot play', () => {
 		expect(load).not.toHaveBeenCalled();
 	});
 });
+
+describe('leaving a book (another book loads, the tab closes)', () => {
+	it('saves it while it plays', async () => {
+		const engine = new PlayerEngine();
+		const save = vi.spyOn(engine, 'saveProgress').mockResolvedValue(undefined);
+		engine.state = { ...engine.state, item: book, playing: true };
+		await engine.saveBeforeLeaving();
+		expect(save).toHaveBeenCalledWith(true);
+	});
+
+	it('pausing saves only a book that was playing', async () => {
+		const engine = new PlayerEngine();
+		const save = vi.spyOn(engine, 'saveProgress').mockResolvedValue(undefined);
+		(engine as unknown as Internals).audio = { pause: vi.fn() };
+		engine.state = { ...engine.state, item: book, playing: false };
+		await engine.pause();
+		expect(save).not.toHaveBeenCalled();
+		engine.state = { ...engine.state, playing: true };
+		await engine.pause();
+		expect(save).toHaveBeenCalledWith(true);
+	});
+
+	it("doesn't stamp a book that only sat here as played now", async () => {
+		const engine = new PlayerEngine();
+		const save = vi.spyOn(engine, 'saveProgress').mockResolvedValue(undefined);
+		engine.state = { ...engine.state, item: book, playing: false };
+		await engine.saveBeforeLeaving();
+		expect(save).not.toHaveBeenCalled();
+	});
+});
