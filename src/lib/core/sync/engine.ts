@@ -146,6 +146,21 @@ export async function queueUpdate(item: LibraryItem): Promise<void> {
 	);
 }
 
+/**
+ * Finished, unfinished or back to the start: the position you set, sent without
+ * a play time, as iOS and Android send these. It isn't a play, and the server
+ * holds back position and finished from an update played before the play it
+ * already has, so a copy here older than another device's play would lose it.
+ */
+export async function queuePositionChange(item: LibraryItem): Promise<void> {
+	if (!can.cloudSync(await currentTier())) return;
+	const change = repo.toProgressWire(item);
+	// Left out, not blanked: merged into a progress update still queued, that
+	// update's play time stays, as on iOS.
+	delete change.lastPlayDateTimestamp;
+	await enqueue('update', change as unknown as Record<string, unknown>, `update:${item.uuid}`);
+}
+
 export async function queueFullUpdate(item: LibraryItem): Promise<void> {
 	if (!can.cloudSync(await currentTier())) return;
 	await enqueue(

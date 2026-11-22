@@ -106,7 +106,7 @@ vi.mock('./outbox', async (actual) => ({
 	}
 }));
 
-const { initSync, onSyncEvent, waitForPlay, waitForSyncInProgress } =
+const { initSync, onSyncEvent, queuePositionChange, waitForPlay, waitForSyncInProgress } =
 	await import('./engine');
 initSync();
 
@@ -388,5 +388,20 @@ describe('a play asking the server about its book', () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+});
+
+describe('marking finished or going back to the start', () => {
+	it('sends the position without a play time, as iOS and Android do', async () => {
+		await queuePositionChange({
+			...item('b1', 'Resume test A.m4a'),
+			currentTime: 0,
+			percentCompleted: 0,
+			isFinished: false,
+			lastPlayDate: 1_000_000
+		} as LibraryItem);
+
+		expect(payloads.at(-1)).toMatchObject({ uuid: 'b1', currentTime: 0, isFinished: false });
+		expect(payloads.at(-1)).not.toHaveProperty('lastPlayDateTimestamp');
 	});
 });

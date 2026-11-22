@@ -22,8 +22,8 @@
 	import * as repo from '$lib/core/library/repository';
 	import {
 		queueDelete,
-		queueFullUpdate,
 		queueMove,
+		queuePositionChange,
 		queueUploadMetadata
 	} from '$lib/core/sync/engine';
 	import { audioDelete } from '$lib/core/library/audio';
@@ -193,7 +193,7 @@
 			isFinished: false
 		};
 		await repo.putItem(updated);
-		await queueFullUpdate(updated);
+		await queuePositionChange(updated);
 		if (player.state.item?.uuid === item.uuid) await player.seek(0);
 	}
 
