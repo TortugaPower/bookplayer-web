@@ -106,7 +106,8 @@ vi.mock('./outbox', async (actual) => ({
 	}
 }));
 
-const { initSync } = await import('./engine');
+const { initSync, onSyncEvent, waitForPlay, waitForSyncInProgress } =
+	await import('./engine');
 initSync();
 
 const task = (jobType: string, payload: Record<string, unknown>) =>
@@ -242,5 +243,150 @@ describe('registering a book', () => {
 		account = { ...account, tier: Tier.LITE };
 		await register();
 		expect(enqueued).toEqual([]);
+	});
+});
+
+describe('a play waiting on the library fetch', () => {
+	it('goes at once with no root fetch queued', async () => {
+		expect(await waitForSyncInProgress()).toBe(false);
+	});
+
+	it('waits for the root fetch in flight, then goes', async () => {
+		storedTasks.set('fetch:', { status: 'PENDING' });
+		let done = false;
+		const waiting = waitForSyncInProgress().then((waited) => ((done = true), waited));
+		await settle();
+		expect(done).toBe(false);
+		await fetchRoot();
+		expect(await waiting).toBe(true);
+	});
+
+	it('goes once the fetch fails, as on iOS', async () => {
+		storedTasks.set('fetch:', { status: 'RUNNING' });
+		const waiting = waitForSyncInProgress();
+		contentsFail = new Error('offline');
+		await expect(fetchRoot()).rejects.toThrow();
+		expect(await waiting).toBe(true);
+	});
+
+	it("doesn't wait for a fetch the queue can't run now", async () => {
+		storedTasks.set('fetch:', { status: 'PENDING' });
+		for (const state of ['offline', 'needs-plan', 'parked', 'retrying', 'signed-out'] as const) {
+			syncQueue = state;
+			expect(await waitForSyncInProgress()).toBe(false);
+		}
+	});
+
+	it("doesn't wait for a parked fetch", async () => {
+		storedTasks.set('fetch:', { status: 'FAILED' });
+		expect(await waitForSyncInProgress()).toBe(false);
+	});
+
+	it('waits for the resume the fetch started, too', async () => {
+		storedTasks.set('fetch:', { status: 'PENDING' });
+		contentsAnswer = { content: [], lastItemPlayed: { relativePath: 'b.m4b' } };
+		let finishResume = () => {};
+		const off = onSyncEvent(
+			(event) =>
+				new Promise<void>((resolve) => {
+					if (event === 'lastPlayed') finishResume = resolve;
+					else resolve();
+				})
+		);
+		let done = false;
+		const waiting = waitForSyncInProgress().then(() => (done = true));
+		await fetchRoot();
+		await settle();
+		expect(done).toBe(false);
+		finishResume();
+		await waiting;
+		expect(done).toBe(true);
+		off();
+	});
+});
+
+describe('a play asking the server about its book', () => {
+	// Played here at second 1000, at 51 s; another device played it at second 2000, to 115 s.
+	const here = {
+		...item('b1', 'Resume test A.m4a'),
+		duration: 240,
+		currentTime: 51,
+		percentCompleted: 0.21,
+		isFinished: false,
+		lastPlayDate: 1_000_000
+	} as LibraryItem;
+	const elsewhere = (playedAt: number) => ({
+		uuid: 'b1',
+		relativePath: 'Resume test A.m4a',
+		type: ItemType.BOOK,
+		duration: 240,
+		currentTime: 115,
+		percentCompleted: 48,
+		isFinished: false,
+		lastPlayDateTimestamp: playedAt
+	});
+	const noLate = () => {
+		throw new Error('no late answer expected');
+	};
+
+	beforeEach(() => {
+		locals = [here];
+		vi.unstubAllGlobals();
+		vi.stubGlobal('localStorage', {
+			getItem: (k: string) => storage.get(k) ?? null,
+			setItem: (k: string, v: string) => void storage.set(k, v)
+		});
+	});
+
+	it('starts from a newer play on another device, and keeps it', async () => {
+		contentsAnswer = { content: [elsewhere(2000)] };
+
+		const stored = await waitForPlay(here, noLate);
+
+		expect(stored).toMatchObject({ currentTime: 115, lastPlayDate: 2_000_000, isFinished: false });
+		expect(locals[0]).toMatchObject({ currentTime: 115, lastPlayDate: 2_000_000 });
+	});
+
+	it('keeps its own spot when the server has nothing newer, the same second included', async () => {
+		contentsAnswer = { content: [elsewhere(1000)] };
+
+		const stored = await waitForPlay({ ...here, lastPlayDate: 1_000_400 }, noLate);
+
+		expect(stored).toMatchObject({ currentTime: 51 });
+	});
+
+	it("doesn't ask offline or without a sync plan, and plays from here when the request fails", async () => {
+		contentsAnswer = { content: [elsewhere(2000)] };
+		vi.stubGlobal('navigator', { onLine: false });
+		expect(await waitForPlay(here, noLate)).toMatchObject({ currentTime: 51 });
+		vi.unstubAllGlobals();
+		account = { ...account, tier: Tier.FREE };
+		expect(await waitForPlay(here, noLate)).toMatchObject({ currentTime: 51 });
+		expect(contentsCalls).toBe(0);
+
+		account = { ...account, tier: Tier.PRO };
+		contentsFail = new Error('offline');
+		expect(await waitForPlay(here, noLate)).toMatchObject({ currentTime: 51 });
+	});
+
+	it('moves the book when the answer comes after the wait', async () => {
+		vi.useFakeTimers();
+		try {
+			contentsAnswer = { content: [elsewhere(2000)] };
+			let answer = () => {};
+			contentsGate = new Promise<void>((resolve) => (answer = resolve));
+			const late = vi.fn();
+
+			const waiting = waitForPlay(here, late);
+			await vi.advanceTimersByTimeAsync(1_500);
+			expect(await waiting).toMatchObject({ currentTime: 51 });
+			expect(late).not.toHaveBeenCalled();
+
+			answer();
+			await vi.runAllTimersAsync();
+			expect(late).toHaveBeenCalledWith(expect.objectContaining({ currentTime: 115 }));
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

@@ -14,6 +14,7 @@ import { appFetch } from '../net';
 import { audioExists, audioRead, audioUrl } from '../library/audio';
 import { ensureVideoArtwork } from '../library/thumbnail';
 import { freshRemoteURL, queueUpdate, requestFetch, rollupAndQueue } from '../sync/engine';
+import { serverPlayIsNewer } from '../sync/last-played';
 import { parseRemote, syntheticChapter } from '../library/metadata';
 import { onProgressSaved } from '../integrations/progress';
 import { streamSourceFor } from '../integrations/media-sync';
@@ -124,6 +125,14 @@ export class PlayerEngine {
 	/** The remote file already re-signed once after a failure in this load. */
 	private resignedFor: string | null = null;
 	private lastSaveAt = 0;
+	/**
+	 * What a play waits for first (the sync engine's waitForPlay, set by the app):
+	 * the server's word on the book pressed, as it stood then. Resolves to the
+	 * book's stored row, which another device's newer play may have moved.
+	 */
+	waitBeforePlay: ((item: LibraryItem) => Promise<LibraryItem | null>) | null = null;
+	/** Bumped by each waiting play and by pause: a play still waiting gives way. */
+	private playTicket = 0;
 	private pausedAt: number | null = null;
 	private tickTimer: number | null = null;
 	private loadToken = 0;
@@ -229,6 +238,16 @@ export class PlayerEngine {
 		} = {}
 	): Promise<void> {
 		if (item.type === ItemType.FOLDER) return;
+		// A play you asked for asks the server first, as on iOS and Android, and then
+		// starts from the stored row, which another device's newer play may have
+		// moved. Not a resume being adopted (that is the server's answer already) nor
+		// the player moving on by itself.
+		if (opts.autoplay && !opts.adopting && !opts.continuing && this.waitBeforePlay) {
+			const ticket = ++this.playTicket;
+			const stored = await this.waitBeforePlay(item);
+			if (ticket !== this.playTicket) return;
+			if (stored) item = stored;
+		}
 		// A failure skips ahead only if playback was already going: you were
 		// listening, or the player was moving on by itself. Tapping a book while
 		// idle or paused shows the problem and stays put.
@@ -500,10 +519,21 @@ export class PlayerEngine {
 	async play(): Promise<void> {
 		if (!this.state.item) return;
 		// Nothing loaded yet, or the last load failed: an empty element's play()
-		// never settles, so load again; that plays, or reports why it can't.
+		// never settles, so load again; that load asks the server as below, then
+		// plays, or reports why it can't.
 		if (!this.audio || this.fileIndex < 0) {
 			if (!this.state.loading) await this.load(this.state.item, { autoplay: true });
 			return;
+		}
+		// iOS's prepareForPlayback: the server first. Played on another device after
+		// this copy was, the book moves there before it starts.
+		if (this.waitBeforePlay) {
+			const ticket = ++this.playTicket;
+			const stored = await this.waitBeforePlay(this.state.item);
+			if (ticket !== this.playTicket || !this.state.item) return;
+			if (stored?.uuid === this.state.item.uuid && serverPlayIsNewer(stored, this.state.item))
+				await this.load(stored, { silent: true, adopting: true });
+			if (ticket !== this.playTicket || !this.audio || this.fileIndex < 0) return;
 		}
 		if (await (await getFiles()).storageCritical()) {
 			this.emit({ storageFull: true, playing: false });
@@ -537,6 +567,8 @@ export class PlayerEngine {
 	}
 
 	async pause(): Promise<void> {
+		// A play still waiting on the library fetch doesn't start after a pause.
+		this.playTicket++;
 		if (!this.audio) return;
 		this.audio.pause();
 		this.pausedAt = Date.now();

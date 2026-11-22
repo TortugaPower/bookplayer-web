@@ -59,6 +59,46 @@ describe('play()', () => {
 		await engine.play();
 		expect(load).not.toHaveBeenCalled();
 	});
+
+	describe('asking the server first, as on iOS and Android', () => {
+		let finish: (stored: LibraryItem | null) => void;
+		const playedHere = { ...book, currentTime: 51, lastPlayDate: 1_000_000 };
+
+		beforeEach(() => {
+			engine.state = { ...engine.state, item: playedHere };
+			(engine as unknown as Internals).audio = { pause: vi.fn() };
+			(engine as unknown as Internals).fileIndex = 0;
+			engine.waitBeforePlay = () =>
+				new Promise<LibraryItem | null>((resolve) => (finish = resolve));
+		});
+
+		it('plays once the server has answered, from where it is when nothing is newer', async () => {
+			const playing = engine.play();
+			await new Promise((r) => setTimeout(r, 0));
+			expect(files.storageCritical).not.toHaveBeenCalled();
+			finish(playedHere);
+			await playing;
+			expect(load).not.toHaveBeenCalled();
+			expect(files.storageCritical).toHaveBeenCalledTimes(1);
+		});
+
+		it('moves to a newer play from another device before it starts', async () => {
+			const elsewhere = { ...book, currentTime: 115, lastPlayDate: 2_000_000 };
+			const playing = engine.play();
+			finish(elsewhere);
+			await playing;
+			expect(load).toHaveBeenCalledWith(elsewhere, { silent: true, adopting: true });
+			expect(files.storageCritical).toHaveBeenCalledTimes(1);
+		});
+
+		it("doesn't play after a pause while it waits", async () => {
+			const playing = engine.play();
+			await engine.pause();
+			finish(playedHere);
+			await playing;
+			expect(files.storageCritical).not.toHaveBeenCalled();
+		});
+	});
 });
 
 describe('a book that cannot play', () => {

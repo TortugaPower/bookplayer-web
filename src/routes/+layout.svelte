@@ -14,7 +14,7 @@
 	import { session } from '$lib/state/session.svelte';
 	import { settings } from '$lib/state/settings.svelte';
 	import { player, playerView } from '$lib/state/player.svelte';
-	import { initSync, onSyncEvent, refreshOnReturn } from '$lib/core/sync/engine';
+	import { initSync, onSyncEvent, refreshOnReturn, waitForPlay } from '$lib/core/sync/engine';
 	import type { LibraryItem } from '$lib/core/types';
 	import { library } from '$lib/state/library.svelte';
 	import { resumeAction } from '$lib/core/sync/last-played';
@@ -73,6 +73,18 @@
 				() => toast.show(m.desktop_rejected(), 'error')
 			);
 			initSync();
+			// A play asks the server about its book first, as on iOS and Android, so it
+			// starts from another device's newer position instead of sending this one's.
+			// An answer after the wait moves the book mid-playback, as a fetch's reload does.
+			player.waitBeforePlay = (item) =>
+				waitForPlay(item, async (adopted) => {
+					if (player.state.item?.uuid !== adopted.uuid) return;
+					await player.load(adopted, {
+						silent: true,
+						adopting: true,
+						autoplay: player.state.playing
+					});
+				});
 			// Desktop: look for a new version now and then (not in `tauri dev`).
 			updates.start({ auto: !dev });
 			// What other devices changed since the last visit: the root, preferences,

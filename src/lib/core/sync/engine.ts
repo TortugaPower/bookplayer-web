@@ -30,17 +30,35 @@ import {
 	enqueue,
 	hasActiveTasks,
 	hasTask,
+	queueStates,
 	repointTasks,
 	startOutbox,
 	type GateResult
 } from './outbox';
 import { classifyFailure } from './failure';
+import { serverPlayIsNewer } from './last-played';
 
 const fetchThrottle = new Map<string, number>();
 const FETCH_THROTTLE_MS = 30_000;
 let lastIdentifiers = 0;
 
-type ChangeListener = (event: 'fetched' | 'lastPlayed', payload?: SyncableItem | null) => void;
+/** The root fetch's task id (`requestFetch('')`). */
+const ROOT_FETCH = 'fetch:';
+/** Plays waiting for the root fetch in flight (`waitForSyncInProgress`). */
+const rootFetchWaiters = new Set<() => void>();
+/** The resume check the last root fetch started: a waiting play waits for it too. */
+let resumeWork: Promise<unknown> = Promise.resolve();
+/**
+ * The longest a play waits on the server, as on iOS and Android: a slow answer
+ * must not hold playback. A book check answering later still applies (`waitForPlay`).
+ */
+const PLAY_WAIT_MS = 1_500;
+
+/** A `lastPlayed` listener may return a promise: the resume it starts, which a waiting play awaits. */
+type ChangeListener = (
+	event: 'fetched' | 'lastPlayed',
+	payload?: SyncableItem | null
+) => void | Promise<void>;
 const listeners = new Set<ChangeListener>();
 export function onSyncEvent(l: ChangeListener): () => void {
 	listeners.add(l);
@@ -257,15 +275,110 @@ export async function refreshOnReturn(openFolder: string | null = null): Promise
 	if (passIsDue()) await requestIdentifiersSync();
 }
 
+/**
+ * A play waits for the root fetch in flight first, as iOS's play waits for its
+ * list's fetch (`prepareForPlayback` → `waitForSyncInProgress`): its last-played
+ * may move the player to another device's newer position, which the play then
+ * starts from instead of sending this device's older one. Nothing waits when no
+ * root fetch is queued or running, or when the sync queue can't run it now
+ * (offline, signed out, held by the plan, stopped or waiting to retry). A
+ * failed fetch lets the play go, as on iOS. True when it waited for a fetch.
+ */
+export async function waitForSyncInProgress(): Promise<boolean> {
+	let release = () => {};
+	const fetched = new Promise<void>((resolve) => {
+		const timer = setTimeout(() => release(), PLAY_WAIT_MS);
+		release = () => {
+			clearTimeout(timer);
+			rootFetchWaiters.delete(release);
+			resolve();
+		};
+		// Before the checks below, so a fetch finishing meanwhile still releases it.
+		rootFetchWaiters.add(release);
+	});
+	const task = await (await getStore()).getOneByIndex<SyncTask>('sync_tasks', 'taskID', ROOT_FETCH);
+	const queue = queueStates().sync;
+	const inFlight =
+		(task?.status === 'PENDING' || task?.status === 'RUNNING') &&
+		(queue === 'running' || queue === 'idle');
+	if (!inFlight) release();
+	await fetched;
+	// A resume the fetch already started (loading the newer position) finishes first.
+	await resumeWork;
+	return inFlight;
+}
+
+/**
+ * The server's copy of `item`, stored here when it was played after `item` was
+ * (whole seconds, as iOS compares): another device listened on. Only the play
+ * moves (position, progress, finished, play time), forward or back. Null when it
+ * wasn't newer, offline, without a sync plan, or when the server doesn't have it.
+ */
+async function adoptNewerPlay(item: LibraryItem): Promise<LibraryItem | null> {
+	if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
+	if (!can.cloudSync(await currentTier())) return null;
+	let wire: SyncableItem | undefined;
+	try {
+		const res = await libraryApi.contents(item.relativePath, {
+			uuid: item.uuid,
+			noLastItemPlayed: true
+		});
+		wire = res.content?.[0];
+	} catch {
+		return null;
+	}
+	if (!wire || wire.uuid !== item.uuid) return null;
+	const local = await repo.getItem(item.uuid);
+	if (!local) return null;
+	const { item: server } = repo.mergeFromWire(local, wire);
+	if (!serverPlayIsNewer(server, item)) return null;
+	const adopted: LibraryItem = {
+		...local,
+		currentTime: server.currentTime,
+		lastPlayDate: server.lastPlayDate,
+		percentCompleted: server.percentCompleted,
+		isFinished: server.isFinished
+	};
+	await repo.putItem(adopted);
+	return adopted;
+}
+
+/**
+ * What a play you asked for waits for, up to PLAY_WAIT_MS, as on iOS and Android:
+ * the root fetch in flight (its last-played may move or switch the book) and the
+ * server's own copy of this book, so pressing play right after another device
+ * listened starts from where it stopped instead of sending this device's older
+ * spot as the newest. The copy is compared with `item` as it was when play was
+ * pressed. One that answers after the wait still applies: it's stored, and
+ * `onLate` gets it to move the player mid-playback, as a root fetch's reload does.
+ * Resolves to the book's stored row, which either may have moved.
+ */
+export async function waitForPlay(
+	item: LibraryItem,
+	onLate: (adopted: LibraryItem) => void | Promise<void>
+): Promise<LibraryItem | null> {
+	const checked = adoptNewerPlay(item);
+	const inTime = await Promise.race([
+		Promise.all([waitForSyncInProgress(), checked]).then(() => true),
+		new Promise<false>((resolve) => setTimeout(() => resolve(false), PLAY_WAIT_MS))
+	]);
+	if (!inTime) void checked.then((adopted) => adopted && onLate(adopted));
+	return (await repo.getItem(item.uuid)) ?? null;
+}
+
 // ---------- handlers ----------
 
 async function handleTask(task: SyncTask): Promise<void> {
 	switch (task.jobType) {
-		case 'fetch_contents':
-			return fetchContents(
-				String(task.payload.relativePath ?? ''),
-				task.payload.allowDelete !== false
-			);
+		case 'fetch_contents': {
+			const relativePath = String(task.payload.relativePath ?? '');
+			try {
+				return await fetchContents(relativePath, task.payload.allowDelete !== false);
+			} finally {
+				// Done or failed, a waiting play goes on (the resume it started is in resumeWork).
+				if (!relativePath) for (const release of [...rootFetchWaiters]) release();
+			}
+		}
 		case 'sync_identifiers':
 			return syncIdentifiers();
 		case 'update':
@@ -383,9 +496,9 @@ async function fetchContents(relativePath: string, allowDelete: boolean): Promis
 				...(after.items as Record<string, string>)
 			}
 		}));
-	for (const l of listeners) l('fetched');
+	for (const l of listeners) void l('fetched');
 	if (!relativePath && res.lastItemPlayed !== undefined)
-		for (const l of listeners) l('lastPlayed', res.lastItemPlayed);
+		resumeWork = Promise.allSettled([...listeners].map((l) => l('lastPlayed', res.lastItemPlayed)));
 }
 
 /** When the missing-items pass last finished, so it runs again weekly as on iOS. */
