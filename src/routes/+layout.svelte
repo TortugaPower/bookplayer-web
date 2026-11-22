@@ -15,6 +15,7 @@
 	import { settings } from '$lib/state/settings.svelte';
 	import { player, playerView } from '$lib/state/player.svelte';
 	import { initSync, onSyncEvent, refreshOnReturn } from '$lib/core/sync/engine';
+	import type { LibraryItem } from '$lib/core/types';
 	import { library } from '$lib/state/library.svelte';
 	import { resumeAction } from '$lib/core/sync/last-played';
 	import { auth } from '$lib/core/auth/service';
@@ -105,10 +106,26 @@
 			const current = player.state.item;
 			const action = resumeAction(item, current, playing);
 			if (!action) return;
-			await player.load(
-				{ ...local, currentTime: item.currentTime, lastPlayDate: item.lastPlayDate },
-				{ silent: true, adopting: true, autoplay: action === 'reload' && playing }
+			// Kept, as iOS's updateInfo does: a book inside a folder isn't in the root
+			// merge, and a play waiting on this fetch starts from the stored row.
+			const adopted: LibraryItem = {
+				...local,
+				currentTime: item.currentTime,
+				lastPlayDate: item.lastPlayDate,
+				percentCompleted: item.percentCompleted,
+				isFinished: item.isFinished
+			};
+			await repo.putItem(adopted);
+			// Its own folder's books, so Next, Previous and autoplay follow it there.
+			const siblings = await repo.sortedChildren(
+				local.parentFolderUuid ? ((await repo.getItem(local.parentFolderUuid)) ?? null) : null
 			);
+			await player.load(adopted, {
+				silent: true,
+				adopting: true,
+				autoplay: action === 'reload' && playing,
+				siblings
+			});
 		});
 		const onVisible = () => {
 			if (document.visibilityState === 'visible')
