@@ -34,7 +34,9 @@ vi.mock('../api/library', () => ({
 		}),
 		partUrls: vi.fn(async (b: { partNumbers: number[] }) => {
 			calls.push(`url:${b.partNumbers.join(',')}`);
-			return b.partNumbers.map((n) => ({ partNumber: n, url: `https://s3/${n}` }));
+			// As the API sends it: Unix seconds on the server's clock, here long past,
+			// as if this device's clock ran far ahead.
+			return b.partNumbers.map((n) => ({ partNumber: n, url: `https://s3/${n}`, expiresAt: 1 }));
 		}),
 		uploadComplete: vi.fn(async () => {
 			calls.push('complete');
@@ -121,6 +123,13 @@ describe('multipart upload', () => {
 		await runUpload(task(), item, deps(fileOf(1)));
 		expect(calls.filter((c) => c.startsWith('url:1'))).toHaveLength(2);
 		expect(s3.parts.has(1)).toBe(true);
+	});
+
+	it('asks for part URLs in batches, not one request per part', async () => {
+		await runUpload(task(), item, deps(fileOf(6)));
+		const asks = calls.filter((c) => c.startsWith('url:'));
+		expect(asks).toEqual(['url:1,2,3,4,5,6']);
+		expect([...s3.parts].sort()).toEqual([1, 2, 3, 4, 5, 6]);
 	});
 
 	it('restarts when S3 lost the upload (404), counting it', async () => {

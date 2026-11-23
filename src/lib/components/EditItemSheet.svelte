@@ -97,7 +97,8 @@
 				updated = { ...updated, author: author.trim() || null };
 				await repo.putItem(updated);
 			}
-			await queueFullUpdate(updated);
+			// Only an actual change goes to the server.
+			if (updated !== item) await queueFullUpdate(updated);
 			if (hcChanged) {
 				if (hcBook) await linkHardcoverBook(updated, hcBook);
 				else await unlinkHardcoverBook(updated.uuid);

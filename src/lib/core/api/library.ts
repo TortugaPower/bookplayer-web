@@ -6,8 +6,6 @@ export interface UploadMetadataResponse {
 }
 
 export const libraryApi = {
-	keys: () => http.get<{ content: string[] }>('/library/keys').then((r) => r.content ?? []),
-
 	contents: (
 		relativePath: string,
 		opts: { sign?: boolean; uuid?: string; noLastItemPlayed?: boolean } = {}
@@ -39,6 +37,14 @@ export const libraryApi = {
 	deleteShallow: (relativePath: string, uuid: string) =>
 		http.delete<unknown>('/library/folder_in_out', { relativePath, uuid }),
 
+	/** GET /library/bookmarks: a book's active bookmarks, by uuid (its path for older rows). */
+	bookmarks: (uuid: string, relativePath: string) =>
+		http
+			.get<{
+				bookmarks?: { key: string; time: number; note: string | null }[];
+			}>('/library/bookmarks', { query: { uuid, relativePath } })
+			.then((r) => r.bookmarks ?? []),
+
 	setBookmark: (body: {
 		key: string;
 		time: number;
@@ -56,7 +62,7 @@ export const libraryApi = {
 
 	/**
 	 * POST /library/status: of these uuids, the ones no row has, active or deleted
-	 * (`unknown`), and the books with no file (`unsynced`).
+	 * (`unknown`), and the books with no file in storage (`unsynced`).
 	 */
 	status: (uuids: string[]) =>
 		http
@@ -87,7 +93,8 @@ export const libraryApi = {
 	partUrls: (body: { uuid: string; uploadId: string; partNumbers: number[] }) =>
 		http
 			.post<{
-				parts?: { partNumber: number; url: string; expiresAt?: string }[];
+				/** `expiresAt` is Unix seconds on the server's clock. */
+				parts?: { partNumber: number; url: string; expiresAt?: number }[];
 			}>('/library/upload/parts', body)
 			.then((r) => r.parts ?? []),
 
@@ -100,14 +107,7 @@ export const libraryApi = {
 
 	/** DELETE /library/external: drop one link. */
 	deleteExternal: (body: { uuid: string; providerName: string; providerId: string }) =>
-		http.delete<unknown>('/library/external', body),
-
-	lastPlayed: (sign = true) =>
-		http
-			.get<{ lastItemPlayed?: SyncableItem | null }>('/library/last_played', {
-				query: { sign: sign ? 'true' : undefined }
-			})
-			.then((r) => r.lastItemPlayed ?? null)
+		http.delete<unknown>('/library/external', body)
 };
 
 export const preferencesApi = {

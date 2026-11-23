@@ -59,4 +59,129 @@ describe('play()', () => {
 		await engine.play();
 		expect(load).not.toHaveBeenCalled();
 	});
+
+	describe('asking the server first, as on iOS and Android', () => {
+		let finish: (stored: LibraryItem | null) => void;
+		const playedHere = { ...book, currentTime: 51, lastPlayDate: 1_000_000 };
+
+		beforeEach(() => {
+			engine.state = { ...engine.state, item: playedHere };
+			(engine as unknown as Internals).audio = { pause: vi.fn() };
+			(engine as unknown as Internals).fileIndex = 0;
+			engine.waitBeforePlay = () =>
+				new Promise<LibraryItem | null>((resolve) => (finish = resolve));
+		});
+
+		it('plays once the server has answered, from where it is when nothing is newer', async () => {
+			const playing = engine.play();
+			await new Promise((r) => setTimeout(r, 0));
+			expect(files.storageCritical).not.toHaveBeenCalled();
+			finish(playedHere);
+			await playing;
+			expect(load).not.toHaveBeenCalled();
+			expect(files.storageCritical).toHaveBeenCalledTimes(1);
+		});
+
+		it('moves to a newer play from another device before it starts', async () => {
+			const elsewhere = { ...book, currentTime: 115, lastPlayDate: 2_000_000 };
+			const playing = engine.play();
+			finish(elsewhere);
+			await playing;
+			expect(load).toHaveBeenCalledWith(elsewhere, { silent: true, adopting: true });
+			expect(files.storageCritical).toHaveBeenCalledTimes(1);
+		});
+
+		it("doesn't play after a pause while it waits", async () => {
+			const playing = engine.play();
+			await engine.pause();
+			finish(playedHere);
+			await playing;
+			expect(files.storageCritical).not.toHaveBeenCalled();
+		});
+	});
+});
+
+describe('a book that cannot play', () => {
+	const missing = { uuid: 'b2', type: ItemType.BOOK, title: 'Gone' } as LibraryItem;
+	const next = { uuid: 'b3', type: ItemType.BOOK, title: 'Next' } as LibraryItem;
+	type Skipping = {
+		siblings: LibraryItem[];
+		advanceOnFailure: boolean;
+		reportAndSkip(
+			reason: string,
+			item: LibraryItem,
+			file: LibraryItem,
+			autoplay: boolean
+		): Promise<void>;
+	};
+
+	it('waits for the problem to be closed before moving on', async () => {
+		const engine = new PlayerEngine();
+		const load = vi.spyOn(engine, 'load').mockResolvedValue(undefined);
+		const internals = engine as unknown as Skipping;
+		internals.siblings = [book, missing, next];
+		internals.advanceOnFailure = true;
+		await internals.reportAndSkip('missing', missing, missing, true);
+		expect(engine.state.problem?.skipped).toBe(true);
+		expect(load).not.toHaveBeenCalled();
+		await engine.dismissProblem();
+		expect(engine.state.problem).toBeNull();
+		expect(load).toHaveBeenCalledWith(next, { autoplay: true, silent: true, continuing: true });
+	});
+
+	it('stays put when the problem is closed to fix it', async () => {
+		const engine = new PlayerEngine();
+		const load = vi.spyOn(engine, 'load').mockResolvedValue(undefined);
+		const internals = engine as unknown as Skipping;
+		internals.siblings = [book, missing, next];
+		internals.advanceOnFailure = true;
+		await internals.reportAndSkip('missing', missing, missing, true);
+		engine.clearProblem();
+		await engine.dismissProblem();
+		expect(load).not.toHaveBeenCalled();
+	});
+});
+
+describe('leaving a book (another book loads, the tab closes)', () => {
+	it('saves it while it plays', async () => {
+		const engine = new PlayerEngine();
+		const save = vi.spyOn(engine, 'saveProgress').mockResolvedValue(undefined);
+		engine.state = { ...engine.state, item: book, playing: true };
+		await engine.saveBeforeLeaving();
+		expect(save).toHaveBeenCalledWith(true);
+	});
+
+	it('pausing saves only a book that was playing', async () => {
+		const engine = new PlayerEngine();
+		const save = vi.spyOn(engine, 'saveProgress').mockResolvedValue(undefined);
+		(engine as unknown as Internals).audio = { pause: vi.fn() };
+		engine.state = { ...engine.state, item: book, playing: false };
+		await engine.pause();
+		expect(save).not.toHaveBeenCalled();
+		engine.state = { ...engine.state, playing: true };
+		await engine.pause();
+		expect(save).toHaveBeenCalledWith(true);
+	});
+
+	it('saves the spot when the browser pauses it on its own (headphones gone)', async () => {
+		const engine = new PlayerEngine();
+		const save = vi.spyOn(engine, 'saveProgress').mockResolvedValue(undefined);
+		const elementPaused = () => (engine as unknown as { onElementPause(): void }).onElementPause();
+		engine.state = { ...engine.state, item: book, playing: true };
+		elementPaused();
+		expect(engine.state.playing).toBe(false);
+		expect(save).toHaveBeenCalledWith(true);
+		// The player's own pauses set playing first: not saved twice.
+		save.mockClear();
+		elementPaused();
+		expect(save).not.toHaveBeenCalled();
+	});
+
+	it("doesn't stamp a book that only sat here as played now", async () => {
+		const engine = new PlayerEngine();
+		const save = vi.spyOn(engine, 'saveProgress').mockResolvedValue(undefined);
+		engine.state = { ...engine.state, item: book, playing: false };
+		await engine.saveBeforeLeaving();
+		expect(save).not.toHaveBeenCalled();
+	});
 });

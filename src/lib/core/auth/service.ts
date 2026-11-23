@@ -14,11 +14,27 @@ import {
 	saveAccount,
 	storeToken
 } from './session';
-import { resolveTier } from './tier';
+import { can, resolveTier } from './tier';
 import { resetPurchases } from '../billing/revenuecat';
-import { clearOutbox, wakeQueues } from '../sync/outbox';
+import { clearOutbox, clearQueues, wakeQueues } from '../sync/outbox';
 import { cancelUploads } from '../sync/multipart';
 import { requestIdentifiersSync, requestPreferences } from '../sync/engine';
+
+/**
+ * A plan change: drop what the new plan doesn't cover, as iOS does when sync
+ * turns off (the next subscription's first sync re-registers what's missing),
+ * and wake the queues for what it does.
+ */
+async function applyTierChange(tier: Tier): Promise<void> {
+	if (!can.cloudSync(tier)) {
+		cancelUploads();
+		await clearOutbox();
+	} else if (!can.upload(tier)) {
+		cancelUploads();
+		await clearQueues(['file']);
+	}
+	wakeQueues();
+}
 
 type Listener = (account: Account | null) => void;
 const listeners = new Set<Listener>();
@@ -47,7 +63,7 @@ async function finishLogin(
 	wakeQueues();
 	if (tier === Tier.LITE || tier === Tier.PRO) {
 		void requestIdentifiersSync();
-		void requestPreferences();
+		void requestPreferences({ force: true });
 	}
 	return account;
 }
@@ -110,6 +126,7 @@ export const auth = {
 		if (tier !== account.tier) {
 			const updated = { ...account, tier };
 			await saveAccount(updated);
+			await applyTierChange(tier);
 			notify(updated);
 			if (tier === Tier.LITE || tier === Tier.PRO) void requestIdentifiersSync();
 			return updated;

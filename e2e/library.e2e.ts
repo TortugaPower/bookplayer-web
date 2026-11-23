@@ -177,7 +177,7 @@ test('a missing file is reported; it moves on only while playing; adding the fil
 	const dialog = page.getByRole('dialog', { name: /play “Alpha”/ });
 	await expect(dialog).toBeVisible();
 	await expect(dialog).toContainText('missing');
-	await expect(dialog).not.toContainText('moved on to the next book');
+	await expect(dialog).not.toContainText('continues with the next book');
 	const bar = page.getByRole('region', { name: 'BookPlayer' });
 	await expect(bar).toHaveCount(0);
 	await dialog.getByRole('button', { name: 'Dismiss' }).click();
@@ -187,7 +187,7 @@ test('a missing file is reported; it moves on only while playing; adding the fil
 	await expect(bar.getByRole('button', { name: 'Pause' })).toBeVisible({ timeout: 10_000 });
 	await page.getByRole('button', { name: /^Alpha,/ }).click();
 	await expect(dialog).toBeVisible();
-	await expect(dialog).toContainText('moved on to the next book');
+	await expect(dialog).toContainText('continues with the next book');
 	await expect(bar).toContainText('Beta');
 
 	// Add the right file: Alpha plays.

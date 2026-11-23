@@ -60,7 +60,9 @@ export async function createSqliteStore(): Promise<Store> {
 		secureKv: true,
 		get: async (t, key) =>
 			parse<never>(await db.select(`SELECT data FROM ${q(t)} WHERE key = $1`, [key]))[0],
-		getAll: async (t) => parse(await db.select(`SELECT data FROM ${q(t)}`)),
+		// By key, like IndexedDB: INSERT OR REPLACE gives a rewritten row a new rowid,
+		// so without an order every save would move it to the end.
+		getAll: async (t) => parse(await db.select(`SELECT data FROM ${q(t)} ORDER BY key`)),
 		getByIndex: async (t, ix, v) =>
 			parse(await db.select(`SELECT data FROM ${q(t)} WHERE ${q(ix)} = $1`, [indexValue(v)])),
 		getOneByIndex: async (t, ix, v) =>

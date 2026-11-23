@@ -20,7 +20,12 @@
 	import { player, playerView } from '$lib/state/player.svelte';
 	import { ItemType, type LibraryItem, type SortMode, type SortPreference } from '$lib/core/types';
 	import * as repo from '$lib/core/library/repository';
-	import { queueDelete, queueFullUpdate, queueMove } from '$lib/core/sync/engine';
+	import {
+		queueDelete,
+		queueMove,
+		queuePositionChange,
+		queueUploadMetadata
+	} from '$lib/core/sync/engine';
 	import { audioDelete } from '$lib/core/library/audio';
 	import { parentPath } from '$lib/core/paths';
 	import { setFinished } from '$lib/core/library/finished';
@@ -188,7 +193,7 @@
 			isFinished: false
 		};
 		await repo.putItem(updated);
-		await queueFullUpdate(updated);
+		await queuePositionChange(updated);
 		if (player.state.item?.uuid === item.uuid) await player.seek(0);
 	}
 
@@ -239,7 +244,9 @@
 	async function createFolder() {
 		try {
 			const f = await repo.createFolder(library.folder, newFolderName.trim());
-			await queueFullUpdate(f);
+			// Registered (PUT), as import and iOS do: an update (POST) only changes
+			// rows the server has, so the folder never reached it.
+			await queueUploadMetadata(f);
 			showNewFolder = false;
 			newFolderName = '';
 		} catch {
@@ -252,7 +259,7 @@
 		try {
 			if (dest && 'newFolder' in dest) {
 				target = await repo.createFolder(library.folder, dest.newFolder);
-				await queueFullUpdate(target);
+				await queueUploadMetadata(target);
 			} else {
 				target = dest;
 			}

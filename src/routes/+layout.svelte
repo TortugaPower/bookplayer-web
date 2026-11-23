@@ -14,7 +14,10 @@
 	import { session } from '$lib/state/session.svelte';
 	import { settings } from '$lib/state/settings.svelte';
 	import { player, playerView } from '$lib/state/player.svelte';
-	import { initSync, onSyncEvent } from '$lib/core/sync/engine';
+	import { initSync, onSyncEvent, refreshOnReturn, waitForPlay } from '$lib/core/sync/engine';
+	import type { LibraryItem } from '$lib/core/types';
+	import { library } from '$lib/state/library.svelte';
+	import { resumeAction } from '$lib/core/sync/last-played';
 	import { auth } from '$lib/core/auth/service';
 	import { listenForHandoff } from '$lib/core/auth/desktop';
 	import { toast } from '$lib/components/toast.svelte';
@@ -70,8 +73,23 @@
 				() => toast.show(m.desktop_rejected(), 'error')
 			);
 			initSync();
+			// A play asks the server about its book first, as on iOS and Android, so it
+			// starts from another device's newer position instead of sending this one's.
+			// An answer after the wait moves the book mid-playback, as a fetch's reload does.
+			player.waitBeforePlay = (item) =>
+				waitForPlay(item, async (adopted) => {
+					if (player.state.item?.uuid !== adopted.uuid) return;
+					await player.load(adopted, {
+						silent: true,
+						adopting: true,
+						autoplay: player.state.playing
+					});
+				});
 			// Desktop: look for a new version now and then (not in `tauri dev`).
 			updates.start({ auto: !dev });
+			// What other devices changed since the last visit: the root, preferences,
+			// and the weekly missing-items pass when it's due.
+			void refreshOnReturn();
 			void repo.purgeAutomaticMarkers();
 			void getFiles().then((f) => f.requestPersistence());
 			const last = settings.value.last_item_uuid;
@@ -85,28 +103,52 @@
 				}
 			}
 		})();
-		// Cross-device resume: after a fetch, when not playing, load the server's
-		// last-played book if it is newer or further along.
+		// Cross-device resume after a root fetch, as on iOS: the book in the player
+		// moves to a newer position from another device even mid-playback, and
+		// another book is loaded only when nothing is playing.
 		const off = onSyncEvent(async (event, payload) => {
-			if (event !== 'lastPlayed' || !payload || playerView.s.playing) return;
+			if (event !== 'lastPlayed' || !payload) return;
 			const local = await repo.getItemByPath(payload.relativePath);
+			if (!local) return;
 			const { item } = mergeFromWire(local, payload);
-			const current = playerView.s.item;
-			const serverDate = item.lastPlayDate ?? 0;
-			const newer =
-				!current ||
-				serverDate > (current.lastPlayDate ?? 0) ||
-				(current.uuid === item.uuid && item.currentTime > current.currentTime + 2);
-			if (newer && local)
-				await player.load(
-					{ ...local, currentTime: item.currentTime, lastPlayDate: item.lastPlayDate },
-					{ silent: true }
-				);
+			const playing = player.state.playing;
+			// The engine's own copy: every save updates it, and unlike the stored
+			// row it isn't overwritten by the root merge that fired this event
+			// (that merge already wrote the server's date into a root book's row).
+			const current = player.state.item;
+			const action = resumeAction(item, current, playing);
+			if (!action) return;
+			// Kept, as iOS's updateInfo does: a book inside a folder isn't in the root
+			// merge, and a play waiting on this fetch starts from the stored row.
+			const adopted: LibraryItem = {
+				...local,
+				currentTime: item.currentTime,
+				lastPlayDate: item.lastPlayDate,
+				percentCompleted: item.percentCompleted,
+				isFinished: item.isFinished
+			};
+			await repo.putItem(adopted);
+			// Its own folder's books, so Next, Previous and autoplay follow it there.
+			const siblings = await repo.sortedChildren(
+				local.parentFolderUuid ? ((await repo.getItem(local.parentFolderUuid)) ?? null) : null
+			);
+			await player.load(adopted, {
+				silent: true,
+				adopting: true,
+				autoplay: action === 'reload' && playing,
+				siblings
+			});
 		});
+		const onVisible = () => {
+			if (document.visibilityState === 'visible')
+				void refreshOnReturn(library.folder?.relativePath ?? null);
+		};
+		document.addEventListener('visibilitychange', onVisible);
 		return () => {
 			cancelled = true;
 			off();
 			stopHandoff();
+			document.removeEventListener('visibilitychange', onVisible);
 		};
 	});
 

@@ -5,7 +5,7 @@
  */
 import { ItemType, type LibraryItem } from '../types';
 import * as repo from './repository';
-import { queueFullUpdate, rollupAndQueue } from '../sync/engine';
+import { queuePositionChange, rollupAndQueue } from '../sync/engine';
 import { onProgressSaved } from '../integrations/progress';
 import { parentPath } from '../paths';
 
@@ -27,7 +27,7 @@ export async function setFinished(items: LibraryItem[], finished: boolean): Prom
 			percentCompleted: finished ? 1 : 0
 		};
 		await repo.putItem(updated);
-		await queueFullUpdate(updated);
+		await queuePositionChange(updated);
 		await onProgressSaved(updated);
 		byParent.set(parentPath(updated.relativePath), updated);
 	}
