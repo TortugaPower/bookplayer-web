@@ -15,10 +15,27 @@ export async function checkCode(email: string, code: string): Promise<string> {
 	return r.verification_token;
 }
 
-export async function registerPasskey(
+/** New account: needs the token from a verified email code. */
+export function registerPasskey(
 	email: string,
 	verificationToken: string
 ): Promise<PasskeyLoginResponse> {
+	return createAndRegister(email, verificationToken);
+}
+
+/**
+ * Signed-in account: no email code (the server rejects one for an existing email with
+ * EMAIL_ALREADY_REGISTERED); the session token ties the passkey to this account, as on iOS.
+ */
+export async function addPasskeyToAccount(email: string): Promise<void> {
+	await createAndRegister(email, null);
+}
+
+async function createAndRegister(
+	email: string,
+	verificationToken: string | null
+): Promise<PasskeyLoginResponse> {
+	const signedIn = verificationToken === null;
 	const name = deviceName();
 	const opts = await authApi.registerOptions(email, verificationToken, name);
 	const credential = (await navigator.credentials.create({
@@ -47,16 +64,20 @@ export async function registerPasskey(
 	if (!credential) throw new Error('Passkey creation was cancelled');
 	const response = credential.response as AuthenticatorAttestationResponse;
 	const transports = typeof response.getTransports === 'function' ? response.getTransports() : [];
-	return authApi.registerVerify({
-		email,
-		credential_id: credential.id,
-		response: {
-			attestation_object: bytesToB64url(response.attestationObject),
-			client_data_json: bytesToB64url(response.clientDataJSON),
-			transports
+	return authApi.registerVerify(
+		{
+			// the server's account email: on an add it is bound to the session, not the input
+			email: signedIn ? opts.user_name : email,
+			credential_id: credential.id,
+			response: {
+				attestation_object: bytesToB64url(response.attestationObject),
+				client_data_json: bytesToB64url(response.clientDataJSON),
+				transports
+			},
+			device_name: name
 		},
-		device_name: name
-	});
+		signedIn
+	);
 }
 
 export async function signInWithPasskey(email: string): Promise<PasskeyLoginResponse> {

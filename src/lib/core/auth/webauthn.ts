@@ -19,12 +19,33 @@ export function passkeysSupported(): boolean {
 	return typeof PublicKeyCredential !== 'undefined' && !!navigator.credentials;
 }
 
-export function deviceName(): string {
-	const ua = navigator.userAgent;
-	if (/Macintosh/.test(ua)) return 'Mac browser';
-	if (/Windows/.test(ua)) return 'Windows browser';
-	if (/Linux/.test(ua)) return 'Linux browser';
-	if (/iPhone|iPad/.test(ua)) return 'iOS browser';
-	if (/Android/.test(ua)) return 'Android browser';
-	return 'Web browser';
+/**
+ * The name a new passkey gets, such as "Chrome on Mac". A page can't read the
+ * computer's own name (iOS sends "Pedro's iPhone", Android the model), so the
+ * browser tells two passkeys made on one machine apart.
+ */
+export function deviceName(ua: string = navigator.userAgent): string {
+	return `${browserName(ua)} on ${osName(ua)}`;
+}
+
+function browserName(ua: string): string {
+	// Order matters: Edge and Opera also say "Chrome", and Chrome also says "Safari".
+	if (/Edg(e|A|iOS)?\//.test(ua)) return 'Edge';
+	if (/OPR\/|Opera/.test(ua)) return 'Opera';
+	if (/Firefox\/|FxiOS\//.test(ua)) return 'Firefox';
+	if (/SamsungBrowser\//.test(ua)) return 'Samsung Internet';
+	if (/Chrome\/|CriOS\//.test(ua)) return 'Chrome';
+	if (/Safari\//.test(ua)) return 'Safari';
+	return 'Browser';
+}
+
+function osName(ua: string): string {
+	if (/iPhone/.test(ua)) return 'iPhone';
+	if (/iPad/.test(ua)) return 'iPad';
+	if (/Android/.test(ua)) return 'Android';
+	if (/CrOS/.test(ua)) return 'ChromeOS';
+	if (/Macintosh/.test(ua)) return 'Mac';
+	if (/Windows/.test(ua)) return 'Windows';
+	if (/Linux/.test(ua)) return 'Linux';
+	return 'the web';
 }
