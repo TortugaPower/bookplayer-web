@@ -22,7 +22,8 @@ beforeEach(() => {
 		Promise.resolve(path === '/passkey/register/options' ? OPTIONS : { token: 't', email: 'e' })
 	);
 	vi.stubGlobal('navigator', {
-		userAgent: 'Macintosh',
+		userAgent:
+			'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36',
 		credentials: {
 			create: () =>
 				Promise.resolve({
@@ -57,7 +58,7 @@ describe('passkey registration', () => {
 		expect(options.body).toEqual({
 			email: 'new@example.com',
 			verification_token: 'verified-token',
-			device_name: 'Mac browser'
+			device_name: 'Chrome on Mac'
 		});
 		expect(options.opts).toEqual({ auth: false });
 
@@ -70,7 +71,7 @@ describe('passkey registration', () => {
 		await addPasskeyToAccount('typed@example.com');
 
 		const options = call('/passkey/register/options');
-		expect(options.body).toEqual({ email: 'typed@example.com', device_name: 'Mac browser' });
+		expect(options.body).toEqual({ email: 'typed@example.com', device_name: 'Chrome on Mac' });
 		expect(options.body).not.toHaveProperty('verification_token');
 		expect(options.opts).toEqual({ auth: true });
 
