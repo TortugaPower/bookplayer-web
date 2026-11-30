@@ -3,12 +3,13 @@
 	import { resolve } from '$app/paths';
 	import { authApi } from '$lib/core/api/auth';
 	import { auth } from '$lib/core/auth/service';
-	import { registerPasskey } from '$lib/core/auth/passkey';
+	import { addPasskeyToAccount } from '$lib/core/auth/passkey';
 	import { session } from '$lib/state/session.svelte';
 	import { player } from '$lib/state/player.svelte';
 	import { toast } from '$lib/components/toast.svelte';
 	import { m } from '$lib/paraglide/messages';
 	import SyncQueueSheet from '$lib/components/SyncQueueSheet.svelte';
+	import Sheet from '$lib/components/Sheet.svelte';
 	import { can, currentSubscription, type Entitlement } from '$lib/core/auth/tier';
 	import { isWebPurchase, storePageOf } from '$lib/core/billing/revenuecat';
 	import { openExternal } from '$lib/core/platform';
@@ -18,6 +19,27 @@
 	let passkeys = $state<{ id_passkey: string; device_name: string; created_at: string }[]>([]);
 	let busy = $state(false);
 	let showQueue = $state(false);
+
+	/**
+	 * The in-app confirmation sheet. With no `action` it is a notice that only
+	 * closes; otherwise `run` happens after the person confirms.
+	 */
+	let ask = $state<{
+		title: string;
+		message: string;
+		action?: string;
+		run?: () => Promise<void>;
+	} | null>(null);
+	let askOpen = $state(false);
+	function openAsk(next: NonNullable<typeof ask>) {
+		ask = next;
+		askOpen = true;
+	}
+	async function confirmAsk() {
+		const run = ask?.run;
+		askOpen = false;
+		await run?.();
+	}
 
 	async function load() {
 		if (!session.signedIn) return;
@@ -35,13 +57,14 @@
 		if (!session.account) return;
 		busy = true;
 		try {
-			await auth.sendCode(session.account.email);
-			const code = prompt(m.login_code());
-			if (!code) return;
-			const token = await auth.checkCode(session.account.email, code);
-			await registerPasskey(session.account.email, token);
+			await addPasskeyToAccount(session.account.email);
 			await load();
 		} catch (err) {
+			// excludeCredentials matched: this authenticator already holds a passkey for the account
+			if (err instanceof DOMException && err.name === 'InvalidStateError') {
+				toast.show(m.account_passkey_exists(), 'error');
+				return;
+			}
 			toast.show(
 				m.common_error({ message: err instanceof Error ? err.message : String(err) }),
 				'error'
@@ -51,13 +74,32 @@
 		}
 	}
 
-	async function removePasskey(id: string) {
+	function removePasskey(id: string, name: string) {
 		if (passkeys.length <= 1) {
 			toast.show(m.account_passkey_last(), 'error');
 			return;
 		}
-		await authApi.deletePasskey(id);
-		await load();
+		openAsk({
+			title: m.account_passkey_remove_title(),
+			message: m.account_passkey_remove_confirm({ name }),
+			action: m.account_passkey_remove(),
+			run: () => doRemovePasskey(id)
+		});
+	}
+
+	async function doRemovePasskey(id: string) {
+		busy = true;
+		try {
+			await authApi.deletePasskey(id);
+			await load();
+		} catch (err) {
+			toast.show(
+				m.common_error({ message: err instanceof Error ? err.message : String(err) }),
+				'error'
+			);
+		} finally {
+			busy = false;
+		}
 	}
 
 	async function signOut() {
@@ -78,10 +120,18 @@
 		const plan =
 			sub ?? (account ? await currentSubscription(account.revenuecatId ?? account.id) : null);
 		if (plan?.willRenew && isWebPurchase(plan)) {
-			alert(m.account_delete_cancel_first());
+			openAsk({ title: m.account_delete(), message: m.account_delete_cancel_first() });
 			return;
 		}
-		if (!confirm(m.account_delete_confirm())) return;
+		openAsk({
+			title: m.account_delete(),
+			message: m.account_delete_confirm(),
+			action: m.account_delete(),
+			run: doDeleteAccount
+		});
+	}
+
+	async function doDeleteAccount() {
 		busy = true;
 		try {
 			await player.unload();
@@ -280,7 +330,7 @@
 					<button
 						type="button"
 						class="btn"
-						onclick={() => removePasskey(p.id_passkey)}
+						onclick={() => removePasskey(p.id_passkey, p.device_name)}
 						disabled={busy}>{m.account_passkey_remove()}</button
 					>
 				</div>
@@ -290,7 +340,7 @@
 			<div class="row">
 				<span>{m.account_passkey_add()}</span>
 				<button type="button" class="btn primary" onclick={addPasskey} disabled={busy}
-					>{m.common_ok()}</button
+					>{m.account_passkey_add_button()}</button
 				>
 			</div>
 		</div>
@@ -311,7 +361,29 @@
 
 <SyncQueueSheet bind:open={showQueue} />
 
+<Sheet bind:open={askOpen} title={ask?.title ?? ''}>
+	<p>{ask?.message}</p>
+	<div class="row-end">
+		{#if ask?.action}
+			<button type="button" class="btn" onclick={() => (askOpen = false)}
+				>{m.common_cancel()}</button
+			>
+			<button type="button" class="btn danger" onclick={confirmAsk}>{ask.action}</button>
+		{:else}
+			<button type="button" class="btn primary" onclick={() => (askOpen = false)}
+				>{m.common_ok()}</button
+			>
+		{/if}
+	</div>
+</Sheet>
+
 <style>
+	.row-end {
+		display: flex;
+		justify-content: flex-end;
+		gap: 8px;
+		margin-top: 16px;
+	}
 	.account {
 		max-width: 820px;
 		margin: 0 auto;

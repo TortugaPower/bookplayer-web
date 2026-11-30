@@ -47,19 +47,26 @@ export const authApi = {
 			{ auth: false }
 		),
 
-	registerOptions: (email: string, verification_token: string, device_name: string) =>
+	/**
+	 * Without a verification token the call is signed in: the server then binds the passkey
+	 * to the caller's own account and skips email verification (adding a passkey).
+	 */
+	registerOptions: (email: string, verification_token: string | null, device_name: string) =>
 		http.post<RegisterOptions>(
 			'/passkey/register/options',
-			{ email, verification_token, device_name },
-			{ auth: false }
+			verification_token ? { email, verification_token, device_name } : { email, device_name },
+			{ auth: !verification_token }
 		),
 
-	registerVerify: (body: {
-		email: string;
-		credential_id: string;
-		response: { attestation_object: string; client_data_json: string; transports: string[] };
-		device_name: string;
-	}) => http.post<PasskeyLoginResponse>('/passkey/register/verify', body, { auth: false }),
+	registerVerify: (
+		body: {
+			email: string;
+			credential_id: string;
+			response: { attestation_object: string; client_data_json: string; transports: string[] };
+			device_name: string;
+		},
+		signedIn = false
+	) => http.post<PasskeyLoginResponse>('/passkey/register/verify', body, { auth: signedIn }),
 
 	authOptions: (email: string) =>
 		http.post<AuthOptions>('/passkey/auth/options', { email }, { auth: false }),
