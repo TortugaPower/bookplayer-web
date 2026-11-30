@@ -10,30 +10,36 @@ const { addPasskeyToAccount, registerPasskey } = await import('./passkey');
 
 const OPTIONS = {
 	challenge: 'AAAA',
-	user_id: 'AQID',
+	// a Sign in with Apple account's external id: not base64url (it has dots)
+	user_id: '000237.8b9b5781507c42e2868bfe1e3e6825ea.1950',
 	rp_id: 'web.example.app',
 	rp_name: 'BookPlayer',
 	user_name: 'account@example.com',
 	user_display_name: 'account@example.com'
 };
 
+let created: CredentialCreationOptions | null = null;
+
 beforeEach(() => {
 	post.mockImplementation((path: string) =>
 		Promise.resolve(path === '/passkey/register/options' ? OPTIONS : { token: 't', email: 'e' })
 	);
+	created = null;
 	vi.stubGlobal('navigator', {
 		userAgent:
 			'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36',
 		credentials: {
-			create: () =>
-				Promise.resolve({
+			create: (options: CredentialCreationOptions) => {
+				created = options;
+				return Promise.resolve({
 					id: 'cred-1',
 					response: {
 						attestationObject: new Uint8Array([1]).buffer,
 						clientDataJSON: new Uint8Array([2]).buffer,
 						getTransports: () => ['internal']
 					}
-				})
+				});
+			}
 		}
 	});
 });
@@ -80,5 +86,12 @@ describe('passkey registration', () => {
 		expect(verify.body.email).toBe(OPTIONS.user_name);
 		expect(verify.body.credential_id).toBe('cred-1');
 		expect(verify.opts).toEqual({ auth: true });
+	});
+
+	it("passes the account's external id to the authenticator as UTF-8, as the server and iOS do", async () => {
+		await addPasskeyToAccount('account@example.com');
+
+		const id = created?.publicKey?.user.id as Uint8Array;
+		expect(new TextDecoder().decode(id)).toBe(OPTIONS.user_id);
 	});
 });

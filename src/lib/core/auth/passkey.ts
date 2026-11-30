@@ -43,7 +43,9 @@ async function createAndRegister(
 			challenge: b64urlToBytes(opts.challenge) as BufferSource,
 			rp: { id: opts.rp_id, name: opts.rp_name },
 			user: {
-				id: b64urlToBytes(opts.user_id) as BufferSource,
+				// The account's external id as UTF-8, as the server (Buffer.from) and iOS build it.
+				// Not base64url: a Sign in with Apple id like "000237.8b9b….1950" has dots.
+				id: new TextEncoder().encode(opts.user_id) as BufferSource,
 				name: opts.user_name,
 				displayName: opts.user_display_name
 			},
