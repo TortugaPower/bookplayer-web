@@ -84,6 +84,29 @@ Apple, Google and passkeys only work on a registered HTTPS domain, which a packa
 - The desktop app sends API, upload and RevenueCat requests through Tauri's HTTP plugin (`src/lib/core/net.ts`), so servers need no CORS rule for its origin. A relative `PUBLIC_API_BASE_URL` such as `/api/v1` resolves against `PUBLIC_WEB_APP_URL` there, which only works when that is a dev server proxying `/api`: the hosted web app has no `/api` proxy, so release builds use the full API URL.
 - The link currently carries the API token. Once the backend has a one-time code exchange, only `buildHandoffUrl` and the desktop listener change.
 
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+Windows releases are built by GitHub Actions (`.github/workflows/desktop-release.yml`) from a version tag in this repository, and only those builds are signed. Every signing request is approved by hand.
+
+### Team roles
+
+- **Committers and reviewers:** [members of this repository](https://github.com/TortugaPower/bookplayer-web/graphs/contributors) with write access. Changes from outside contributors are reviewed before they're merged.
+- **Approvers:** [@pichfl](https://github.com/pichfl), [@GianniCarlo](https://github.com/GianniCarlo), [@Hirobreak](https://github.com/Hirobreak)
+
+All of them use two-factor authentication on GitHub and SignPath.
+
+### Privacy policy
+
+This program does not send any information to other networked systems unless the person using it asks it to, except for these:
+
+- **Update checks:** the desktop app checks `download.bookplayer.app` for new versions.
+- **BookPlayer account:** when you sign in, your library, progress and bookmarks sync with `api.bookplayer.app`. Sign-in goes through Google, Apple or a passkey, and subscriptions through RevenueCat and Stripe.
+- **Servers you add:** Jellyfin or Audiobookshelf servers and a Hardcover account are only contacted after you add them.
+
+There's no analytics or tracking. See the [BookPlayer privacy policy](https://bookplayer.app/privacy/).
+
 ## Configuration
 
 | Variable                    | Purpose                                                                                                     |
@@ -105,3 +128,7 @@ Apple, Google and passkeys only work on a registered HTTPS domain, which a packa
 | Media3 player             | `core/player/engine.ts` over one `HTMLAudioElement` plus the Media Session API |
 | DataStore preferences     | `core/settings.ts`, same keys and defaults                                     |
 | Encrypted token           | AES-GCM under a non-extractable key in IndexedDB                               |
+
+## License
+
+BookPlayer is licensed under the [GNU General Public License v3.0](LICENSE), like the [iOS](https://github.com/TortugaPower/BookPlayer) and Android apps.
