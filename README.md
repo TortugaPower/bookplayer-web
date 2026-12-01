@@ -101,7 +101,10 @@ All of them use two-factor authentication on GitHub and SignPath.
 
 This program does not send any information to other networked systems unless the person using it asks it to, except for these:
 
+- **Fonts:** every launch loads the Inter typeface from Google Fonts (`fonts.googleapis.com` and `fonts.gstatic.com`).
 - **Update checks:** the desktop app checks `download.bookplayer.app` for new versions.
+- **Sign-in page:** opening it loads Google's and Apple's sign-in scripts (`accounts.google.com`, `appleid.cdn-apple.com`), before you pick a sign-in method.
+- **Tip Jar page:** opening it fetches the list of BookPlayer contributors from `api.github.com`.
 - **BookPlayer account:** when you sign in, your library, progress and bookmarks sync with `api.bookplayer.app`. Sign-in goes through Google, Apple or a passkey, and subscriptions through RevenueCat and Stripe.
 - **Servers you add:** Jellyfin or Audiobookshelf servers and a Hardcover account are only contacted after you add them.
 
