@@ -2,6 +2,7 @@
 	"name": "bookplayer-web",
 	"private": true,
 	"version": "0.2.3",
+	"license": "GPL-3.0-only",
 	"type": "module",
 	"scripts": {
 		"dev": "vite dev",
