@@ -92,7 +92,7 @@ Windows releases are built by GitHub Actions (`.github/workflows/desktop-release
 
 ### Team roles
 
-- **Committers and reviewers:** [members of this repository](https://github.com/TortugaPower/bookplayer-web/graphs/contributors) with write access. Changes from outside contributors are reviewed before they're merged.
+- **Committers and reviewers:** members of the TortugaPower organization with write access to this repository. Changes from [other contributors](https://github.com/TortugaPower/bookplayer-web/graphs/contributors) are reviewed before they're merged.
 - **Approvers:** [@pichfl](https://github.com/pichfl), [@GianniCarlo](https://github.com/GianniCarlo), [@Hirobreak](https://github.com/Hirobreak)
 
 All of them use two-factor authentication on GitHub and SignPath.
@@ -104,7 +104,8 @@ This program does not send any information to other networked systems unless the
 - **Fonts:** every launch loads the Inter typeface from Google Fonts (`fonts.googleapis.com` and `fonts.gstatic.com`).
 - **Update checks:** the desktop app checks `download.bookplayer.app` for new versions.
 - **Sign-in page:** opening it loads Google's and Apple's sign-in scripts (`accounts.google.com`, `appleid.cdn-apple.com`), before you pick a sign-in method.
-- **Tip Jar page:** opening it fetches the list of BookPlayer contributors from `api.github.com`.
+- **Tip Jar page:** opening it fetches the BookPlayer contributors from `api.github.com`, their avatars from `github.com` and `avatars.githubusercontent.com`, and the tip prices from RevenueCat (`api.revenuecat.com`), even when you're signed out.
+- **Upgrade dialog:** opening it fetches the subscription plans from RevenueCat (`api.revenuecat.com`), even when you're signed out.
 - **BookPlayer account:** when you sign in, your library, progress and bookmarks sync with `api.bookplayer.app`. Sign-in goes through Google, Apple or a passkey, and subscriptions through RevenueCat and Stripe.
 - **Servers you add:** Jellyfin or Audiobookshelf servers and a Hardcover account are only contacted after you add them.
 
