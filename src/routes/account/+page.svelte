@@ -2,6 +2,7 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { authApi } from '$lib/core/api/auth';
+	import { ApiError } from '$lib/core/api/client';
 	import { auth } from '$lib/core/auth/service';
 	import { addPasskeyToAccount } from '$lib/core/auth/passkey';
 	import { session } from '$lib/state/session.svelte';
@@ -74,11 +75,8 @@
 		}
 	}
 
+	// The server decides whether this is the last way to sign in: it also counts Apple and Google.
 	function removePasskey(id: string, name: string) {
-		if (passkeys.length <= 1) {
-			toast.show(m.account_passkey_last(), 'error');
-			return;
-		}
 		openAsk({
 			title: m.account_passkey_remove_title(),
 			message: m.account_passkey_remove_confirm({ name }),
@@ -93,6 +91,10 @@
 			await authApi.deletePasskey(id);
 			await load();
 		} catch (err) {
+			if (err instanceof ApiError && err.status === 403) {
+				toast.show(m.account_passkey_last(), 'error');
+				return;
+			}
 			toast.show(
 				m.common_error({ message: err instanceof Error ? err.message : String(err) }),
 				'error'
