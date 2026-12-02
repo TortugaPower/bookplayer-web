@@ -17,6 +17,7 @@ import { ApiError } from '../api/client';
 import { libraryApi } from '../api/library';
 import { appFetch } from '../net';
 import type { LibraryItem, SyncTask } from '../types';
+import type { StoredFile } from '../storage/files';
 import { ParkedError, saveTaskPayload } from './outbox';
 
 const MiB = 1024 * 1024;
@@ -115,7 +116,7 @@ async function sendParts(
 	uuid: string,
 	uploadId: string,
 	plan: Plan,
-	file: Blob,
+	file: StoredFile,
 	onProgress: (bytes: number) => void
 ): Promise<SendResult> {
 	const held = new Set(
@@ -175,7 +176,7 @@ async function sendParts(
 		let failures = 0;
 		for (;;) {
 			if (restart || failure) return;
-			const status = await putPart(await urlFor(n), file.slice(from, to));
+			const status = await putPart(await urlFor(n), await file.slice(from, to));
 			if (status !== null && status >= 200 && status < 300) {
 				doneBytes += to - from;
 				onProgress(doneBytes);
@@ -209,8 +210,8 @@ async function sendParts(
 }
 
 export interface UploadDeps {
-	/** The book's file, found by uuid every run. Null = no local file. */
-	readFile: (item: LibraryItem) => Promise<Blob | null>;
+	/** The book's file, found by uuid every run and read a part at a time. Null = no local file. */
+	readFile: (item: LibraryItem) => Promise<StoredFile | null>;
 	/** The server confirmed the file: mark the local row synced. */
 	markSynced: (item: LibraryItem) => Promise<void>;
 	/** `item_not_found`: register the book again (its answer queues a fresh upload). */

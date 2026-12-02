@@ -6,9 +6,15 @@
 import { uuid } from '../id';
 import { isAudioFile, joinPath, naturalCompare, stripExtension } from '../paths';
 import { ItemType, type Chapter, type LibraryItem } from '../types';
-import { audioWrite } from './audio';
+import { getFiles } from '../storage/files';
 import { ensureVideoArtwork } from './thumbnail';
-import { parseLocal, syntheticChapter, probeDuration } from './metadata';
+import {
+	parseLocal,
+	parseStored,
+	syntheticChapter,
+	probeDuration,
+	type ParsedMetadata
+} from './metadata';
 import { queueAutoMatch } from '../integrations/hardcover-sync';
 import * as repo from './repository';
 import { queueUploadMetadata } from '../sync/engine';
@@ -46,6 +52,54 @@ function uniqueName(name: string, taken: Set<string>): string {
 	}
 }
 
+/** A file to import: picked by the person, or already written to storage (a download). */
+interface Source {
+	name: string;
+	parse(): Promise<ParsedMetadata>;
+	/** The length from the platform's own decoder, when the tags have none. */
+	probe(): Promise<number | null>;
+	/** Store it under the new book's uuid. */
+	place(uuid: string): Promise<void>;
+	/** For a video's first frame; absent for stored files, which are read back instead. */
+	file?: File;
+}
+
+function pickedSource(file: File): Source {
+	return {
+		name: file.name,
+		parse: () => parseLocal(file),
+		probe: () => probeDuration(file),
+		place: async (id) => (await getFiles()).write(id, file),
+		file
+	};
+}
+
+/**
+ * A file already written to storage under `key`, such as a finished download.
+ * It is read in pieces and moved into place, never copied or held whole.
+ */
+function storedSource(key: string, name: string): Source {
+	return {
+		name,
+		parse: async () => {
+			const stored = await (await getFiles()).open(key);
+			if (!stored) throw new Error('Stored file is missing');
+			return parseStored(stored);
+		},
+		probe: async () => {
+			const files = await getFiles();
+			const url = await files.playbackUrl(key);
+			if (!url) return null;
+			try {
+				return await probeDuration(url);
+			} finally {
+				files.releaseUrl(url);
+			}
+		},
+		place: async (id) => (await getFiles()).move(key, id)
+	};
+}
+
 export async function importFiles(
 	files: File[],
 	currentFolder: LibraryItem | null,
@@ -53,6 +107,35 @@ export async function importFiles(
 	onProgress?: (p: ImportProgress) => void
 ): Promise<ImportResult> {
 	const audio = pickAudioFiles(files).sort((a, b) => naturalCompare(a.name, b.name));
+	return importSources(audio.map(pickedSource), currentFolder, placement, onProgress);
+}
+
+/**
+ * Import files already in storage (`key`) under the given names, in the order
+ * given. A file that isn't imported (a duplicate, or one that failed) stays
+ * under its key for the caller to delete.
+ */
+export async function importStored(
+	stored: { key: string; name: string }[],
+	currentFolder: LibraryItem | null,
+	placement: Placement,
+	onProgress?: (p: ImportProgress) => void
+): Promise<ImportResult> {
+	const audio = stored.filter((s) => isAudioFile(s.name));
+	return importSources(
+		audio.map((s) => storedSource(s.key, s.name)),
+		currentFolder,
+		placement,
+		onProgress
+	);
+}
+
+async function importSources(
+	audio: Source[],
+	currentFolder: LibraryItem | null,
+	placement: Placement,
+	onProgress?: (p: ImportProgress) => void
+): Promise<ImportResult> {
 	const result: ImportResult = { imported: [], duplicates: [], skipped: [] };
 	if (audio.length === 0) return result;
 
@@ -80,14 +163,14 @@ export async function importFiles(
 			continue;
 		}
 		taken.add(name);
-		let meta: Awaited<ReturnType<typeof parseLocal>> | null = null;
+		let meta: ParsedMetadata | null = null;
 		try {
-			meta = await parseLocal(file);
+			meta = await file.parse();
 		} catch (err) {
 			console.warn('Metadata parse failed for', file.name, err);
 		}
 		const id = uuid();
-		const duration = meta?.duration || (await probeDuration(file)) || 0;
+		const duration = meta?.duration || (await file.probe()) || 0;
 		const item: LibraryItem = {
 			uuid: id,
 			title: stripExtension(name),
@@ -108,7 +191,7 @@ export async function importFiles(
 			hasLocalFile: true
 		};
 		try {
-			await audioWrite(item, file);
+			await file.place(id);
 		} catch (err) {
 			console.warn('Could not store file', file.name, err);
 			result.skipped.push(file.name);
@@ -121,11 +204,11 @@ export async function importFiles(
 				: [syntheticChapter(id, item.title, duration)];
 		await repo.putChapters(id, chapters);
 		if (meta?.artwork) await repo.putArtwork(id, meta.artwork);
-		else await ensureVideoArtwork(item, file);
+		else await ensureVideoArtwork(item, file.file);
 		result.imported.push(item);
 		await queueUploadMetadata(item, { withFile: true, withArtwork: !!meta?.artwork });
 		// Like Android, only single books are matched, not books inside a bound folder.
-		if (placement.kind !== 'bound') await queueAutoMatch(item);
+		if (target?.type !== ItemType.BOUND) await queueAutoMatch(item);
 	}
 	onProgress?.({ total: audio.length, done: audio.length, current: '' });
 	if (folderPath) {

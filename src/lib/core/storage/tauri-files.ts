@@ -6,7 +6,7 @@
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { appDataDir, join } from '@tauri-apps/api/path';
 import * as fs from '@tauri-apps/plugin-fs';
-import type { FileStore } from './files';
+import type { FileStore, StoredFile } from './files';
 
 const BASE = { baseDir: fs.BaseDirectory.AppData };
 const rel = (p: string) => `processed/${p}`;
@@ -20,12 +20,87 @@ async function ensureParent(p: string): Promise<void> {
 	await fs.mkdir(dir, { ...BASE, recursive: true });
 }
 
+/**
+ * Bytes cross to Rust a few MB at a time. `writeFile` with a Uint8Array sends
+ * raw bytes, where a FileHandle's `write` would send them as a JSON array, so
+ * each chunk is appended with its own `writeFile`.
+ */
+const WRITE_CHUNK = 8 * 1024 * 1024;
+
+async function writeStream(p: string, stream: ReadableStream<Uint8Array>): Promise<number> {
+	await ensureParent(p);
+	const reader = stream.getReader();
+	const buffer = new Uint8Array(WRITE_CHUNK);
+	let filled = 0;
+	let written = 0;
+	const flush = async () => {
+		// The first write creates or truncates the file; later ones append.
+		await fs.writeFile(rel(p), buffer.slice(0, filled), { ...BASE, append: written > 0 });
+		written += filled;
+		filled = 0;
+	};
+	try {
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			let offset = 0;
+			while (offset < value.byteLength) {
+				const n = Math.min(WRITE_CHUNK - filled, value.byteLength - offset);
+				buffer.set(value.subarray(offset, offset + n), filled);
+				filled += n;
+				offset += n;
+				if (filled === WRITE_CHUNK) await flush();
+			}
+		}
+		if (filled > 0 || written === 0) await flush();
+	} catch (err) {
+		await reader.cancel().catch(() => {});
+		await fs.remove(rel(p), BASE).catch(() => {});
+		throw err;
+	} finally {
+		reader.releaseLock();
+	}
+	return written;
+}
+
+async function readRange(p: string, start: number, end: number): Promise<Uint8Array> {
+	const file = await fs.open(rel(p), { ...BASE, read: true });
+	try {
+		await file.seek(start, fs.SeekMode.Start);
+		const out = new Uint8Array(Math.max(0, end - start));
+		let got = 0;
+		while (got < out.length) {
+			const n = await file.read(out.subarray(got));
+			if (n === null) break;
+			got += n;
+		}
+		return got === out.length ? out : out.slice(0, got);
+	} finally {
+		await file.close();
+	}
+}
+
+async function open(p: string): Promise<StoredFile | null> {
+	let size: number;
+	try {
+		size = (await fs.stat(rel(p), BASE)).size;
+	} catch {
+		return null;
+	}
+	return {
+		size,
+		slice: async (a, b) => new Blob([(await readRange(p, a, Math.min(b, size))) as BlobPart]),
+		blob: null
+	};
+}
+
 export function createTauriFiles(): FileStore {
 	return {
 		write: async (p, blob) => {
-			await ensureParent(p);
-			await fs.writeFile(rel(p), new Uint8Array(await blob.arrayBuffer()), BASE);
+			await writeStream(p, blob.stream());
 		},
+		writeStream,
+		open,
 		read: async (p) => {
 			try {
 				const bytes = await fs.readFile(rel(p), BASE);

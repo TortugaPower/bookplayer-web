@@ -180,18 +180,43 @@ function extOf(name: string | null | undefined): string | null {
 	return dot > 0 ? base.slice(dot + 1).toLowerCase() : null;
 }
 
+/** One audio file of a server item: `path` is relative to the server URL. */
+export interface StreamFile {
+	path: string;
+	/** The file's path inside the item's folder, as the server reports it. */
+	name: string;
+	/** Seconds. */
+	duration: number;
+}
+
+/** What importing an item needs: its real extension, and its audio files. */
+export interface ImportInfo {
+	ext: string;
+	/** Every audio file in order (Audiobookshelf); empty when one URL serves the item (Jellyfin). */
+	files: StreamFile[];
+}
+
 export interface MediaServerClient {
 	kind: ServerKind;
 	probe(auth: ServerAuth): Promise<ServerProbe>;
 	login(auth: ServerAuth, username: string, password: string): Promise<ServerLogin>;
 	libraries(auth: ServerAuth): Promise<ServerLibrary[]>;
 	books(auth: ServerAuth, libraryId: string, startIndex: number): Promise<ServerPage>;
-	/** File extension per item id, to name imported files. */
-	extensions(auth: ServerAuth, ids: string[]): Promise<Record<string, string>>;
+	/** Per item id; items with no audio file are absent. */
+	importInfo(auth: ServerAuth, ids: string[]): Promise<Record<string, ImportInfo>>;
+	/**
+	 * The item's files, asked for each time since Audiobookshelf's file ids change
+	 * when a file is replaced. Null: the server serves a whole item from one URL (Jellyfin).
+	 */
+	streamFiles(auth: ServerAuth, id: string): Promise<StreamFile[] | null>;
 	/** A link the browser can play or download without headers. */
 	mediaUrl(auth: ServerAuth, id: string): string;
 	/** The same file with the token in a header, for fetch(). */
 	downloadRequest(auth: ServerAuth, id: string): { url: string; headers: Record<string, string> };
+	/** One file of a multi-file item, playable without headers. */
+	fileUrl(auth: ServerAuth, path: string): string;
+	/** The same file with the token in a header, for fetch(). */
+	fileRequest(auth: ServerAuth, path: string): { url: string; headers: Record<string, string> };
 	reportProgress(auth: ServerAuth, id: string, p: ProgressReport): Promise<void>;
 	logout(auth: ServerAuth): Promise<void>;
 }
@@ -360,8 +385,8 @@ export const jellyfin: MediaServerClient & {
 		};
 	},
 
-	async extensions(auth, ids) {
-		const out: Record<string, string> = {};
+	async importInfo(auth, ids) {
+		const out: Record<string, ImportInfo> = {};
 		for (let i = 0; i < ids.length; i += 100) {
 			const chunk = ids.slice(i, i + 100);
 			const r = await json<{
@@ -380,14 +405,33 @@ export const jellyfin: MediaServerClient & {
 				const src = it.MediaSources?.[0];
 				const ext =
 					src?.Container?.split(',')[0]?.trim().toLowerCase() || extOf(src?.Path) || extOf(it.Path);
-				if (ext) out[it.Id] = ext;
+				// Jellyfin serves a whole item from one URL, as the phone apps treat it.
+				if (ext) out[it.Id] = { ext, files: [] };
 			}
 		}
 		return out;
 	},
 
+	async streamFiles() {
+		return null;
+	},
+
 	mediaUrl(auth, id) {
 		return `${auth.url}Items/${id}/Download?api_key=${encodeURIComponent(auth.token ?? '')}`;
+	},
+
+	fileUrl(auth, path) {
+		return `${auth.url}${path}?api_key=${encodeURIComponent(auth.token ?? '')}`;
+	},
+
+	fileRequest(auth, path) {
+		return {
+			url: `${auth.url}${path}`,
+			headers: {
+				...sanitizeHeaders(auth.headers),
+				Authorization: `MediaBrowser Token="${auth.token ?? ''}"`
+			}
+		};
 	},
 
 	downloadRequest(auth, id) {
@@ -426,14 +470,54 @@ export const jellyfin: MediaServerClient & {
 
 const bearer = (token: string | null) => (token ? `Bearer ${token}` : null);
 
-interface AbsItem {
+export interface AbsItem {
 	id: string;
 	media?: {
 		duration?: number;
 		coverPath?: string | null;
 		metadata?: { title?: string; authorName?: string; genres?: string[] };
 		audioFiles?: { index?: number; metadata?: { filename?: string; ext?: string } }[];
+		/** Expanded items only (batch/get, `?expanded=1`). */
+		tracks?: {
+			index?: number;
+			/** Since ABS 2.18; older servers only have it inside `contentUrl`. */
+			ino?: string;
+			contentUrl?: string;
+			duration?: number;
+			metadata?: { relPath?: string; filename?: string };
+		}[];
 	};
+}
+
+/**
+ * An expanded item's playable files, in track order (Android's
+ * AudiobookshelfService.streamFiles). The path is built from the track's `ino`
+ * against the saved server URL rather than taken from `contentUrl`, which is
+ * absolute from the server root and breaks a URL with a subpath.
+ */
+export function absStreamFiles(item: AbsItem): StreamFile[] {
+	return [...(item.media?.tracks ?? [])]
+		.sort((a, b) => (a.index ?? 0) - (b.index ?? 0))
+		.flatMap((t) => {
+			const url = t.contentUrl ?? '';
+			const at = url.lastIndexOf('/file/');
+			const ino =
+				t.ino?.trim() ||
+				(at >= 0
+					? url
+							.slice(at + 6)
+							.split('?')[0]
+							.trim()
+					: '');
+			if (!ino) return [];
+			return [
+				{
+					path: `api/items/${item.id}/file/${ino}`,
+					name: t.metadata?.relPath?.trim() || t.metadata?.filename || '',
+					duration: t.duration ?? 0
+				}
+			];
+		});
 }
 
 function absFirstAudio(item: AbsItem) {
@@ -529,7 +613,7 @@ export const audiobookshelf: MediaServerClient = {
 		};
 	},
 
-	async extensions(auth, ids) {
+	async importInfo(auth, ids) {
 		if (!ids.length) return {};
 		const r = await json<{ libraryItems?: AbsItem[] }>(
 			await call(auth, 'api/items/batch/get', {
@@ -539,14 +623,25 @@ export const audiobookshelf: MediaServerClient = {
 				body: { libraryItemIds: ids }
 			})
 		);
-		const out: Record<string, string> = {};
+		const out: Record<string, ImportInfo> = {};
 		for (const it of r.libraryItems ?? []) {
 			const first = absFirstAudio(it);
 			const ext =
 				first?.metadata?.ext?.replace(/^\./, '').toLowerCase() || extOf(first?.metadata?.filename);
-			if (ext) out[it.id] = ext;
+			if (!ext) continue;
+			out[it.id] = { ext, files: absStreamFiles(it) };
 		}
 		return out;
+	},
+
+	async streamFiles(auth, id) {
+		const item = await json<AbsItem>(
+			await call(auth, `api/items/${id}?expanded=1`, {
+				authorization: bearer(auth.token),
+				authed: true
+			})
+		);
+		return absStreamFiles({ ...item, id: item.id ?? id });
 	},
 
 	mediaUrl(auth, id) {
@@ -556,6 +651,17 @@ export const audiobookshelf: MediaServerClient = {
 	downloadRequest(auth, id) {
 		return {
 			url: `${auth.url}api/items/${id}/download`,
+			headers: { ...sanitizeHeaders(auth.headers), Authorization: `Bearer ${auth.token ?? ''}` }
+		};
+	},
+
+	fileUrl(auth, path) {
+		return `${auth.url}${path}?token=${encodeURIComponent(auth.token ?? '')}`;
+	},
+
+	fileRequest(auth, path) {
+		return {
+			url: `${auth.url}${path}`,
 			headers: { ...sanitizeHeaders(auth.headers), Authorization: `Bearer ${auth.token ?? ''}` }
 		};
 	},

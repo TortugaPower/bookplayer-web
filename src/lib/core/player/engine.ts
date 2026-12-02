@@ -11,7 +11,7 @@ import { clamp } from '../time';
 import * as repo from '../library/repository';
 import { getFiles } from '../storage/files';
 import { appFetch } from '../net';
-import { audioExists, audioRead, audioUrl } from '../library/audio';
+import { audioExists, audioOpen, audioUrl } from '../library/audio';
 import { ensureVideoArtwork } from '../library/thumbnail';
 import { freshRemoteURL, queueUpdate, requestFetch, rollupAndQueue } from '../sync/engine';
 import { serverPlayIsNewer } from '../sync/last-played';
@@ -351,10 +351,10 @@ export class PlayerEngine {
 		if (chapters.length > 0) return chapters;
 		// Nothing stored: parse once. Local from the blob, remote over Range.
 		try {
-			const local = await audioRead(file);
+			const local = await audioOpen(file);
 			if (local) {
-				const { parseLocal } = await import('../library/metadata');
-				const meta = await parseLocal(local);
+				const { parseStored } = await import('../library/metadata');
+				const meta = await parseStored(local);
 				chapters = meta.chapters.length
 					? meta.chapters.map((c) => ({ ...c, bookUuid: file.uuid }))
 					: [syntheticChapter(file.uuid, file.title, file.duration)];

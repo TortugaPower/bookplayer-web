@@ -5,9 +5,24 @@
  */
 import { isTauri } from '../platform';
 
+/**
+ * A stored file read a range at a time. A book can be several gigabytes, more
+ * than a tab or the desktop's IPC can hold at once, so nothing reads it whole.
+ */
+export interface StoredFile {
+	readonly size: number;
+	/** Bytes [start, end), read when asked. Keep ranges small. */
+	slice(start: number, end: number): Promise<Blob>;
+	/** The whole file as a lazily read Blob, where the platform has one (browsers). */
+	readonly blob: Blob | null;
+}
+
 export interface FileStore {
 	write(relativePath: string, blob: Blob): Promise<void>;
+	/** Write a stream as it arrives; resolves with the number of bytes written. */
+	writeStream(relativePath: string, stream: ReadableStream<Uint8Array>): Promise<number>;
 	read(relativePath: string): Promise<Blob | null>;
+	open(relativePath: string): Promise<StoredFile | null>;
 	exists(relativePath: string): Promise<boolean>;
 	delete(relativePath: string): Promise<void>;
 	deleteTree(relativePath: string): Promise<void>;

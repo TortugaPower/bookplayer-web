@@ -21,7 +21,7 @@ import {
 } from '../types';
 import { mergeResourcesFromWire, queueResourceUpload, resourcesOf } from '../integrations/external';
 import * as repo from '../library/repository';
-import { audioRead } from '../library/audio';
+import { audioOpen } from '../library/audio';
 import { runUpload } from './multipart';
 import {
 	ACCOUNTLESS_QUEUES,
@@ -619,7 +619,7 @@ async function uploadFile(task: SyncTask): Promise<void> {
 	// PRO only; a tier that lapsed drops the task.
 	if (!can.upload(await currentTier())) return;
 	await runUpload(task, item, {
-		readFile: (i) => audioRead(i),
+		readFile: (i) => audioOpen(i),
 		markSynced: async (i) => {
 			const fresh = (await repo.getItem(i.uuid)) ?? i;
 			await repo.putItem({ ...fresh, synced: true });

@@ -3,7 +3,7 @@
  * never touches the file. Rows written before this change stored the file
  * under the relative path; those are migrated on first access.
  */
-import { getFiles } from '../storage/files';
+import { getFiles, type StoredFile } from '../storage/files';
 import type { LibraryItem } from '../types';
 
 async function locate(item: LibraryItem): Promise<string | null> {
@@ -27,6 +27,12 @@ export async function audioExists(item: LibraryItem): Promise<boolean> {
 export async function audioRead(item: LibraryItem): Promise<Blob | null> {
 	const key = await locate(item);
 	return key ? (await getFiles()).read(key) : null;
+}
+
+/** The book's file, read a range at a time: for anything that may be large (uploads, parsing). */
+export async function audioOpen(item: LibraryItem): Promise<StoredFile | null> {
+	const key = await locate(item);
+	return key ? (await getFiles()).open(key) : null;
 }
 
 export async function audioUrl(item: LibraryItem): Promise<string | null> {

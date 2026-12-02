@@ -4,8 +4,11 @@
  *
  * - Stream: a book at the library root with no local file and a `stream`
  *   link (provider, item id, host id). Needs Lite or Pro, like Android.
- * - Download: the file is fetched with the server's headers and imported like
- *   a picked file, with a `synced` link.
+ * - Download: the file is fetched with the server's headers straight into
+ *   storage and imported like a picked file, with a `synced` link.
+ * - An Audiobookshelf item made of several files becomes a volume: a bound
+ *   folder holding the link, with one book per file. Each file is asked for
+ *   separately (`api/items/<id>/file/<ino>`); the item download is a zip.
  * - Progress made in BookPlayer is pushed to the server (`external_update`),
  *   without needing a BookPlayer account.
  */
@@ -16,10 +19,11 @@ import { can } from '../auth/tier';
 import { enqueue } from '../sync/outbox';
 import { queueUploadMetadata } from '../sync/engine';
 import * as repo from '../library/repository';
-import { importFiles } from '../library/import';
+import { importStored } from '../library/import';
 import { syntheticChapter } from '../library/metadata';
 import { appFetch } from '../net';
-import { isAudioFile } from '../paths';
+import { isAudioFile, parentPath } from '../paths';
+import { getFiles } from '../storage/files';
 import { ItemType, Tier, type ExternalResource, type LibraryItem, type SyncTask } from '../types';
 import { saveResource, resourcesOf } from './external';
 import { queueAutoMatch } from './hardcover-sync';
@@ -28,8 +32,12 @@ import {
 	ServerHttpError,
 	UnreachableError,
 	clientFor,
-	type ServerBook
+	type ServerAuth,
+	type ServerBook,
+	type ServerKind,
+	type StreamFile
 } from './media-servers';
+import { sanitize, splitExtension, volumeChildFileNames } from './media-names';
 import type { Connection } from './connections';
 import { hostIdFor, isServerKind, markExpired, serverAuth, serverForResource } from './servers';
 
@@ -84,6 +92,72 @@ export class StreamTierError extends Error {
 	}
 }
 
+/** A new library row with nothing played yet. */
+function newItem(
+	fields: Partial<LibraryItem> & Pick<LibraryItem, 'uuid' | 'title' | 'relativePath' | 'type'>
+): LibraryItem {
+	return {
+		author: null,
+		duration: 0,
+		currentTime: 0,
+		percentCompleted: 0,
+		remoteURL: null,
+		artworkURL: null,
+		originalFileName: null,
+		orderRank: 0,
+		isFinished: false,
+		lastPlayDate: null,
+		parentFolderUuid: null,
+		synced: false,
+		hasLocalFile: false,
+		...fields
+	};
+}
+
+/**
+ * A server item made of several audio files, as a volume (iOS createExternalVolume,
+ * Android importStreamVolume): a bound folder named after the title, holding the
+ * server link, with one book per file in the server's order, named by
+ * volumeChildFileNames. Rows only; the caller registers them.
+ */
+async function buildVolume(
+	b: ServerBook,
+	files: StreamFile[]
+): Promise<{ volume: LibraryItem; books: LibraryItem[] }> {
+	const id = uuid();
+	const folderName = sanitize(b.title || 'Untitled');
+	// Its path is its books' parent; another item may already own it.
+	const name = (await repo.getItemByPath(folderName))
+		? `${folderName}-${id.slice(0, 8)}`
+		: folderName;
+	const volume = newItem({
+		uuid: id,
+		title: b.title || name,
+		// A volume's author is its file count, as every container's.
+		author: String(files.length),
+		duration: files.reduce((sum, f) => sum + f.duration, 0),
+		relativePath: name,
+		originalFileName: name,
+		orderRank: await repo.nextOrderRank(''),
+		type: ItemType.BOUND
+	});
+	const names = volumeChildFileNames(files.map((f) => f.name));
+	const books = files.map((f, i) =>
+		newItem({
+			uuid: uuid(),
+			title: splitExtension(names[i]).stem,
+			author: b.author,
+			duration: f.duration,
+			relativePath: `${name}/${names[i]}`,
+			originalFileName: names[i],
+			orderRank: i,
+			parentFolderUuid: id,
+			type: ItemType.BOOK
+		})
+	);
+	return { volume, books };
+}
+
 /** Add server books to the library as streamed books. */
 export async function streamBooks(c: Connection, books: ServerBook[]): Promise<ServerImportResult> {
 	if (!can.streamCloud((await loadAccount())?.tier ?? Tier.FREE)) throw new StreamTierError();
@@ -97,48 +171,56 @@ export async function streamBooks(c: Connection, books: ServerBook[]): Promise<S
 		else fresh.push(b);
 	}
 	if (!fresh.length) return result;
-	const exts = await client.extensions(
+	const info = await client.importInfo(
 		auth,
 		fresh.map((b) => b.id)
 	);
 	for (const b of fresh) {
-		const ext = exts[b.id];
-		if (!ext) {
+		const found = info[b.id];
+		if (!found) {
 			result.noAudio++;
 			continue;
 		}
 		try {
-			const id = uuid();
-			let fileName = safeFileName(`${b.title}.${ext}`);
-			const clash = await repo.getItemByPath(fileName);
-			if (clash) fileName = safeFileName(`${b.title}-${id.slice(0, 8)}.${ext}`);
-			const item: LibraryItem = {
-				uuid: id,
-				title: b.title || fileName,
-				author: b.author,
-				duration: b.duration,
-				currentTime: 0,
-				percentCompleted: 0,
-				relativePath: fileName,
-				remoteURL: null,
-				artworkURL: null,
-				originalFileName: fileName,
-				orderRank: await repo.nextOrderRank(''),
-				isFinished: false,
-				lastPlayDate: null,
-				parentFolderUuid: null,
-				type: ItemType.BOOK,
-				synced: false,
-				hasLocalFile: false
-			};
-			await repo.putItem(item);
-			await repo.putChapters(id, [syntheticChapter(id, item.title, item.duration)]);
 			const cover = await fetchCover(c, b);
-			if (cover) await repo.putArtwork(id, cover);
-			// Registered first: the server silently drops a link to a book it doesn't have.
-			await queueUploadMetadata(item, { withArtwork: !!cover });
+			let item: LibraryItem;
+			if (found.files.length > 1) {
+				const { volume, books: parts } = await buildVolume(b, found.files);
+				await repo.putItem(volume);
+				for (const part of parts) {
+					await repo.putItem(part);
+					await repo.putChapters(part.uuid, [
+						syntheticChapter(part.uuid, part.title, part.duration)
+					]);
+				}
+				if (cover) await repo.putArtwork(volume.uuid, cover);
+				// Parent first: the server files the books under the volume's path.
+				await queueUploadMetadata(volume, { withArtwork: !!cover });
+				for (const part of parts) await queueUploadMetadata(part);
+				item = volume;
+			} else {
+				const id = uuid();
+				let fileName = safeFileName(`${b.title}.${found.ext}`);
+				const clash = await repo.getItemByPath(fileName);
+				if (clash) fileName = safeFileName(`${b.title}-${id.slice(0, 8)}.${found.ext}`);
+				item = newItem({
+					uuid: id,
+					title: b.title || fileName,
+					author: b.author,
+					duration: b.duration,
+					relativePath: fileName,
+					originalFileName: fileName,
+					orderRank: await repo.nextOrderRank(''),
+					type: ItemType.BOOK
+				});
+				await repo.putItem(item);
+				await repo.putChapters(id, [syntheticChapter(id, item.title, item.duration)]);
+				if (cover) await repo.putArtwork(id, cover);
+				// Registered first: the server silently drops a link to a book it doesn't have.
+				await queueUploadMetadata(item, { withArtwork: !!cover });
+			}
 			await saveResource({
-				libraryItemUuid: id,
+				libraryItemUuid: item.uuid,
 				providerName: c.kind,
 				providerId: b.id,
 				syncStatus: 'stream',
@@ -154,11 +236,57 @@ export async function streamBooks(c: Connection, books: ServerBook[]): Promise<S
 	return result;
 }
 
-/** Thrown when the server sends a zip: a book made of several files. */
+/** Thrown when the server sends a zip instead of an audio file. */
 export class MultiFileError extends Error {
 	constructor() {
 		super('MULTI_FILE');
 	}
+}
+
+const isZip = (head: Uint8Array) => head[0] === 0x50 && head[1] === 0x4b;
+
+/**
+ * Fetch a file straight into storage under a new key, a chunk at a time, so
+ * a book of several gigabytes is never held in memory. Throws, leaving
+ * nothing behind, when the server refuses or sends a zip.
+ */
+async function downloadToStore(
+	req: { url: string; headers: Record<string, string> },
+	onBytes?: (bytes: number) => void
+): Promise<string> {
+	let res: Response;
+	try {
+		res = await appFetch(req.url, { headers: req.headers });
+	} catch {
+		throw new UnreachableError(req.url);
+	}
+	if (res.status === 401 || res.status === 403) throw new SessionExpiredError();
+	if (!res.ok) throw new ServerHttpError(res.status, `HTTP ${res.status}`);
+	if (!res.body || /zip/i.test(res.headers.get('content-type') ?? '')) {
+		await res.body?.cancel().catch(() => {});
+		if (!res.body) throw new ServerHttpError(res.status, 'Empty response');
+		throw new MultiFileError();
+	}
+	const head = new Uint8Array(4);
+	let seen = 0;
+	const watch = new TransformStream<Uint8Array, Uint8Array>({
+		transform(chunk, controller) {
+			if (seen < head.length) head.set(chunk.subarray(0, head.length - seen), seen);
+			seen += chunk.byteLength;
+			onBytes?.(seen);
+			controller.enqueue(chunk);
+		}
+	});
+	const files = await getFiles();
+	const key = `downloads/${uuid()}`;
+	try {
+		await files.writeStream(key, res.body.pipeThrough(watch));
+		if (isZip(head)) throw new MultiFileError();
+	} catch (err) {
+		await files.delete(key).catch(() => {});
+		throw err;
+	}
+	return key;
 }
 
 /** Download server books and import them as local files. */
@@ -170,55 +298,79 @@ export async function downloadBooks(
 	if (!isServerKind(c.kind)) throw new Error('Not a media server');
 	const client = clientFor(c.kind);
 	const auth = await serverAuth(c);
+	const files = await getFiles();
 	const result: ServerImportResult = { added: [], skipped: 0, noAudio: 0, failed: [] };
-	const exts = await client.extensions(
+	const info = await client.importInfo(
 		auth,
 		books.map((b) => b.id)
 	);
 	for (let i = 0; i < books.length; i++) {
 		const b = books[i];
 		onProgress?.(i, books.length);
-		const ext = exts[b.id] ?? b.fileName?.split('.').pop()?.toLowerCase();
+		const found = info[b.id];
+		const ext = found?.ext ?? b.fileName?.split('.').pop()?.toLowerCase();
 		if (!ext) {
 			result.noAudio++;
 			continue;
 		}
 		const name = safeFileName(`${b.title}.${ext}`);
-		if (await repo.getItemByPath(name)) {
+		if (!isAudioFile(name)) {
+			result.noAudio++;
+			continue;
+		}
+		const parts = found?.files ?? [];
+		if (parts.length <= 1 && (await repo.getItemByPath(name))) {
 			result.skipped++;
 			continue;
 		}
+		// Every file lands in storage before anything is added: a failure leaves no half-book.
+		const keys: string[] = [];
 		try {
-			const req = client.downloadRequest(auth, b.id);
-			let res: Response;
-			try {
-				res = await appFetch(req.url, { headers: req.headers });
-			} catch {
-				throw new UnreachableError(auth.url);
-			}
-			if (res.status === 401 || res.status === 403) throw new SessionExpiredError();
-			if (!res.ok) throw new ServerHttpError(res.status, `HTTP ${res.status}`);
-			const blob = await res.blob();
-			const head = new Uint8Array(await blob.slice(0, 4).arrayBuffer());
-			if (/zip/i.test(blob.type) || (head[0] === 0x50 && head[1] === 0x4b))
-				throw new MultiFileError();
-			if (!isAudioFile(name)) {
-				result.noAudio++;
-				continue;
-			}
-			const file = new File([blob], name, { type: blob.type });
-			const imported = await importFiles([file], null, { kind: 'here' });
-			for (const item of imported.imported) {
+			if (parts.length > 1) {
+				for (const f of parts) keys.push(await downloadToStore(client.fileRequest(auth, f.path)));
+				const { volume } = await buildVolume(b, parts);
+				await repo.putItem(volume);
+				// Parent first: the server files the books under the volume's path.
+				await queueUploadMetadata(volume);
+				const names = volumeChildFileNames(parts.map((f) => f.name));
+				const imported = await importStored(
+					keys.map((key, n) => ({ key, name: names[n] })),
+					volume,
+					{ kind: 'here' }
+				);
+				const cover = await fetchCover(c, b);
+				if (cover) {
+					await repo.putArtwork(volume.uuid, cover);
+					await queueUploadMetadata(volume, { withArtwork: true });
+				}
 				await saveResource({
-					libraryItemUuid: item.uuid,
+					libraryItemUuid: volume.uuid,
 					providerName: c.kind,
 					providerId: b.id,
 					syncStatus: 'synced',
 					hostId: hostIdFor(c)
 				});
-				result.added.push(item);
+				result.added.push((await repo.getItem(volume.uuid)) ?? volume);
+				result.skipped += imported.duplicates.length;
+			} else {
+				// Audiobookshelf's item download is a zip for a book stored in a folder: ask for its file.
+				const req = parts[0]
+					? client.fileRequest(auth, parts[0].path)
+					: client.downloadRequest(auth, b.id);
+				keys.push(await downloadToStore(req));
+				const imported = await importStored([{ key: keys[0], name }], null, { kind: 'here' });
+				for (const item of imported.imported) {
+					await saveResource({
+						libraryItemUuid: item.uuid,
+						providerName: c.kind,
+						providerId: b.id,
+						syncStatus: 'synced',
+						hostId: hostIdFor(c)
+					});
+					result.added.push(item);
+				}
+				result.skipped += imported.duplicates.length;
 			}
-			result.skipped += imported.duplicates.length;
 		} catch (err) {
 			if (err instanceof SessionExpiredError) {
 				await markExpired(c.id);
@@ -227,6 +379,9 @@ export async function downloadBooks(
 			if (err instanceof MultiFileError) result.failed.push(`${b.title} (several files)`);
 			else result.failed.push(b.title);
 			console.warn('Download failed for', b.title, err);
+		} finally {
+			// Imported files moved away; anything left is a download nobody took.
+			for (const key of keys) await files.delete(key).catch(() => {});
 		}
 	}
 	onProgress?.(books.length, books.length);
@@ -238,19 +393,107 @@ export async function downloadBooks(
 export type StreamSource =
 	{ kind: 'url'; url: string } | { kind: 'missing'; provider: string } | { kind: 'none' };
 
+const streams = (r: ExternalResource) =>
+	isServerKind(r.providerName) && (r.syncStatus === 'stream' || r.syncStatus === 'downloaded');
+
+/**
+ * The item holding the server link a book plays from: its own, or, for a book
+ * inside a streamed volume, the volume's (Android MediaServerStreams.owner).
+ */
+async function ownerOf(
+	item: LibraryItem
+): Promise<{ item: LibraryItem; link: ExternalResource } | null> {
+	const own = (await resourcesOf(item.uuid)).find(streams);
+	if (own) return { item, link: own };
+	const path = parentPath(item.relativePath);
+	if (!path) return null;
+	const parent = await repo.getItemByPath(path);
+	if (parent?.type !== ItemType.BOUND) return null;
+	const link = (await resourcesOf(parent.uuid)).find(streams);
+	return link ? { item: parent, link } : null;
+}
+
+/**
+ * An item's files, looked up when about to play and kept a minute: a volume
+ * checks every book before playing, which would otherwise be one request each.
+ */
+const filesCache = new Map<string, { at: number; files: Promise<StreamFile[] | null> }>();
+const FILES_TTL_MS = 60_000;
+/** On the playback path: an unreachable home server must fall through to the cloud copy quickly. */
+const LOOKUP_TIMEOUT_MS = 5_000;
+
+function lookUpFiles(
+	server: Connection,
+	auth: ServerAuth,
+	providerId: string
+): Promise<StreamFile[] | null> {
+	const key = `${server.id}:${providerId}`;
+	const hit = filesCache.get(key);
+	if (hit && Date.now() - hit.at < FILES_TTL_MS) return hit.files;
+	const files = Promise.race([
+		clientFor(server.kind as ServerKind).streamFiles(auth, providerId),
+		new Promise<never>((_, reject) =>
+			setTimeout(() => reject(new UnreachableError(auth.url)), LOOKUP_TIMEOUT_MS)
+		)
+	]);
+	filesCache.set(key, { at: Date.now(), files });
+	// A failed lookup is asked again next time.
+	files.catch(() => filesCache.delete(key));
+	return files;
+}
+
+/** The file a volume's book plays: the one its name came from, else the one at its position. */
+async function fileForChild(
+	child: LibraryItem,
+	volume: LibraryItem,
+	files: StreamFile[]
+): Promise<StreamFile | null> {
+	const names = volumeChildFileNames(files.map((f) => f.name));
+	const name = child.originalFileName ?? child.relativePath.split('/').pop() ?? '';
+	const byName = names.indexOf(name);
+	if (byName >= 0) return files[byName];
+	const siblings = (await repo.childrenOf(volume.relativePath))
+		.filter((k) => k.type === ItemType.BOOK)
+		.sort((a, b) => a.orderRank - b.orderRank);
+	if (siblings.length !== files.length) return null;
+	return files[siblings.findIndex((k) => k.uuid === child.uuid)] ?? null;
+}
+
 /** Where a book without a local file streams from, when it is a server book. */
 export async function streamSourceFor(item: LibraryItem): Promise<StreamSource> {
-	const link = (await resourcesOf(item.uuid)).find(
-		(r) =>
-			isServerKind(r.providerName) && (r.syncStatus === 'stream' || r.syncStatus === 'downloaded')
-	);
-	if (!link) return { kind: 'none' };
+	const owner = await ownerOf(item);
+	if (!owner) return { kind: 'none' };
+	const { link } = owner;
 	const server = await serverForResource(link);
 	if (!server || !isServerKind(server.kind))
 		return { kind: 'missing', provider: link.providerName };
 	const auth = await serverAuth(server);
 	if (!auth.token) return { kind: 'missing', provider: link.providerName };
-	return { kind: 'url', url: clientFor(server.kind).mediaUrl(auth, link.providerId) };
+	const client = clientFor(server.kind);
+	let files: StreamFile[] | null;
+	try {
+		files = await lookUpFiles(server, auth, link.providerId);
+	} catch (err) {
+		if (err instanceof SessionExpiredError) await markExpired(server.id);
+		else console.warn('Could not look up the files of', link.providerId, err);
+		return { kind: 'missing', provider: link.providerName };
+	}
+	// One URL per item (Jellyfin): only an item's own link names it.
+	if (files === null) {
+		return owner.item.uuid === item.uuid
+			? { kind: 'url', url: client.mediaUrl(auth, link.providerId) }
+			: { kind: 'missing', provider: link.providerName };
+	}
+	// A book plays one file; a volume's book plays its own.
+	const file =
+		owner.item.uuid === item.uuid
+			? files.length === 1
+				? files[0]
+				: null
+			: await fileForChild(item, owner.item, files);
+	return file
+		? { kind: 'url', url: client.fileUrl(auth, file.path) }
+		: { kind: 'missing', provider: link.providerName };
 }
 
 /** True when the book is a server book (streamed or downloaded from one). */
