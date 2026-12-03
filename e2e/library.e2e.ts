@@ -752,4 +752,22 @@ test('on a phone the taller player bar never covers the end of the page', async 
 		return last.bottom;
 	});
 	expect(mainBottom).toBeLessThanOrEqual(barTop);
+
+	// On a narrow phone the now playing buttons shrink but stay square.
+	await page.setViewportSize({ width: 320, height: 700 });
+	await bar.getByRole('link', { name: 'Open book', exact: true }).click();
+	const squares = page.locator('.now-playing .square');
+	await expect(squares.first()).toBeVisible();
+	for (const box of await squares.evaluateAll((els) =>
+		els.map((el) => [(el as HTMLElement).offsetWidth, (el as HTMLElement).offsetHeight])
+	)) {
+		expect(box[0]).toBeLessThan(56);
+		expect(box[0]).toBe(box[1]);
+	}
+
+	// Widened to a desktop, the bar goes back to its own height.
+	await page.goto('/settings');
+	await expect(bar).toBeVisible();
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await expect.poll(async () => (await bar.boundingBox())?.height).toBe(112);
 });

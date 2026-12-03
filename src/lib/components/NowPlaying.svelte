@@ -948,12 +948,13 @@
 		margin: 0;
 		min-height: 1lh;
 	}
-	/* Shrinks to 40px on a narrow phone so the five fit the card. */
+	/* Shrinks to 40px on a narrow phone so the five fit the card, staying square. */
 	.square {
 		flex: 0 1 56px;
 		min-width: 40px;
 		width: 56px;
-		height: 56px;
+		aspect-ratio: 1;
+		align-self: center;
 		border-radius: 12px;
 		border: 1px solid var(--border);
 		background: var(--bg-elev);
@@ -1086,7 +1087,6 @@
 		place-items: center;
 		justify-items: start;
 	}
-	.current .num,
 	/* A long chapter name stops at two lines; hovering shows all of it. */
 	.name.clamp {
 		display: -webkit-box;
@@ -1096,6 +1096,7 @@
 		overflow: hidden;
 		overflow-wrap: anywhere;
 	}
+	.current .num,
 	.current .name {
 		color: var(--accent-2);
 		font-weight: 600;
@@ -1131,9 +1132,9 @@
 			margin: 0 12px 20px;
 		}
 		/* Four buttons fill the row; the volume takes its own line below. */
+		/* The height follows the width (aspect-ratio above). */
 		.tools .square {
 			width: 48px;
-			height: 48px;
 		}
 		.tools .left {
 			gap: 10px;

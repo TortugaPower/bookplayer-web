@@ -110,13 +110,14 @@
 	}
 
 	// On a phone the bar stacks and grows past the 112px default: the page's
-	// bottom padding and the toasts above it follow its real height.
+	// bottom padding and the toasts above it follow its real height. Wider, the
+	// bar is sized by that variable, so it keeps the default from app.css.
 	let barHeight = $state(0);
 	// Same breakpoint as the phone styles below.
 	const phone = new MediaQuery('max-width: 760px');
 	const chapter = $derived(playerView.currentChapter);
 	$effect(() => {
-		if (!barHeight) return;
+		if (!phone.current || !barHeight) return;
 		const root = document.documentElement.style;
 		root.setProperty('--player-height', `${barHeight}px`);
 		return () => root.removeProperty('--player-height');
