@@ -31,7 +31,11 @@ const CORS = {
 };
 
 /** A fake Jellyfin server with one library of two audiobooks. */
-async function mockJellyfin(page: Page, seen: { auth: string[]; progress: unknown[] }) {
+async function mockJellyfin(
+	page: Page,
+	seen: { auth: string[]; progress: unknown[] },
+	name = 'Test Jellyfin'
+) {
 	await page.route(`${JF}/**`, async (route: Route) => {
 		const req = route.request();
 		const url = new URL(req.url());
@@ -47,7 +51,7 @@ async function mockJellyfin(page: Page, seen: { auth: string[]; progress: unknow
 			});
 		switch (url.pathname) {
 			case '/System/Info/Public':
-				return send({ ServerName: 'Test Jellyfin', Id: 'server-1', Version: '10.10.0' });
+				return send({ ServerName: name, Id: 'server-1', Version: '10.10.0' });
 			case '/QuickConnect/Enabled':
 				return send(true);
 			case '/QuickConnect/Initiate':
@@ -58,7 +62,7 @@ async function mockJellyfin(page: Page, seen: { auth: string[]; progress: unknow
 				return send({ AccessToken: 'tok-1', User: { Id: 'user-1', Name: body.Username } });
 			}
 			case '/System/Info':
-				return send({ ServerName: 'Test Jellyfin', Id: 'server-1' });
+				return send({ ServerName: name, Id: 'server-1' });
 			case '/UserViews':
 				return send({ Items: [{ Id: 'lib-1', Name: 'Audiobooks' }] });
 			case '/Items':
@@ -104,14 +108,14 @@ async function mockJellyfin(page: Page, seen: { auth: string[]; progress: unknow
 	});
 }
 
-async function addServer(page: Page, password = 'right') {
+async function addServer(page: Page, password = 'right', name = 'Test Jellyfin') {
 	await page.goto('/integrations');
 	await page.getByRole('button', { name: 'Add connection' }).click();
 	await page.getByRole('menuitem', { name: /Jellyfin server/ }).click();
 	const sheet = page.getByRole('dialog', { name: 'Add a server' });
 	await sheet.getByLabel('Server address').fill('jf.example.test');
 	await sheet.getByRole('button', { name: 'Connect' }).click();
-	await expect(sheet.getByText('Test Jellyfin', { exact: true })).toBeVisible();
+	await expect(sheet.getByText(name, { exact: true })).toBeVisible();
 	await expect(sheet.getByRole('button', { name: 'Use Quick Connect' })).toBeVisible();
 	await sheet.getByLabel('Username').fill('pedro');
 	await sheet.getByLabel('Password').fill(password);
@@ -379,4 +383,34 @@ test('an Audiobookshelf book of several files downloads file by file into one bo
 	await page.getByRole('button', { name: /^Disc 2 - 01,/ }).click();
 	const bar = page.getByRole('region', { name: 'BookPlayer' });
 	await expect(bar.getByRole('button', { name: 'Pause' })).toBeVisible({ timeout: 10_000 });
+});
+
+test('on a phone the server breadcrumb and toolbar fit the screen', async ({ page }) => {
+	await page.setViewportSize({ width: 390, height: 800 });
+	// A long name, which used to push the page sideways.
+	const name = 'My Home Audiobookshelf Server';
+	await mockJellyfin(page, { auth: [], progress: [] }, name);
+	await addServer(page, 'right', name);
+	await expect(page).toHaveURL(/\/servers\//);
+	await expect(page.getByLabel('Show books or authors')).toBeVisible();
+	// Library is a back arrow there, and nothing pushes the page sideways.
+	await expect(
+		page.getByRole('navigation', { name: 'Library' }).getByRole('link', { name: 'Library' })
+	).toBeVisible();
+	const overflow = await page.evaluate(
+		() => document.documentElement.scrollWidth - document.documentElement.clientWidth
+	);
+	expect(overflow).toBe(0);
+	const crumbs = (await page.getByRole('navigation', { name: 'Library' }).boundingBox())!;
+	expect(crumbs.x + crumbs.width).toBeLessThanOrEqual(390);
+	if (process.env.OUT) await page.screenshot({ path: `${process.env.OUT}/crumbs.png` });
+
+	// Searching keeps two rows: the field and Cancel replace search and Select.
+	await page.getByRole('button', { name: 'Search this library' }).click();
+	await expect(page.getByRole('button', { name: 'Select' })).toBeHidden();
+	await page.getByLabel('Search this library').fill('dune');
+	if (process.env.OUT) await page.screenshot({ path: `${process.env.OUT}/search.png` });
+	await page.getByRole('button', { name: 'Cancel' }).click();
+	await expect(page.getByRole('button', { name: 'Select' })).toBeVisible();
+	await expect(page.getByRole('button', { name: /^Piranesi,/ })).toBeVisible();
 });

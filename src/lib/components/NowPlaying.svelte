@@ -477,7 +477,7 @@
 														size={18}
 													/>{:else}{ch.index + 1}{/if}
 											</span>
-											<span class="name">{ch.title}</span>
+											<span class="name clamp" title={ch.title}>{ch.title}</span>
 											<span class="dur muted"
 												>{m.detail_duration({ duration: formatDuration(ch.duration) })}</span
 											>
@@ -948,8 +948,10 @@
 		margin: 0;
 		min-height: 1lh;
 	}
+	/* Shrinks to 40px on a narrow phone so the five fit the card. */
 	.square {
-		flex: none;
+		flex: 0 1 56px;
+		min-width: 40px;
 		width: 56px;
 		height: 56px;
 		border-radius: 12px;
@@ -984,15 +986,17 @@
 	}
 	.left {
 		display: flex;
-		gap: 12px;
+		gap: clamp(6px, 3vw, 12px);
+		min-width: 0;
 	}
 	.square:disabled {
 		opacity: 0.5;
 		cursor: default;
 	}
-	/* The slider gives up width before the row wraps. */
+	/* Beside the buttons when there's room for a usable slider, else on its
+	   own line: shrinking to nothing put it under the last button. */
 	.volume {
-		flex: 1 1 0;
+		flex: 1 1 120px;
 		min-width: 0;
 		display: flex;
 		align-items: center;
@@ -1083,6 +1087,15 @@
 		justify-items: start;
 	}
 	.current .num,
+	/* A long chapter name stops at two lines; hovering shows all of it. */
+	.name.clamp {
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		line-clamp: 2;
+		overflow: hidden;
+		overflow-wrap: anywhere;
+	}
 	.current .name {
 		color: var(--accent-2);
 		font-weight: 600;

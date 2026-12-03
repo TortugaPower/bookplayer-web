@@ -21,6 +21,7 @@
 	import { m } from '$lib/paraglide/messages';
 	import { nowPlaying, nowPlayingClick } from '$lib/state/now-playing.svelte';
 	import { showIntegrations } from '$lib/state/integrations.svelte';
+	import { MediaQuery } from 'svelte/reactivity';
 
 	const s = $derived(playerView.s);
 	// The book detail page hosts its own controls, and the sign-in page has no
@@ -108,6 +109,19 @@
 		toast.show(b ? m.player_bookmark_added() : m.player_bookmark_exists());
 	}
 
+	// On a phone the bar stacks and grows past the 112px default: the page's
+	// bottom padding and the toasts above it follow its real height.
+	let barHeight = $state(0);
+	// Same breakpoint as the phone styles below.
+	const phone = new MediaQuery('max-width: 760px');
+	const chapter = $derived(playerView.currentChapter);
+	$effect(() => {
+		if (!barHeight) return;
+		const root = document.documentElement.style;
+		root.setProperty('--player-height', `${barHeight}px`);
+		return () => root.removeProperty('--player-height');
+	});
+
 	function onKey(e: KeyboardEvent) {
 		const target = e.target as HTMLElement;
 		if (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)
@@ -129,17 +143,19 @@
 
 {#if s.item}
 	{#if !onDetail}
-		<div class="bar" role="region" aria-label={m.app_name()}>
+		<div class="bar" role="region" aria-label={m.app_name()} bind:offsetHeight={barHeight}>
 			<a
 				class="left"
 				href={resolve('/book/[uuid]', { uuid: s.item.uuid })}
 				onclick={(e) => s.item && nowPlayingClick(e, s.item.uuid)}
 				aria-label={m.detail_open()}
 			>
-				<Artwork item={s.item} size={80} />
+				<Artwork item={s.item} size={phone.current ? 48 : 80} />
 				<div class="info">
 					<div class="title">{s.item.title}</div>
-					<div class="sub">{s.item.author ?? ''}</div>
+					<div class="sub" aria-live="polite">
+						{phone.current ? (chapter?.title ?? s.item.author ?? '') : (s.item.author ?? '')}
+					</div>
 				</div>
 			</a>
 
@@ -472,15 +488,33 @@
 			display: none;
 		}
 	}
+	/* On a phone the bar stacks into rows and keeps every control, packed
+	   tight: a small cover beside the title, with the chapter under the title
+	   instead of on its own line, then the transport, the seek bar and the tools. */
 	@media (max-width: 760px) {
 		.bar {
-			grid-template-columns: 1fr;
+			grid-template-columns: minmax(0, 1fr);
 			height: auto;
-			padding: 10px 16px;
-			gap: 6px;
+			padding: 8px 16px;
+			gap: 4px;
+		}
+		.left {
+			gap: 12px;
+		}
+		.title {
+			font: var(--text-h4);
+		}
+		.center :global(.chapter) {
+			display: none;
+		}
+		.center :global(.seek) {
+			margin-top: 0;
 		}
 		.right {
-			justify-content: center;
+			justify-content: space-between;
+		}
+		.tool {
+			height: 36px;
 		}
 	}
 </style>

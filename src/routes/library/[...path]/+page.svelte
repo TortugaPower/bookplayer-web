@@ -470,6 +470,15 @@
 							}}
 						/>
 					</label>
+					<!-- Phone only: the field takes the row, so this closes it like iOS. -->
+					<button
+						type="button"
+						class="cancel"
+						onclick={() => {
+							query = '';
+							searching = false;
+						}}>{m.common_cancel()}</button
+					>
 				{:else}
 					<button
 						type="button"
@@ -750,6 +759,54 @@
 	.search input:focus {
 		outline: none;
 		box-shadow: none;
+	}
+	/* On a phone the toolbar can't fit one row: two deliberate rows instead of a
+	   ragged wrap. Filters share the first row; search starts the second and
+	   the buttons sit at its end. */
+	@media (max-width: 600px) {
+		.toolbar:not(.selection) {
+			flex-direction: column;
+			align-items: stretch;
+		}
+		.toolbar:not(.selection) .chips {
+			flex-wrap: nowrap;
+			gap: 8px;
+		}
+		.toolbar:not(.selection) .chips .chip {
+			flex: 1;
+			min-width: 0;
+		}
+		.toolbar:not(.selection) .tools {
+			flex-wrap: nowrap;
+			gap: 8px;
+		}
+		.tools > .plain,
+		.tools > .search {
+			margin-right: auto;
+		}
+		/* While searching, the field and Cancel take the row in place of the buttons. */
+		.tools:has(> .search) > :not(.search, .cancel) {
+			display: none;
+		}
+		.tools > .search {
+			flex: 1;
+			min-width: 0;
+		}
+		.tools > .cancel {
+			display: block;
+		}
+		.search input {
+			min-width: 0;
+			width: 100%;
+		}
+	}
+	.cancel {
+		display: none;
+		flex: none;
+		padding: 0 4px;
+		height: var(--control-h);
+		color: var(--accent);
+		font: var(--text-h4);
 	}
 	.sync {
 		position: relative;

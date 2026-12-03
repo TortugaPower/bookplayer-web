@@ -308,8 +308,13 @@
 	<header class="head">
 		<!-- Breadcrumb in the title row, like the book page: Library › server. -->
 		<nav class="crumbs" aria-label={m.detail_breadcrumb_library()}>
-			<a class="crumb" href={resolve('/library')}>{m.detail_breadcrumb_library()}</a>
-			<span class="sep" aria-hidden="true">›</span>
+			<a class="crumb" href={resolve('/library')} aria-label={m.detail_breadcrumb_library()}
+				><span class="crumb-text" aria-hidden="true">{m.detail_breadcrumb_library()}</span><span
+					class="crumb-back"
+					aria-hidden="true"><Icon name="back" /></span
+				></a
+			>
+			<span class="sep first" aria-hidden="true">›</span>
 			{#if server}
 				<label class="title-switch">
 					<ServerIcon kind={server.kind} size={34} />
@@ -434,6 +439,15 @@
 							}}
 						/>
 					</label>
+					<!-- Phone only: the field takes the row, so this closes it like iOS. -->
+					<button
+						type="button"
+						class="cancel"
+						onclick={() => {
+							query = '';
+							searching = false;
+						}}>{m.common_cancel()}</button
+					>
 				{:else}
 					<button
 						type="button"
@@ -590,6 +604,95 @@
 	.sep {
 		font: var(--text-h2);
 		color: var(--fg-muted);
+	}
+	.crumb-back {
+		display: none;
+	}
+	.cancel {
+		display: none;
+		flex: none;
+		padding: 0 4px;
+		height: var(--control-h);
+		color: var(--accent);
+		font: var(--text-h4);
+	}
+	/* Same phone toolbar as the library: the filters share the first row,
+	   search starts the second and Select sits at its end. While searching,
+	   the field and Cancel take that row. */
+	@media (max-width: 600px) {
+		.toolbar:not(.selection) {
+			flex-direction: column;
+			align-items: stretch;
+		}
+		.toolbar:not(.selection) > .chips > .chips {
+			flex: 1 0 100%;
+			flex-wrap: nowrap;
+			gap: 8px;
+		}
+		/* Sized by their text, not equal: "Not in library" is long. */
+		.toolbar:not(.selection) > .chips > .chips > .chip {
+			flex: 1 1 auto;
+			min-width: 0;
+			padding-inline: 12px;
+			white-space: nowrap;
+		}
+		.toolbar:not(.selection) .tools {
+			flex-wrap: nowrap;
+			gap: 8px;
+		}
+		.tools > .plain {
+			margin-right: auto;
+		}
+		.tools:has(> .search) > :not(.search, .cancel) {
+			display: none;
+		}
+		.tools > .search {
+			flex: 1;
+			min-width: 0;
+		}
+		.tools > .cancel {
+			display: block;
+		}
+		.search input {
+			min-width: 0;
+			width: 100%;
+		}
+	}
+	/* On a phone the whole trail doesn't fit: Library becomes a back arrow, as
+	   in a library folder, the titles get smaller and a long server name is
+	   cut off rather than pushing the page sideways. */
+	@media (max-width: 600px) {
+		.crumbs {
+			gap: 4px;
+		}
+		.crumb-text,
+		.sep.first {
+			display: none;
+		}
+		.crumb-back {
+			display: grid;
+			place-items: center;
+			width: 36px;
+			height: 36px;
+			border-radius: 50%;
+		}
+		.sep,
+		.crumbs .title-switch select {
+			font: var(--text-h3);
+		}
+		.title-switch {
+			gap: 8px;
+			flex: 0 1 auto;
+		}
+		.title-switch :global(.tile) {
+			flex: none;
+		}
+		/* A select sized to its text won't shrink below it: cap the server
+		   name so Books still fits beside it. */
+		.crumbs .title-switch select {
+			max-width: calc(100vw - 230px);
+			overflow: hidden;
+		}
 	}
 	.title-switch {
 		display: flex;

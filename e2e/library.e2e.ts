@@ -727,3 +727,29 @@ test('a search result from another folder can be picked and acted on', async ({ 
 	await page.getByRole('menu').getByRole('menuitem', { name: 'Mark finished' }).click();
 	await expect(page.getByRole('button', { name: /^Emma,.*Finished/ })).toBeVisible();
 });
+
+test('on a phone the taller player bar never covers the end of the page', async ({ page }) => {
+	await page.setViewportSize({ width: 390, height: 700 });
+	await page.goto('/library');
+	await page
+		.locator('input[type=file]')
+		.setInputFiles([{ name: 'Short.wav', mimeType: 'audio/wav', buffer: makeWav() }]);
+	await page
+		.getByRole('dialog', { name: 'Import' })
+		.getByRole('button', { name: /^Import/ })
+		.click();
+	await page.getByRole('button', { name: /^Short,/ }).click();
+	const bar = page.getByRole('region', { name: 'BookPlayer' });
+	await expect(bar).toBeVisible();
+
+	// Settings is longer than the screen: scrolled to the end, its last line sits above the bar.
+	await page.goto('/settings');
+	await expect(bar).toBeVisible();
+	await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+	const barTop = (await bar.boundingBox())!.y;
+	const mainBottom = await page.locator('main').evaluate((el) => {
+		const last = el.lastElementChild!.getBoundingClientRect();
+		return last.bottom;
+	});
+	expect(mainBottom).toBeLessThanOrEqual(barTop);
+});
