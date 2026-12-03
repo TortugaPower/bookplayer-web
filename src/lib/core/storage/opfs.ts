@@ -25,6 +25,11 @@ async function dirFor(
 	return [dir, name];
 }
 
+/** FileSystemFileHandle.move: in Chrome, Firefox and Safari's private file system, not yet in TypeScript's DOM types. */
+type MovableHandle = FileSystemFileHandle & {
+	move?: (dir: FileSystemDirectoryHandle, name: string) => Promise<void>;
+};
+
 async function readFile(relativePath: string): Promise<File | null> {
 	try {
 		const [dir, name] = await dirFor(relativePath, false);
@@ -36,10 +41,26 @@ async function readFile(relativePath: string): Promise<File | null> {
 }
 
 async function writeFile(relativePath: string, blob: Blob): Promise<void> {
+	await writeStream(relativePath, blob.stream());
+}
+
+async function writeStream(
+	relativePath: string,
+	stream: ReadableStream<Uint8Array>
+): Promise<number> {
 	const [dir, name] = await dirFor(relativePath, true);
 	const fh = await dir.getFileHandle(name, { create: true });
 	const writable = await fh.createWritable();
-	await blob.stream().pipeTo(writable);
+	let bytes = 0;
+	const count = new TransformStream<Uint8Array, Uint8Array>({
+		transform(chunk, controller) {
+			bytes += chunk.byteLength;
+			controller.enqueue(chunk);
+		}
+	});
+	// pipeTo closes the file on success and aborts it (nothing kept) on failure.
+	await stream.pipeThrough(count).pipeTo(writable);
+	return bytes;
 }
 
 async function deleteFile(relativePath: string): Promise<void> {
@@ -54,7 +75,13 @@ async function deleteFile(relativePath: string): Promise<void> {
 export function createOpfsFiles(): FileStore {
 	return {
 		write: writeFile,
+		writeStream,
 		read: readFile,
+		// A File from the origin private file system is read from disk as it is sliced.
+		open: async (p) => {
+			const f = await readFile(p);
+			return f ? { size: f.size, slice: async (a, b) => f.slice(a, b), blob: f } : null;
+		},
 		exists: async (p) => (await readFile(p)) !== null,
 		delete: deleteFile,
 		deleteTree: async (p) => {
@@ -66,6 +93,20 @@ export function createOpfsFiles(): FileStore {
 			}
 		},
 		move: async (from, to) => {
+			// A real move where the browser has one: copying a multi-GB download
+			// needs twice its size free until the copy ends.
+			try {
+				const [fromDir, fromName] = await dirFor(from, false);
+				const fh = (await fromDir.getFileHandle(fromName)) as MovableHandle;
+				if (typeof fh.move === 'function') {
+					const [toDir, toName] = await dirFor(to, true);
+					await deleteFile(to);
+					await fh.move(toDir, toName);
+					return;
+				}
+			} catch {
+				/* fall back to copying */
+			}
 			const f = await readFile(from);
 			if (!f) return;
 			await writeFile(to, f);

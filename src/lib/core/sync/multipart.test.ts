@@ -77,8 +77,14 @@ const task = (payload: Record<string, unknown> = {}) =>
 	({ id: 't1', payload: { uuid: 'book-1', ...payload } }) as unknown as SyncTask;
 
 function deps(file: Blob) {
+	// Stored files are read a part at a time.
+	const stored = {
+		size: file.size,
+		slice: async (a: number, b: number) => file.slice(a, b),
+		blob: null
+	};
 	return {
-		readFile: vi.fn(async () => file),
+		readFile: vi.fn(async () => stored),
 		markSynced: vi.fn(async () => undefined),
 		reregister: vi.fn(async () => undefined)
 	};

@@ -9,6 +9,7 @@
 	import SkeletonGrid from '$lib/components/SkeletonGrid.svelte';
 	import ServerBookSheet from '$lib/components/ServerBookSheet.svelte';
 	import AddServerSheet from '$lib/components/AddServerSheet.svelte';
+	import ServerPlacementSheet from '$lib/components/ServerPlacementSheet.svelte';
 	import { toast } from '$lib/components/toast.svelte';
 	import {
 		getConnection,
@@ -281,6 +282,11 @@
 			report(r, kind === 'stream');
 			stopSelecting();
 			showDetail = false;
+			// Then where they go, as the phone apps ask after an import.
+			if (r.added.length) {
+				placed = r.added;
+				showPlacement = true;
+			}
 		} catch (err) {
 			if (err instanceof StreamTierError) openUpgrade('stream');
 			else if (err instanceof MultiFileError) toast.show(m.server_multi_file(), 'error');
@@ -291,6 +297,9 @@
 	}
 
 	const selectedBooks = $derived(books.filter((b) => selected.has(b.id)));
+
+	let placed = $state<LibraryItem[]>([]);
+	let showPlacement = $state(false);
 </script>
 
 <svelte:head><title>{server?.name ?? m.server_browse()} · {m.app_name()}</title></svelte:head>
@@ -546,6 +555,7 @@
 	ondownload={(b) => act('download', [b])}
 />
 <AddServerSheet bind:open={showReauth} reauth={server} />
+<ServerPlacementSheet bind:open={showPlacement} items={placed} />
 
 <style>
 	/* Same frame as the library page, so a server reads as another shelf. */

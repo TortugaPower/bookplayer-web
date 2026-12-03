@@ -154,6 +154,11 @@ test('add a Jellyfin server, browse it, download a book and play it', async ({ p
 	await detail.getByRole('button', { name: 'Download' }).click();
 	await expect(page.getByText('Downloaded “Dune”.')).toBeVisible();
 	await expect(page.getByRole('link', { name: 'See in library' })).toBeVisible();
+	// Then where it goes, as the phone apps ask: it can stay in Library.
+	const placement = page.getByRole('dialog', { name: 'Added to Library' });
+	await expect(placement.getByText('“Dune” is in Library. Where should it go?')).toBeVisible();
+	await placement.getByRole('button', { name: 'Done' }).click();
+	await expect(placement).toBeHidden();
 	await expect(page.getByRole('button', { name: /^Dune, .*In library/ })).toBeVisible();
 
 	// Filters: what isn't in the library yet, and what is.
@@ -279,4 +284,99 @@ test('integrations shows each server live; the row browses, the gear opens detai
 	await page.route(`${JF}/**`, (r) => r.abort());
 	await page.goto('/integrations');
 	await expect(page.getByRole('link', { name: /Test Jellyfin/ })).toContainText("Can't reach");
+});
+
+test('an Audiobookshelf book of several files downloads file by file into one bound book', async ({
+	page
+}) => {
+	const ABS = 'https://abs.example.test';
+	const requested: string[] = [];
+	await page.route(`${ABS}/**`, async (route: Route) => {
+		const req = route.request();
+		const path = new URL(req.url()).pathname;
+		if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS });
+		requested.push(path);
+		const send = (body: unknown) =>
+			route.fulfill({
+				status: 200,
+				headers: CORS,
+				contentType: 'application/json',
+				body: JSON.stringify(body)
+			});
+		// One book stored as two files, one per disc.
+		const audioFiles = [1, 2].map((index) => ({
+			index,
+			metadata: { filename: '01.wav', ext: '.wav' }
+		}));
+		const tracks = [1, 2].map((index) => ({
+			index,
+			ino: `ino-${index}`,
+			duration: 2,
+			metadata: { relPath: `Disc ${index}/01.wav`, filename: '01.wav' }
+		}));
+		const media = { duration: 4, metadata: { title: 'Dune', authorName: 'Frank Herbert' } };
+		switch (path) {
+			case '/ping':
+				return send({ success: true });
+			case '/status':
+				return send({ app: 'audiobookshelf', authMethods: ['local'] });
+			case '/login':
+				return send({
+					user: { token: 'abs-tok', id: 'u1', username: 'pedro' },
+					serverSettings: { serverName: 'Test ABS', id: 'abs-1' }
+				});
+			case '/api/libraries':
+				return send({ libraries: [{ id: 'lib1', name: 'Books', mediaType: 'book' }] });
+			case '/api/libraries/lib1/items':
+				return send({ total: 1, results: [{ id: 'abs1', media: { ...media, audioFiles } }] });
+			case '/api/items/batch/get':
+				return send({ libraryItems: [{ id: 'abs1', media: { ...media, audioFiles, tracks } }] });
+			case '/api/items/abs1/file/ino-1':
+			case '/api/items/abs1/file/ino-2':
+				return route.fulfill({
+					status: 200,
+					headers: CORS,
+					contentType: 'audio/wav',
+					body: makeWav()
+				});
+		}
+		// The item download is a zip on a real server: it must not be asked for.
+		return route.fulfill({ status: 404, headers: CORS, body: 'not found' });
+	});
+
+	await page.goto('/integrations');
+	await page.getByRole('button', { name: 'Add connection' }).click();
+	await page.getByRole('menuitem', { name: /Audiobookshelf server/ }).click();
+	const sheet = page.getByRole('dialog', { name: 'Add a server' });
+	await sheet.getByLabel('Server address').fill('abs.example.test');
+	await sheet.getByRole('button', { name: 'Connect', exact: true }).click();
+	await sheet.getByLabel('Username').fill('pedro');
+	await sheet.getByLabel('Password').fill('right');
+	await sheet.getByRole('button', { name: 'Sign In' }).click();
+	await expect(page).toHaveURL(/\/servers\//);
+
+	await page.getByRole('button', { name: /^Dune,/ }).click();
+	await page
+		.getByRole('dialog', { name: 'Dune' })
+		.getByRole('button', { name: 'Download' })
+		.click();
+	await expect(page.getByText('Downloaded “Dune”.')).toBeVisible({ timeout: 15_000 });
+	expect(requested).toContain('/api/items/abs1/file/ino-1');
+	expect(requested).toContain('/api/items/abs1/file/ino-2');
+	expect(requested).not.toContain('/api/items/abs1/download');
+
+	// Placed like the phone apps' prompt: into a new folder.
+	const placement = page.getByRole('dialog', { name: 'Added to Library' });
+	await placement.getByText('Into a new folder').click();
+	await placement.getByLabel('Folder name').fill('Sci-Fi');
+	await placement.getByRole('button', { name: 'Move' }).click();
+	await expect(placement).toBeHidden();
+
+	// One bound book in that folder, one book per disc, and it plays.
+	await page.goto('/library/Sci-Fi/Dune');
+	await expect(page.getByRole('button', { name: /^Disc 1 - 01,/ })).toBeVisible();
+	await expect(page.getByRole('button', { name: /^Disc 2 - 01,/ })).toBeVisible();
+	await page.getByRole('button', { name: /^Disc 2 - 01,/ }).click();
+	const bar = page.getByRole('region', { name: 'BookPlayer' });
+	await expect(bar.getByRole('button', { name: 'Pause' })).toBeVisible({ timeout: 10_000 });
 });

@@ -24,6 +24,7 @@
 	import * as repo from '$lib/core/library/repository';
 	import { mergeFromWire } from '$lib/core/library/repository';
 	import { getFiles } from '$lib/core/storage/files';
+	import { clearStaleDownloads } from '$lib/core/integrations/media-sync';
 	import { getLocale, setLocale } from '$lib/paraglide/runtime';
 	import { applyPalette, usableTheme } from '$lib/core/themes';
 	import { m } from '$lib/paraglide/messages';
@@ -92,6 +93,7 @@
 			void refreshOnReturn();
 			void repo.purgeAutomaticMarkers();
 			void getFiles().then((f) => f.requestPersistence());
+			void clearStaleDownloads();
 			const last = settings.value.last_item_uuid;
 			if (last) {
 				const item = await repo.getItem(last);
