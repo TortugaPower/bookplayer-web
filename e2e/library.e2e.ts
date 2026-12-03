@@ -771,3 +771,19 @@ test('on a phone the taller player bar never covers the end of the page', async 
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await expect.poll(async () => (await bar.boundingBox())?.height).toBe(112);
 });
+
+test('closing search gives focus back to its button', async ({ page }) => {
+	await page.goto('/library');
+	const search = page.getByRole('button', { name: 'Search', exact: true });
+	await search.click();
+	await page.getByLabel('Search', { exact: true }).fill('dune');
+	await page.keyboard.press('Escape');
+	await expect(search).toBeFocused();
+
+	// On a phone, Cancel does the same.
+	await page.setViewportSize({ width: 390, height: 700 });
+	await search.click();
+	await page.getByLabel('Search', { exact: true }).fill('dune');
+	await page.getByRole('button', { name: 'Cancel' }).click();
+	await expect(search).toBeFocused();
+});

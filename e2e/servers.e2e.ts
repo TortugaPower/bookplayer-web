@@ -413,4 +413,11 @@ test('on a phone the server breadcrumb and toolbar fit the screen', async ({ pag
 	await page.getByRole('button', { name: 'Cancel' }).click();
 	await expect(page.getByRole('button', { name: 'Select' })).toBeVisible();
 	await expect(page.getByRole('button', { name: /^Piranesi,/ })).toBeVisible();
+	// Focus goes back to the search button, not to the top of the page; Escape too.
+	const search = page.getByRole('button', { name: 'Search this library' });
+	await expect(search).toBeFocused();
+	await search.click();
+	await page.getByLabel('Search this library').fill('dune');
+	await page.keyboard.press('Escape');
+	await expect(search).toBeFocused();
 });

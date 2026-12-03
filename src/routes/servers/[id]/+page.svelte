@@ -62,6 +62,14 @@
 	let have = $state<'all' | 'new' | 'added'>('all');
 	let selecting = $state(false);
 	let searching = $state(false);
+	let searchButton = $state<HTMLButtonElement>();
+	/** Close search and give focus back to its button, not to the top of the page. */
+	async function closeSearch() {
+		query = '';
+		searching = false;
+		await tick();
+		searchButton?.focus();
+	}
 	let query = $state('');
 	let authorFilter = $state<string | null>(null);
 	const selected = new SvelteSet<string>();
@@ -432,24 +440,15 @@
 								if (!query.trim()) searching = false;
 							}}
 							onkeydown={(e) => {
-								if (e.key === 'Escape') {
-									query = '';
-									searching = false;
-								}
+								if (e.key === 'Escape') void closeSearch();
 							}}
 						/>
 					</label>
 					<!-- Phone only: the field takes the row, so this closes it like iOS. -->
-					<button
-						type="button"
-						class="cancel"
-						onclick={() => {
-							query = '';
-							searching = false;
-						}}>{m.common_cancel()}</button
-					>
+					<button type="button" class="cancel" onclick={closeSearch}>{m.common_cancel()}</button>
 				{:else}
 					<button
+						bind:this={searchButton}
 						type="button"
 						class="plain"
 						onclick={async () => {
