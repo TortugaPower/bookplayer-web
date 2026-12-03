@@ -2,7 +2,8 @@
 <!--
   The Microsoft Store package, built by desktop-release.yml with `winapp pack`.
   The __PLACEHOLDERS__ are filled in at build time:
-    __MSIX_IDENTITY_NAME__, __MSIX_PUBLISHER__, __MSIX_PUBLISHER_DISPLAY_NAME__
+    __MSIX_IDENTITY_NAME__, __MSIX_PUBLISHER__, __MSIX_PUBLISHER_DISPLAY_NAME__,
+    __MSIX_DISPLAY_NAME__ (the app name you reserved, also shown in the Start menu)
       from the repository variables of the same names. They are the values on your app's
       Partner Center page (Product identity) and must match them exactly, so a fork packs
       under its own Store account, never BookPlayer's.
@@ -24,7 +25,7 @@
     ProcessorArchitecture="x64" />
 
   <Properties>
-    <DisplayName>BookPlayer</DisplayName>
+    <DisplayName>__MSIX_DISPLAY_NAME__</DisplayName>
     <PublisherDisplayName>__MSIX_PUBLISHER_DISPLAY_NAME__</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
@@ -41,7 +42,7 @@
   <Applications>
     <Application Id="BookPlayer" Executable="BookPlayer.exe" EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
-        DisplayName="BookPlayer"
+        DisplayName="__MSIX_DISPLAY_NAME__"
         Description="Listen to your audiobooks"
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Square150x150Logo.png"

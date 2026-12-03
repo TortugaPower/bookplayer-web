@@ -2,8 +2,8 @@
 # holds the update signing key, so a moved tag must not change what runs next to it.
 #
 # Builds the desktop app for macOS, Windows and Linux and publishes it with its
-# update manifest. Also packs the Windows build as an MSIX for the Microsoft Store, kept as
-# a workflow artifact (BookPlayer-msix) to upload in Partner Center. Runs only for the same version tags as deploy.yml: there is no manual
+# update manifest. Also packs the Windows build as an MSIX for the Microsoft Store
+# (store-package.yml), kept as a workflow artifact (BookPlayer-msix) to upload in Partner Center. Runs only for the same version tags as deploy.yml: there is no manual
 # run, since a manual run uses the workflow file from its branch, which anyone who can push
 # could edit to print the signing keys.
 #
@@ -216,79 +216,17 @@ jobs:
           if-no-files-found: error
 
   msix:
-    # The Microsoft Store package, kept as a workflow artifact to upload in Partner Center by
-    # hand. The Store signs it, so this job needs no secrets, and it runs apart from build so
-    # the winapp action never runs next to the update signing key. A failure here doesn't stop
-    # publish. The app sees it runs from a package (installed_from_store in lib.rs) and leaves
-    # updates to the Store.
-    name: Store package (MSIX)
+    # The Microsoft Store package, from the exe build just made (store-package.yml, which also
+    # runs by hand to repack a release). No secrets, and apart from build so the winapp action
+    # never runs next to the update signing key. A failure here doesn't stop publish.
+    name: Store package
     needs: build
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: msix-input
-          path: msix-input
-      - uses: microsoft/setup-WinAppCli@9288bd0729bd3f71e2ed1b9eb247dc91470b824e # v0.3.0
-        with:
-          version: v0.8.0
-
-      - name: Store version
-        # The Store wants A.B.C.0 with A above 0, and the last part is its own. While the app is
-        # 0.x, 0.B.C ships as 1.B.C.0. A 1.0.0 would map to 1.0.0.0, below what is already in the
-        # Store, which refuses a lower version: choose a new mapping before releasing 1.0.
-        id: version
-        run: |
-          set -euo pipefail
-          v="$(node -p "require('./package.json').version")"
-          # Plain 0.B.C only: a pre-release (0.3.0-beta.1) has no four-number form.
-          if ! [[ "$v" =~ ^0\.([0-9]+)\.([0-9]+)$ ]]; then
-            echo "::error::The Store version mapping only covers plain 0.B.C versions (0.B.C becomes 1.B.C.0), not $v. Pick one in desktop-release.yml."
-            exit 1
-          fi
-          echo "version=1.${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.0" >> "$GITHUB_OUTPUT"
-
-      - name: Pack
-        env:
-          MSIX_VERSION: ${{ steps.version.outputs.version }}
-          # Repository variables, from Partner Center (Product identity). Not secrets: every
-          # installed copy carries them. Kept out of the repo so a fork never packs as BookPlayer.
-          MSIX_IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
-          MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
-          MSIX_PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
-        run: |
-          set -euo pipefail
-          mkdir -p msix/Assets out
-          cp msix-input/bookplayer.exe msix/BookPlayer.exe
-          for f in StoreLogo Square44x44Logo Square71x71Logo Square150x150Logo; do
-            cp "src-tauri/icons/$f.png" msix/Assets/
-          done
-          # Fill each __NAME__ from the variable of that name, XML-escaped. A missing variable
-          # or a placeholder left over stops the run.
-          node -e '
-            const fs = require("fs");
-            const esc = (v) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-            const out = fs.readFileSync(process.argv[1], "utf8").replace(/__(MSIX_[A-Z_]+)__/g, (_, k) => {
-              // Trimmed: a value pasted into the variable form can bring a stray space along.
-              const v = (process.env[k] ?? "").trim();
-              if (!v) { console.error(`::error::Set the ${k} repository variable (Partner Center, Product identity)`); process.exit(1); }
-              return esc(v);
-            });
-            fs.writeFileSync(process.argv[2], out);
-          ' src-tauri/msix/Package.appxmanifest msix/Package.appxmanifest
-          # Unsigned: the Store signs what it publishes.
-          winapp pack msix --manifest msix/Package.appxmanifest --no-sign \
-            --output "out/BookPlayer_${MSIX_VERSION}_x64.msix"
-          ls -la out
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: BookPlayer-msix
-          path: out/*.msix
-          if-no-files-found: error
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/store-package.yml
+    with:
+      tag: ${{ github.ref_name }}
 
   publish:
     name: Publish
