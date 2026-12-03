@@ -26,11 +26,18 @@
 		if (!open) return;
 		const added = new Set(items.map((i) => i.uuid));
 		kind = 'library';
-		name = items[0]?.title ?? '';
+		name = '';
 		// Folders in Library, where the books landed, other than ones just added.
 		void repo.childrenOf('').then((kids) => {
 			folders = kids.filter((k) => k.type === ItemType.FOLDER && !added.has(k.uuid));
 			targetUuid = folders[0]?.uuid ?? '';
+			// The title as the suggested name, numbered when taken: a downloaded
+			// volume is itself a folder named after its title.
+			const taken = new Set(kids.map((k) => k.relativePath));
+			const title = items[0]?.title ?? '';
+			let suggestion = title;
+			for (let n = 2; suggestion && taken.has(suggestion); n++) suggestion = `${title} ${n}`;
+			name = suggestion;
 		});
 	});
 
@@ -59,7 +66,8 @@
 						name.trim(),
 						kind === 'bound' ? ItemType.BOUND : ItemType.FOLDER
 					);
-				} catch {
+				} catch (err) {
+					if (!(err instanceof Error && err.message === 'DUPLICATE_NAME')) throw err;
 					toast.show(m.item_duplicate(), 'error');
 					return;
 				}

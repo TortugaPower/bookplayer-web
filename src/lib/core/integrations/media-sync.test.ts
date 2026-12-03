@@ -12,14 +12,17 @@ vi.mock('$env/static/public', () => ({
 	PUBLIC_WEB_APP_URL: '',
 	PUBLIC_REVENUECAT_API_KEY: ''
 }));
-vi.mock('../db', () => ({ getStore: async () => ({ getAll: async () => [] }) }));
+vi.mock('../db', () => ({ getStore: async () => ({ getAll: async () => links }) }));
 vi.mock('../auth/session', () => ({
 	loadAccount: async () => ({ id: 'a1', email: 'a@b.c', tier: Tier.LITE, revenuecatId: null })
 }));
 vi.mock('../sync/outbox', () => ({ enqueue: vi.fn() }));
 vi.mock('../sync/engine', () => ({
-	queueUploadMetadata: async (i: LibraryItem) => void calls.push(`register:${i.title}`)
+	queueUploadMetadata: async (i: LibraryItem) => void calls.push(`register:${i.title}`),
+	queueDelete: async (items: LibraryItem[]) =>
+		void calls.push(`delete:${items.map((i) => i.title).join(',')}`)
 }));
+vi.mock('../library/audio', () => ({ audioDelete: async () => {} }));
 vi.mock('../library/repository', () => ({
 	getItem: async (id: string) => rows.get(id),
 	getItemByPath: async (p: string) => [...rows.values()].find((r) => r.relativePath === p),
@@ -28,12 +31,29 @@ vi.mock('../library/repository', () => ({
 	nextOrderRank: async () => 0,
 	putItem: async (i: LibraryItem) => void rows.set(i.uuid, i),
 	putChapters: async () => {},
-	putArtwork: async () => {}
+	putArtwork: async () => {},
+	deleteItemDeep: async (id: string) => {
+		const gone = [...rows.values()].filter((r) => r.uuid === id || r.parentFolderUuid === id);
+		for (const r of gone) rows.delete(r.uuid);
+		return gone;
+	}
 }));
 const importStored = vi.fn(async (list: { key: string; name: string }[], folder: LibraryItem) => {
 	calls.push(`import:${list.map((l) => l.name).join(',')} into ${folder?.title ?? 'root'}`);
 	for (const l of list) stored.delete(l.key);
-	return { imported: [], duplicates: [], skipped: [] };
+	// Each file becomes a book under the folder, as the real import does.
+	const imported = list.map((l, i) => {
+		const row = {
+			uuid: `${folder?.uuid ?? 'root'}-${i}`,
+			title: l.name,
+			type: ItemType.BOOK,
+			parentFolderUuid: folder?.uuid ?? null,
+			relativePath: `${folder?.relativePath ?? ''}/${l.name}`
+		} as LibraryItem;
+		rows.set(row.uuid, row);
+		return row;
+	});
+	return { imported, duplicates: [], skipped: [] };
 });
 vi.mock('../library/import', () => ({ importStored }));
 vi.mock('../storage/files', () => ({
@@ -171,6 +191,31 @@ describe('downloading a server book', () => {
 		expect(importStored).not.toHaveBeenCalled();
 		expect(rows.size).toBe(0);
 		expect(stored.size).toBe(0);
+	});
+
+	it('skips a multi-file book already downloaded, instead of fetching every file again', async () => {
+		appFetch.mockImplementation(async () => audio());
+		await downloadBooks(server, [book('abs1', 'Dune')]);
+		appFetch.mockClear();
+		const again = await downloadBooks(server, [book('abs1', 'Dune')]);
+		expect(again.skipped).toBe(1);
+		expect(again.added).toHaveLength(0);
+		expect(appFetch).not.toHaveBeenCalled();
+	});
+
+	it('undoes a volume when not every file could be stored', async () => {
+		appFetch.mockImplementation(async () => audio());
+		importStored.mockImplementationOnce(async (list) => {
+			for (const l of list) stored.delete(l.key);
+			return { imported: [], duplicates: [], skipped: list.map((l) => l.name) };
+		});
+		const r = await downloadBooks(server, [book('abs1', 'Dune')]);
+		expect(r.failed).toEqual(['Dune']);
+		expect(r.added).toHaveLength(0);
+		expect(rows.size).toBe(0);
+		expect(links).toHaveLength(0);
+		// Registered with the server first, so removed there too.
+		expect(calls).toContain('delete:Dune');
 	});
 
 	it('refuses a zip without keeping it', async () => {

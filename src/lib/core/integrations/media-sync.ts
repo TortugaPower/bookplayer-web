@@ -17,9 +17,10 @@ import { uuid } from '../id';
 import { loadAccount } from '../auth/session';
 import { can } from '../auth/tier';
 import { enqueue } from '../sync/outbox';
-import { queueUploadMetadata } from '../sync/engine';
+import { queueDelete, queueUploadMetadata } from '../sync/engine';
 import * as repo from '../library/repository';
 import { importStored } from '../library/import';
+import { audioDelete } from '../library/audio';
 import { syntheticChapter } from '../library/metadata';
 import { appFetch } from '../net';
 import { isAudioFile, parentPath } from '../paths';
@@ -250,10 +251,10 @@ const isZip = (head: Uint8Array) => head[0] === 0x50 && head[1] === 0x4b;
  * a book of several gigabytes is never held in memory. Throws, leaving
  * nothing behind, when the server refuses or sends a zip.
  */
-async function downloadToStore(
-	req: { url: string; headers: Record<string, string> },
-	onBytes?: (bytes: number) => void
-): Promise<string> {
+async function downloadToStore(req: {
+	url: string;
+	headers: Record<string, string>;
+}): Promise<string> {
 	let res: Response;
 	try {
 		res = await appFetch(req.url, { headers: req.headers });
@@ -273,7 +274,6 @@ async function downloadToStore(
 		transform(chunk, controller) {
 			if (seen < head.length) head.set(chunk.subarray(0, head.length - seen), seen);
 			seen += chunk.byteLength;
-			onBytes?.(seen);
 			controller.enqueue(chunk);
 		}
 	});
@@ -287,6 +287,13 @@ async function downloadToStore(
 		throw err;
 	}
 	return key;
+}
+
+/** Remove a volume that didn't import whole, here and on the server, with its files. */
+async function undoVolume(volume: LibraryItem): Promise<void> {
+	const victims = await repo.deleteItemDeep(volume.uuid);
+	for (const v of victims) if (v.type === ItemType.BOOK) await audioDelete(v);
+	await queueDelete([volume]);
 }
 
 /** Download server books and import them as local files. */
@@ -319,7 +326,8 @@ export async function downloadBooks(
 			continue;
 		}
 		const parts = found?.files ?? [];
-		if (parts.length <= 1 && (await repo.getItemByPath(name))) {
+		// Already here: a single file is known by its name, a volume by its server link.
+		if (parts.length <= 1 ? await repo.getItemByPath(name) : await findLinked(c.kind, b.id)) {
 			result.skipped++;
 			continue;
 		}
@@ -333,11 +341,19 @@ export async function downloadBooks(
 				// Parent first: the server files the books under the volume's path.
 				await queueUploadMetadata(volume);
 				const names = volumeChildFileNames(parts.map((f) => f.name));
-				const imported = await importStored(
-					keys.map((key, n) => ({ key, name: names[n] })),
-					volume,
-					{ kind: 'here' }
-				);
+				// Every file or none: a volume missing one (storage full, say) is undone.
+				let complete = false;
+				try {
+					const imported = await importStored(
+						keys.map((key, n) => ({ key, name: names[n] })),
+						volume,
+						{ kind: 'here' }
+					);
+					complete = imported.imported.length === parts.length;
+				} finally {
+					if (!complete) await undoVolume(volume);
+				}
+				if (!complete) throw new Error('Not every file was stored');
 				const cover = await fetchCover(c, b);
 				if (cover) {
 					await repo.putArtwork(volume.uuid, cover);
@@ -351,7 +367,6 @@ export async function downloadBooks(
 					hostId: hostIdFor(c)
 				});
 				result.added.push((await repo.getItem(volume.uuid)) ?? volume);
-				result.skipped += imported.duplicates.length;
 			} else {
 				// Audiobookshelf's item download is a zip for a book stored in a folder: ask for its file.
 				const req = parts[0]

@@ -25,6 +25,11 @@ async function dirFor(
 	return [dir, name];
 }
 
+/** FileSystemFileHandle.move: in Chrome, Firefox and Safari's private file system, not yet in TypeScript's DOM types. */
+type MovableHandle = FileSystemFileHandle & {
+	move?: (dir: FileSystemDirectoryHandle, name: string) => Promise<void>;
+};
+
 async function readFile(relativePath: string): Promise<File | null> {
 	try {
 		const [dir, name] = await dirFor(relativePath, false);
@@ -88,6 +93,20 @@ export function createOpfsFiles(): FileStore {
 			}
 		},
 		move: async (from, to) => {
+			// A real move where the browser has one: copying a multi-GB download
+			// needs twice its size free until the copy ends.
+			try {
+				const [fromDir, fromName] = await dirFor(from, false);
+				const fh = (await fromDir.getFileHandle(fromName)) as MovableHandle;
+				if (typeof fh.move === 'function') {
+					const [toDir, toName] = await dirFor(to, true);
+					await deleteFile(to);
+					await fh.move(toDir, toName);
+					return;
+				}
+			} catch {
+				/* fall back to copying */
+			}
 			const f = await readFile(from);
 			if (!f) return;
 			await writeFile(to, f);
