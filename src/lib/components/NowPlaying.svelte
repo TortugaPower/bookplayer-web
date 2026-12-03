@@ -143,7 +143,8 @@
 	let chrome = $state(true);
 	let overChrome = false;
 	let idleTimer: ReturnType<typeof setTimeout> | undefined;
-	let fullscreenLeftAt = 0;
+	// Never, at first: 0 would be page load, so an Escape in the first half second did nothing.
+	let fullscreenLeftAt = -Infinity;
 	const IDLE_MS = 2500;
 	// iPhone has no element fullscreen; the panel already fills the window there.
 	const canFullscreen = typeof document !== 'undefined' && document.fullscreenEnabled;
