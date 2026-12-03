@@ -244,12 +244,13 @@ jobs:
         id: version
         run: |
           set -euo pipefail
-          IFS=. read -r major minor patch <<< "$(node -p "require('./package.json').version")"
-          if [ "$major" != 0 ]; then
-            echo "::error::The Store version mapping only covers 0.x (0.B.C becomes 1.B.C.0). Pick one for $major.x in desktop-release.yml."
+          v="$(node -p "require('./package.json').version")"
+          # Plain 0.B.C only: a pre-release (0.3.0-beta.1) has no four-number form.
+          if ! [[ "$v" =~ ^0\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "::error::The Store version mapping only covers plain 0.B.C versions (0.B.C becomes 1.B.C.0), not $v. Pick one in desktop-release.yml."
             exit 1
           fi
-          echo "version=1.$minor.$patch.0" >> "$GITHUB_OUTPUT"
+          echo "version=1.${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.0" >> "$GITHUB_OUTPUT"
 
       - name: Pack
         env:
