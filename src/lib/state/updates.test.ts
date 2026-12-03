@@ -7,9 +7,11 @@ const pause = vi.fn(async () => {});
 vi.mock('@tauri-apps/plugin-updater', () => ({ check }));
 vi.mock('@tauri-apps/plugin-process', () => ({ relaunch }));
 vi.mock('@tauri-apps/api/app', () => ({ getVersion: async () => '0.1.2' }));
+const invoke = vi.fn<(cmd: string) => Promise<unknown>>(async () => false);
+vi.mock('@tauri-apps/api/core', () => ({ invoke }));
 vi.mock('$lib/core/player/engine', () => ({ player: { pause } }));
 
-const { updates } = await import('./updates.svelte');
+const { updates, FIRST_CHECK_MS, CHECK_EVERY_MS } = await import('./updates.svelte');
 
 /** An update whose download reports 100 bytes in two chunks. */
 function fakeUpdate(version = '0.2.0') {
@@ -34,6 +36,7 @@ beforeEach(() => {
 	updates.progress = null;
 	updates.error = null;
 	updates.dismissed = false;
+	updates.store = false;
 });
 afterEach(() => {
 	vi.unstubAllGlobals();
@@ -153,6 +156,22 @@ describe('updates', () => {
 		check.mockResolvedValue(null);
 		await updates.check();
 		expect(updates.phase).toBe('current');
+	});
+
+	it('leaves a Microsoft Store install to the Store', async () => {
+		vi.useFakeTimers();
+		try {
+			invoke.mockResolvedValueOnce(true);
+			updates.start();
+			await vi.advanceTimersByTimeAsync(FIRST_CHECK_MS + CHECK_EVERY_MS);
+			expect(invoke).toHaveBeenCalledWith('installed_from_store');
+			expect(updates.store).toBe(true);
+			await updates.check();
+			expect(check).not.toHaveBeenCalled();
+			expect(updates.phase).toBe('idle');
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('does nothing on the web', async () => {

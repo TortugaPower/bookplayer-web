@@ -244,7 +244,9 @@
 		<div class="card group">
 			<div class="row">
 				<span>{m.settings_version({ version: updates.current ?? '…' })}</span>
-				{#if updates.phase === 'ready' || updates.phase === 'installing'}
+				{#if updates.store}
+					<!-- The Microsoft Store installs updates itself. -->
+				{:else if updates.phase === 'ready' || updates.phase === 'installing'}
 					<button
 						type="button"
 						class="btn primary"
