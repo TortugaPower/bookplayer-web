@@ -53,7 +53,7 @@ const importStored = vi.fn(async (list: { key: string; name: string }[], folder:
 		rows.set(row.uuid, row);
 		return row;
 	});
-	return { imported, duplicates: [], skipped: [] };
+	return { imported, duplicates: [] as string[], skipped: [] as string[] };
 });
 vi.mock('../library/import', () => ({ importStored }));
 vi.mock('../storage/files', () => ({
@@ -64,7 +64,8 @@ vi.mock('../storage/files', () => ({
 			stored.set(key, n);
 			return n;
 		},
-		delete: async (key: string) => void stored.delete(key)
+		delete: async (key: string) => void stored.delete(key),
+		deleteTree: async (dir: string) => void calls.push(`clear:${dir}`)
 	})
 }));
 const appFetch = vi.fn();
@@ -109,7 +110,8 @@ vi.mock('./servers', () => ({
 	serverForResource: async () => ({ id: 's1', kind: 'audiobookshelf' })
 }));
 
-const { downloadBooks, streamBooks, streamSourceFor } = await import('./media-sync');
+const { clearStaleDownloads, downloadBooks, streamBooks, streamSourceFor } =
+	await import('./media-sync');
 
 const server = { id: 's1', kind: 'audiobookshelf' } as never;
 const book = (id: string, title: string) =>
@@ -226,5 +228,23 @@ describe('downloading a server book', () => {
 		const r = await downloadBooks(server, [book('j1', 'Dune')]);
 		expect(r.failed).toEqual(['Dune (several files)']);
 		expect(stored.size).toBe(0);
+	});
+});
+
+describe('downloads an interrupted session left behind', () => {
+	it('are cleared, but never while a download is running', async () => {
+		await clearStaleDownloads();
+		expect(calls).toEqual(['clear:downloads']);
+
+		// A download in progress (here or in another tab) holds the lock.
+		calls.length = 0;
+		let finish!: (r: Response) => void;
+		appFetch.mockImplementation(() => new Promise<Response>((r) => (finish = r)));
+		const running = downloadBooks(server, [book('j1', 'Dune')]);
+		await vi.waitFor(() => expect(appFetch).toHaveBeenCalled());
+		await clearStaleDownloads();
+		expect(calls).not.toContain('clear:downloads');
+		finish(audio());
+		await running;
 	});
 });

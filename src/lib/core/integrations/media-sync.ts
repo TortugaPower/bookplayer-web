@@ -296,8 +296,36 @@ async function undoVolume(volume: LibraryItem): Promise<void> {
 	await queueDelete([volume]);
 }
 
+/**
+ * Held (shared) while downloads run in any tab or window, so clearing what an
+ * interrupted download left behind never removes one still running.
+ */
+const DOWNLOADS_LOCK = 'bookplayer-server-downloads';
+const locks = (): LockManager | undefined =>
+	typeof navigator === 'undefined' ? undefined : navigator.locks;
+
+/**
+ * Delete downloads a closed tab or app left half-done under `downloads/`:
+ * nothing in the library points at them. Skipped while any download runs.
+ */
+export async function clearStaleDownloads(): Promise<void> {
+	await locks()?.request(DOWNLOADS_LOCK, { ifAvailable: true }, async (lock) => {
+		if (lock) await (await getFiles()).deleteTree('downloads');
+	});
+}
+
 /** Download server books and import them as local files. */
 export async function downloadBooks(
+	c: Connection,
+	books: ServerBook[],
+	onProgress?: (done: number, total: number) => void
+): Promise<ServerImportResult> {
+	const l = locks();
+	if (!l) return download(c, books, onProgress);
+	return l.request(DOWNLOADS_LOCK, { mode: 'shared' }, () => download(c, books, onProgress));
+}
+
+async function download(
 	c: Connection,
 	books: ServerBook[],
 	onProgress?: (done: number, total: number) => void
