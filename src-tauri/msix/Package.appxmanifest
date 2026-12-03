@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Microsoft Store package, built by desktop-release.yml with `winapp pack`.
+  The __PLACEHOLDERS__ are filled in at build time:
+    __MSIX_IDENTITY_NAME__, __MSIX_PUBLISHER__, __MSIX_PUBLISHER_DISPLAY_NAME__
+      from the repository variables of the same names. They are the values on your app's
+      Partner Center page (Product identity) and must match them exactly, so a fork packs
+      under its own Store account, never BookPlayer's.
+    __MSIX_VERSION__
+      from package.json: 0.2.3 becomes 1.2.3.0, since the Store needs a first part above 0
+      and keeps the last part for itself.
+  Assets\ is filled from src-tauri/icons, which Tauri already generates at these sizes.
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap rescap">
+
+  <Identity
+    Name="__MSIX_IDENTITY_NAME__"
+    Publisher="__MSIX_PUBLISHER__"
+    Version="__MSIX_VERSION__"
+    ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>BookPlayer</DisplayName>
+    <PublisherDisplayName>__MSIX_PUBLISHER_DISPLAY_NAME__</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+
+  <!-- Windows 10 1809 and later: the oldest Windows that ships WebView2. -->
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+
+  <Applications>
+    <Application Id="BookPlayer" Executable="BookPlayer.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="BookPlayer"
+        Description="Listen to your audiobooks"
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:DefaultTile Square71x71Logo="Assets\Square71x71Logo.png" Square310x310Logo="Assets\Square310x310Logo.png" />
+      </uap:VisualElements>
+      <Extensions>
+        <!-- Desktop sign-in returns through bookplayer:// links. The NSIS build registers the
+             scheme at runtime; a packaged app can't, so the package declares it. -->
+        <uap:Extension Category="windows.protocol">
+          <uap:Protocol Name="bookplayer">
+            <uap:DisplayName>BookPlayer</uap:DisplayName>
+          </uap:Protocol>
+        </uap:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <Capability Name="internetClient" />
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

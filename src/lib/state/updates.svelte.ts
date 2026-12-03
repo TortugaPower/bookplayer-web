@@ -2,7 +2,8 @@
  * Desktop app updates. The app checks a signed manifest (plugins.updater in
  * tauri.conf.json), downloads a newer version in the background, then waits:
  * it installs only when the user says so, never in the middle of a book.
- * On the web there is nothing to update, so none of this runs.
+ * On the web there is nothing to update, so none of this runs, and a
+ * Microsoft Store install is updated by the Store.
  */
 import type { Update } from '@tauri-apps/plugin-updater';
 import { isTauri } from '$lib/core/platform';
@@ -26,6 +27,8 @@ class UpdatesState {
 	error = $state<string | null>(null);
 	/** "Later" hides the prompt until a newer version is downloaded. */
 	dismissed = $state(false);
+	/** Installed from the Microsoft Store, which updates the app itself. */
+	store = $state(false);
 
 	#update: Update | null = null;
 	#started = false;
@@ -41,9 +44,22 @@ class UpdatesState {
 				this.current = await getVersion();
 			})
 			.catch((err) => console.warn('Reading the app version failed', err));
-		if (!auto) return;
-		setTimeout(() => void this.check(), FIRST_CHECK_MS);
-		setInterval(() => void this.check(), CHECK_EVERY_MS);
+		void this.#detectStore().then((store) => {
+			if (store || !auto) return;
+			setTimeout(() => void this.check(), FIRST_CHECK_MS);
+			setInterval(() => void this.check(), CHECK_EVERY_MS);
+		});
+	}
+
+	/** The shell knows whether it runs from a Store package; an older shell can't say, so no. */
+	async #detectStore(): Promise<boolean> {
+		try {
+			const { invoke } = await import('@tauri-apps/api/core');
+			this.store = await invoke<boolean>('installed_from_store');
+		} catch (err) {
+			console.warn('Reading how the app was installed failed', err);
+		}
+		return this.store;
 	}
 
 	/**
@@ -51,7 +67,7 @@ class UpdatesState {
 	 * keep looking: a later release replaces it without hiding the prompt.
 	 */
 	async check() {
-		if (!isTauri()) return;
+		if (!isTauri() || this.store) return;
 		if (this.phase === 'ready') return this.#checkBehind();
 		if (['checking', 'downloading', 'installing'].includes(this.phase)) return;
 		this.phase = 'checking';
