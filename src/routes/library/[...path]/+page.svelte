@@ -69,6 +69,14 @@
 	let dragging = $state(false);
 	let filter = $state<'all' | 'finished' | 'unfinished'>('all');
 	let searching = $state(false);
+	let searchButton = $state<HTMLButtonElement>();
+	/** Close search and give focus back to its button, not to the top of the page. */
+	async function closeSearch() {
+		query = '';
+		searching = false;
+		await tick();
+		searchButton?.focus();
+	}
 	let searchInput = $state<HTMLInputElement>();
 	let selecting = $state(false);
 	/**
@@ -463,15 +471,22 @@
 								if (!query.trim()) searching = false;
 							}}
 							onkeydown={(e) => {
-								if (e.key === 'Escape') {
-									query = '';
-									searching = false;
-								}
+								if (e.key === 'Escape') void closeSearch();
 							}}
 						/>
 					</label>
+					<!-- Phone only: the field takes the row, so this closes it like iOS. Pressing it
+					     keeps focus in the field: an empty field closes search on blur, which would
+					     take Cancel away before its click and let the tap land on what comes back. -->
+					<button
+						type="button"
+						class="cancel"
+						onmousedown={(e) => e.preventDefault()}
+						onclick={closeSearch}>{m.common_cancel()}</button
+					>
 				{:else}
 					<button
+						bind:this={searchButton}
 						type="button"
 						class="plain"
 						onclick={async () => {
@@ -750,6 +765,54 @@
 	.search input:focus {
 		outline: none;
 		box-shadow: none;
+	}
+	/* On a phone the toolbar can't fit one row: two deliberate rows instead of a
+	   ragged wrap. Filters share the first row; search starts the second and
+	   the buttons sit at its end. */
+	@media (max-width: 600px) {
+		.toolbar:not(.selection) {
+			flex-direction: column;
+			align-items: stretch;
+		}
+		.toolbar:not(.selection) .chips {
+			flex-wrap: nowrap;
+			gap: 8px;
+		}
+		.toolbar:not(.selection) .chips .chip {
+			flex: 1;
+			min-width: 0;
+		}
+		.toolbar:not(.selection) .tools {
+			flex-wrap: nowrap;
+			gap: 8px;
+		}
+		.tools > .plain,
+		.tools > .search {
+			margin-right: auto;
+		}
+		/* While searching, the field and Cancel take the row in place of the buttons. */
+		.tools:has(> .search) > :not(.search, .cancel) {
+			display: none;
+		}
+		.tools > .search {
+			flex: 1;
+			min-width: 0;
+		}
+		.tools > .cancel {
+			display: block;
+		}
+		.search input {
+			min-width: 0;
+			width: 100%;
+		}
+	}
+	.cancel {
+		display: none;
+		flex: none;
+		padding: 0 4px;
+		height: var(--control-h);
+		color: var(--accent);
+		font: var(--text-h4);
 	}
 	.sync {
 		position: relative;

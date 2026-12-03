@@ -143,7 +143,8 @@
 	let chrome = $state(true);
 	let overChrome = false;
 	let idleTimer: ReturnType<typeof setTimeout> | undefined;
-	let fullscreenLeftAt = 0;
+	// Never, at first: 0 would be page load, so an Escape in the first half second did nothing.
+	let fullscreenLeftAt = -Infinity;
 	const IDLE_MS = 2500;
 	// iPhone has no element fullscreen; the panel already fills the window there.
 	const canFullscreen = typeof document !== 'undefined' && document.fullscreenEnabled;
@@ -477,7 +478,7 @@
 														size={18}
 													/>{:else}{ch.index + 1}{/if}
 											</span>
-											<span class="name">{ch.title}</span>
+											<span class="name clamp" title={ch.title}>{ch.title}</span>
 											<span class="dur muted"
 												>{m.detail_duration({ duration: formatDuration(ch.duration) })}</span
 											>
@@ -948,10 +949,13 @@
 		margin: 0;
 		min-height: 1lh;
 	}
+	/* Shrinks to 40px on a narrow phone so the five fit the card, staying square. */
 	.square {
-		flex: none;
+		flex: 0 1 56px;
+		min-width: 40px;
 		width: 56px;
-		height: 56px;
+		aspect-ratio: 1;
+		align-self: center;
 		border-radius: 12px;
 		border: 1px solid var(--border);
 		background: var(--bg-elev);
@@ -984,15 +988,17 @@
 	}
 	.left {
 		display: flex;
-		gap: 12px;
+		gap: clamp(6px, 3vw, 12px);
+		min-width: 0;
 	}
 	.square:disabled {
 		opacity: 0.5;
 		cursor: default;
 	}
-	/* The slider gives up width before the row wraps. */
+	/* Beside the buttons when there's room for a usable slider, else on its
+	   own line: shrinking to nothing put it under the last button. */
 	.volume {
-		flex: 1 1 0;
+		flex: 1 1 120px;
 		min-width: 0;
 		display: flex;
 		align-items: center;
@@ -1082,6 +1088,15 @@
 		place-items: center;
 		justify-items: start;
 	}
+	/* A long chapter name stops at two lines; hovering shows all of it. */
+	.name.clamp {
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		line-clamp: 2;
+		overflow: hidden;
+		overflow-wrap: anywhere;
+	}
 	.current .num,
 	.current .name {
 		color: var(--accent-2);
@@ -1118,9 +1133,9 @@
 			margin: 0 12px 20px;
 		}
 		/* Four buttons fill the row; the volume takes its own line below. */
+		/* The height follows the width (aspect-ratio above). */
 		.tools .square {
 			width: 48px;
-			height: 48px;
 		}
 		.tools .left {
 			gap: 10px;

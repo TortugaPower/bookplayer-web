@@ -111,11 +111,17 @@
 		align-items: center;
 		gap: 22px;
 	}
+	/* 30px apart where there's room (344px wide), closer on a narrow card: a
+	   fixed gap overflowed a phone's card and squeezed play into an oval. */
 	.controls.large {
-		gap: 30px;
-		margin: 8px 0 12px;
+		gap: 0;
+		justify-content: space-between;
+		width: 100%;
+		max-width: 344px;
+		margin: 8px auto 12px;
 	}
 	.ctl {
+		flex: none;
 		color: var(--secondary);
 		display: grid;
 		place-items: center;
