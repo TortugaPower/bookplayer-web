@@ -786,4 +786,10 @@ test('closing search gives focus back to its button', async ({ page }) => {
 	await page.getByLabel('Search', { exact: true }).fill('dune');
 	await page.getByRole('button', { name: 'Cancel' }).click();
 	await expect(search).toBeFocused();
+
+	// With nothing typed too: the empty field closing on blur must not swallow the press.
+	await search.click();
+	await expect(page.getByLabel('Search', { exact: true })).toBeFocused();
+	await page.getByRole('button', { name: 'Cancel' }).click();
+	await expect(search).toBeFocused();
 });

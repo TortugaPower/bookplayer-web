@@ -444,8 +444,15 @@
 							}}
 						/>
 					</label>
-					<!-- Phone only: the field takes the row, so this closes it like iOS. -->
-					<button type="button" class="cancel" onclick={closeSearch}>{m.common_cancel()}</button>
+					<!-- Phone only: the field takes the row, so this closes it like iOS. Pressing it
+					     keeps focus in the field: an empty field closes search on blur, which would
+					     take Cancel away before its click and let the tap land on what comes back. -->
+					<button
+						type="button"
+						class="cancel"
+						onmousedown={(e) => e.preventDefault()}
+						onclick={closeSearch}>{m.common_cancel()}</button
+					>
 				{:else}
 					<button
 						bind:this={searchButton}

@@ -154,7 +154,7 @@
 				<Artwork item={s.item} size={phone.current ? 48 : 80} />
 				<div class="info">
 					<div class="title">{s.item.title}</div>
-					<div class="sub" aria-live="polite">
+					<div class="sub">
 						{phone.current ? (chapter?.title ?? s.item.author ?? '') : (s.item.author ?? '')}
 					</div>
 				</div>

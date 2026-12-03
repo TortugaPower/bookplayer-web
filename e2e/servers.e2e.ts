@@ -420,4 +420,8 @@ test('on a phone the server breadcrumb and toolbar fit the screen', async ({ pag
 	await page.getByLabel('Search this library').fill('dune');
 	await page.keyboard.press('Escape');
 	await expect(search).toBeFocused();
+	// With nothing typed, Cancel still gets its press.
+	await search.click();
+	await page.getByRole('button', { name: 'Cancel' }).click();
+	await expect(search).toBeFocused();
 });
