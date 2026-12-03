@@ -7,7 +7,7 @@ const pause = vi.fn(async () => {});
 vi.mock('@tauri-apps/plugin-updater', () => ({ check }));
 vi.mock('@tauri-apps/plugin-process', () => ({ relaunch }));
 vi.mock('@tauri-apps/api/app', () => ({ getVersion: async () => '0.1.2' }));
-const invoke = vi.fn(async (_cmd: string): Promise<unknown> => false);
+const invoke = vi.fn<(cmd: string) => Promise<unknown>>(async () => false);
 vi.mock('@tauri-apps/api/core', () => ({ invoke }));
 vi.mock('$lib/core/player/engine', () => ({ player: { pause } }));
 
