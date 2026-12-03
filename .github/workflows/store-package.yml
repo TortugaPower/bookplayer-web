@@ -55,6 +55,7 @@ jobs:
         # only helps while that version hasn't been submitted.
         id: version
         env:
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
@@ -63,11 +64,21 @@ jobs:
             echo "::error::The Store version mapping only covers plain v0.B.C tags (0.B.C becomes 1.B.C.0), not $TAG. Pick one in store-package.yml."
             exit 1
           fi
-          echo "version=1.${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.0" >> "$GITHUB_OUTPUT"
+          store="1.${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.0"
+          # The tag must name the version it was built as: publish checks this too, but this job
+          # doesn't wait for publish, and a run by hand has main checked out, not the tag.
+          pkg="$(gh api "repos/$GITHUB_REPOSITORY/contents/package.json?ref=refs/tags/$TAG" \
+            -H 'Accept: application/vnd.github.raw+json' | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).version')"
+          if [ "v$pkg" != "$TAG" ]; then
+            echo "::error::$TAG has package.json version $pkg: that exe isn't $TAG."
+            exit 1
+          fi
+          echo "version=$store" >> "$GITHUB_OUTPUT"
 
       - name: Release run
-        # By hand: the newest release run for the tag that still has its exe. Called from the
-        # release: this run, so the id stays empty.
+        # By hand: the run desktop-release.yml made when the tag was pushed, found by the tag's
+        # commit, never by a branch name that a fork or another workflow could share. Its exe is
+        # what the Store will sign. Called from the release: this run, so the id stays empty.
         if: github.event_name == 'workflow_dispatch'
         id: run
         env:
@@ -75,13 +86,21 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          id="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=msix-input&per_page=100" \
-            --jq '[.artifacts[] | select(.workflow_run.head_branch == $ENV.TAG and (.expired | not))][0].workflow_run.id // empty')"
+          repo="repos/$GITHUB_REPOSITORY"
+          sha="$(gh api "$repo/commits/refs/tags/$TAG" --jq .sha)"
+          id="$(gh api "$repo/actions/workflows/desktop-release.yml/runs?event=push&head_sha=$sha&per_page=20" \
+            --jq '[.workflow_runs[] | select(.head_branch == $ENV.TAG)][0].id // empty')"
           if [ -z "$id" ]; then
-            echo "::error::No Windows build for $TAG: its release run didn't build one, or it expired (kept 90 days). Release a new version instead."
+            echo "::error::No release run for $TAG ($sha)."
             exit 1
           fi
-          echo "Packing the exe from release run $id"
+          left="$(gh api "$repo/actions/runs/$id/artifacts?name=msix-input" \
+            --jq '[.artifacts[] | select(.expired | not)] | length')"
+          if [ "$left" = 0 ]; then
+            echo "::error::Release run $id for $TAG has no Windows build: it didn't get that far, or the build expired (kept 90 days). Release a new version instead."
+            exit 1
+          fi
+          echo "Packing the exe from release run $id ($TAG, $sha)"
           echo "id=$id" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
