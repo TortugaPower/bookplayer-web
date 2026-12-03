@@ -264,7 +264,7 @@ jobs:
           set -euo pipefail
           mkdir -p msix/Assets out
           cp msix-input/bookplayer.exe msix/BookPlayer.exe
-          for f in StoreLogo Square44x44Logo Square71x71Logo Square150x150Logo Square310x310Logo; do
+          for f in StoreLogo Square44x44Logo Square71x71Logo Square150x150Logo; do
             cp "src-tauri/icons/$f.png" msix/Assets/
           done
           # Fill each __NAME__ from the variable of that name, XML-escaped. A missing variable
@@ -273,7 +273,8 @@ jobs:
             const fs = require("fs");
             const esc = (v) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
             const out = fs.readFileSync(process.argv[1], "utf8").replace(/__(MSIX_[A-Z_]+)__/g, (_, k) => {
-              const v = process.env[k];
+              // Trimmed: a value pasted into the variable form can bring a stray space along.
+              const v = (process.env[k] ?? "").trim();
               if (!v) { console.error(`::error::Set the ${k} repository variable (Partner Center, Product identity)`); process.exit(1); }
               return esc(v);
             });
