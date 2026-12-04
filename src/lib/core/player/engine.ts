@@ -5,8 +5,8 @@
  * `onChange` and renders `state`.
  */
 import { getSettings, updateSettings } from '../settings';
-import { ItemType, type Bookmark, type LibraryItem } from '../types';
-import { isVideoFile } from '../paths';
+import { ItemType, type Bookmark, type Chapter, type LibraryItem } from '../types';
+import { extension, isVideoFile } from '../paths';
 import { clamp } from '../time';
 import * as repo from '../library/repository';
 import { getFiles } from '../storage/files';
@@ -346,12 +346,41 @@ export class PlayerEngine {
 		}
 	}
 
+	/** Files read this session: a failed read or a fallback's second look isn't repeated. */
+	private reread = new Set<string>();
+
+	/**
+	 * Earlier versions stored the one-chapter fallback for every cloud book (the
+	 * remote reader sent a HEAD, which a GET-signed link refuses) and for every
+	 * MP4 (music-metadata skipped its chapters). Such a file gets one more read
+	 * per session: for a file that really has no chapters, a few ranged reads of
+	 * its index. A stored MP3 read its ID3 chapters fine, and rereading one walks
+	 * the whole file, so it's left alone.
+	 */
+	private mayBeUnread(file: LibraryItem, chapters: Chapter[]): boolean {
+		const mp4 = ['m4b', 'm4a', 'mp4'].includes(extension(file.relativePath));
+		return (
+			(!file.hasLocalFile || mp4) &&
+			!this.reread.has(file.uuid) &&
+			chapters.length === 1 &&
+			chapters[0].start === 0 &&
+			chapters[0].title === file.title
+		);
+	}
+
 	private async chaptersFor(file: LibraryItem) {
 		let chapters = await repo.chaptersOf(file.uuid);
-		if (chapters.length > 0) return chapters;
-		// Nothing stored: parse once. Local from the blob, remote over Range.
+		if (chapters.length > 0 && !this.mayBeUnread(file, chapters)) return chapters;
+		// Read already this session and nothing stored: it failed (a server that hides
+		// Content-Range, say). Don't hold up every load on it; next session tries again.
+		if (chapters.length === 0 && this.reread.has(file.uuid))
+			return [syntheticChapter(file.uuid, file.title, file.duration)];
+		this.reread.add(file.uuid);
+		// Nothing stored, or a fallback worth a second look: parse. Local from the blob,
+		// remote over Range.
+		let local: Awaited<ReturnType<typeof audioOpen>> = null;
 		try {
-			const local = await audioOpen(file);
+			local = await audioOpen(file);
 			if (local) {
 				const { parseStored } = await import('../library/metadata');
 				const meta = await parseStored(local);
@@ -364,13 +393,21 @@ export class PlayerEngine {
 				const server = await streamSourceFor(file);
 				const url = server.kind === 'url' ? server.url : await freshRemoteURL(file);
 				const meta = url ? await parseRemote(url, file.duration) : null;
+				// Unread (offline, a refused link): play with one chapter for now, but don't
+				// store it, so the next load reads the real ones.
+				if (!meta) return [syntheticChapter(file.uuid, file.title, file.duration)];
+				// The read brought the embedded cover along: keep it when the server has none.
+				if (meta.artwork && !file.artworkURL && !(await repo.getArtwork(file.uuid)))
+					await repo.putArtwork(file.uuid, meta.artwork);
 				chapters =
-					meta && meta.chapters.length > 1
+					meta.chapters.length > 1
 						? meta.chapters.map((c) => ({ ...c, bookUuid: file.uuid }))
 						: [syntheticChapter(file.uuid, file.title, file.duration)];
 			}
 		} catch {
 			chapters = [syntheticChapter(file.uuid, file.title, file.duration)];
+			// A file here that can't be parsed won't parse next time either; a remote one may.
+			if (!local) return chapters;
 		}
 		await repo.putChapters(file.uuid, chapters);
 		return chapters;
