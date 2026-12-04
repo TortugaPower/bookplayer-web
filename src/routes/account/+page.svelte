@@ -1,10 +1,14 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
+	import { page } from '$app/state';
 	import { authApi } from '$lib/core/api/auth';
 	import { ApiError } from '$lib/core/api/client';
 	import { auth } from '$lib/core/auth/service';
 	import { addPasskeyToAccount } from '$lib/core/auth/passkey';
+	import { addPasskeyInBrowser } from '$lib/core/auth/desktop';
+	import { ADD_PASSKEY_PARAM } from '$lib/core/auth/handoff';
 	import { session } from '$lib/state/session.svelte';
 	import { player } from '$lib/state/player.svelte';
 	import { toast } from '$lib/components/toast.svelte';
@@ -13,7 +17,7 @@
 	import Sheet from '$lib/components/Sheet.svelte';
 	import { can, currentSubscription, type Entitlement } from '$lib/core/auth/tier';
 	import { isWebPurchase, storePageOf } from '$lib/core/billing/revenuecat';
-	import { openExternal } from '$lib/core/platform';
+	import { isTauri, openExternal } from '$lib/core/platform';
 	import { Tier } from '$lib/core/types';
 	import { openUpgrade } from '$lib/state/upgrade.svelte';
 
@@ -42,28 +46,91 @@
 		await run?.();
 	}
 
-	async function load() {
+	/** `keepOnError`: a refresh that fails leaves the list as it is. */
+	async function load(keepOnError = false) {
 		if (!session.signedIn) return;
 		try {
 			passkeys = await authApi.listPasskeys();
 		} catch {
-			passkeys = [];
+			if (!keepOnError) passkeys = [];
 		}
 	}
 	$effect(() => {
 		void load();
 	});
 
-	async function addPasskey() {
+	/** The desktop app adds passkeys in the browser (it can't hold one for the web app's origin). */
+	const desktopApp = isTauri();
+	/** In the browser, opened by the desktop app's Add. */
+	let fromDesktop = false;
+	/** Desktop: Add sent someone to the browser, so a return to the app may bring a new passkey. */
+	let addingInBrowser = false;
+	let passkeysHeading = $state<HTMLElement>();
+	let addButton = $state<HTMLButtonElement>();
+
+	// Desktop: back from adding one in the browser, show it.
+	$effect(() => {
+		if (!desktopApp) return;
+		const refresh = () => {
+			if (addingInBrowser) void load(true);
+		};
+		window.addEventListener('focus', refresh);
+		return () => window.removeEventListener('focus', refresh);
+	});
+
+	// In the browser, sent by the desktop app: bring the passkeys up and start adding
+	// one, for the account the app is signed in to.
+	let askedHandled = false;
+	$effect(() => {
+		const wanted = page.url.searchParams.get(ADD_PASSKEY_PARAM);
+		const account = session.account;
+		if (askedHandled || desktopApp || !wanted || !account) return;
+		askedHandled = true;
+		// Off the URL, so a reload doesn't start it again.
+		void goto(resolve('/account'), { replaceState: true, keepFocus: true, noScroll: true });
+		void tick().then(() => {
+			passkeysHeading?.scrollIntoView({ block: 'center' });
+			addButton?.focus();
+			if (wanted === account.id) {
+				fromDesktop = true;
+				void addPasskey(true);
+			} else toast.show(m.account_passkey_other_account(), 'error', { ms: 8000 });
+		});
+	});
+
+	/** `auto`: started by the page, not a click. */
+	async function addPasskey(auto = false) {
 		if (!session.account) return;
+		if (desktopApp) {
+			try {
+				await addPasskeyInBrowser(session.account.id);
+				addingInBrowser = true;
+				toast.show(m.account_passkey_in_browser());
+			} catch (err) {
+				toast.show(
+					m.common_error({ message: err instanceof Error ? err.message : String(err) }),
+					'error'
+				);
+			}
+			return;
+		}
 		busy = true;
 		try {
 			await addPasskeyToAccount(session.account.email);
 			await load();
+			if (fromDesktop) toast.show(m.account_passkey_added_desktop(), 'info', { ms: 6000 });
 		} catch (err) {
 			// excludeCredentials matched: this authenticator already holds a passkey for the account
 			if (err instanceof DOMException && err.name === 'InvalidStateError') {
 				toast.show(m.account_passkey_exists(), 'error');
+				return;
+			}
+			// Started by the page: a browser that wants a click first, or a cancel. The Add
+			// button is the way on: focused again once enabled, as disabling it moved focus off.
+			if (auto && err instanceof DOMException && err.name === 'NotAllowedError') {
+				busy = false;
+				await tick();
+				addButton?.focus();
 				return;
 			}
 			toast.show(
@@ -319,7 +386,7 @@
 		</div>
 		<p class="hint">{planHint}</p>
 
-		<h2>{m.account_passkeys()}</h2>
+		<h2 bind:this={passkeysHeading}>{m.account_passkeys()}</h2>
 		<div class="card group">
 			{#each passkeys as p (p.id_passkey)}
 				<div class="row">
@@ -341,8 +408,12 @@
 			{/each}
 			<div class="row">
 				<span>{m.account_passkey_add()}</span>
-				<button type="button" class="btn primary" onclick={addPasskey} disabled={busy}
-					>{m.account_passkey_add_button()}</button
+				<button
+					type="button"
+					class="btn primary"
+					bind:this={addButton}
+					onclick={() => addPasskey()}
+					disabled={busy}>{m.account_passkey_add_button()}</button
 				>
 			</div>
 		</div>

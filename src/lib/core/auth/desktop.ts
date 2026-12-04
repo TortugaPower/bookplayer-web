@@ -9,6 +9,7 @@ import {
 	newHandoffState,
 	parseHandoffUrl,
 	takeHandoffNext,
+	webAddPasskeyUrl,
 	webLoginUrl,
 	type HandoffPayload
 } from './handoff';
@@ -20,6 +21,13 @@ export async function startBrowserSignIn(next: string | null = null): Promise<vo
 	if (!browserSignInConfigured) throw new Error('PUBLIC_WEB_APP_URL is not set');
 	const { openUrl } = await import('@tauri-apps/plugin-opener');
 	await openUrl(webLoginUrl(PUBLIC_WEB_APP_URL, newHandoffState(next)));
+}
+
+/** Add a passkey in the browser, on the web account page, for the account this app uses. */
+export async function addPasskeyInBrowser(accountId: string): Promise<void> {
+	if (!browserSignInConfigured) throw new Error('PUBLIC_WEB_APP_URL is not set');
+	const { openUrl } = await import('@tauri-apps/plugin-opener');
+	await openUrl(webAddPasskeyUrl(PUBLIC_WEB_APP_URL, accountId));
 }
 
 /**
