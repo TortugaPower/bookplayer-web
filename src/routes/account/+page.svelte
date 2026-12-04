@@ -46,12 +46,13 @@
 		await run?.();
 	}
 
-	async function load() {
+	/** `keepOnError`: a refresh that fails leaves the list as it is. */
+	async function load(keepOnError = false) {
 		if (!session.signedIn) return;
 		try {
 			passkeys = await authApi.listPasskeys();
 		} catch {
-			passkeys = [];
+			if (!keepOnError) passkeys = [];
 		}
 	}
 	$effect(() => {
@@ -62,13 +63,17 @@
 	const desktopApp = isTauri();
 	/** In the browser, opened by the desktop app's Add. */
 	let fromDesktop = false;
+	/** Desktop: Add sent someone to the browser, so a return to the app may bring a new passkey. */
+	let addingInBrowser = false;
 	let passkeysHeading = $state<HTMLElement>();
 	let addButton = $state<HTMLButtonElement>();
 
 	// Desktop: back from adding one in the browser, show it.
 	$effect(() => {
 		if (!desktopApp) return;
-		const refresh = () => void load();
+		const refresh = () => {
+			if (addingInBrowser) void load(true);
+		};
 		window.addEventListener('focus', refresh);
 		return () => window.removeEventListener('focus', refresh);
 	});
@@ -81,14 +86,15 @@
 		const account = session.account;
 		if (askedHandled || desktopApp || !wanted || !account) return;
 		askedHandled = true;
-		fromDesktop = true;
 		// Off the URL, so a reload doesn't start it again.
 		void goto(resolve('/account'), { replaceState: true, keepFocus: true, noScroll: true });
 		void tick().then(() => {
 			passkeysHeading?.scrollIntoView({ block: 'center' });
 			addButton?.focus();
-			if (wanted === account.id) void addPasskey(true);
-			else toast.show(m.account_passkey_other_account(), 'error', { ms: 8000 });
+			if (wanted === account.id) {
+				fromDesktop = true;
+				void addPasskey(true);
+			} else toast.show(m.account_passkey_other_account(), 'error', { ms: 8000 });
 		});
 	});
 
@@ -98,6 +104,7 @@
 		if (desktopApp) {
 			try {
 				await addPasskeyInBrowser(session.account.id);
+				addingInBrowser = true;
 				toast.show(m.account_passkey_in_browser());
 			} catch (err) {
 				toast.show(
@@ -118,9 +125,14 @@
 				toast.show(m.account_passkey_exists(), 'error');
 				return;
 			}
-			// Started by the page: a browser that wants a click first, or a cancel. The
-			// focused Add button is the way on.
-			if (auto && err instanceof DOMException && err.name === 'NotAllowedError') return;
+			// Started by the page: a browser that wants a click first, or a cancel. The Add
+			// button is the way on: focused again once enabled, as disabling it moved focus off.
+			if (auto && err instanceof DOMException && err.name === 'NotAllowedError') {
+				busy = false;
+				await tick();
+				addButton?.focus();
+				return;
+			}
 			toast.show(
 				m.common_error({ message: err instanceof Error ? err.message : String(err) }),
 				'error'
