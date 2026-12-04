@@ -123,11 +123,11 @@ jobs:
           MSIX_DISPLAY_NAME: ${{ vars.MSIX_DISPLAY_NAME }}
         run: |
           set -euo pipefail
-          mkdir -p msix/Assets out
+          mkdir -p msix out
           cp msix-input/bookplayer.exe msix/BookPlayer.exe
-          for f in StoreLogo Square44x44Logo Square71x71Logo Square150x150Logo; do
-            cp "src-tauri/icons/$f.png" msix/Assets/
-          done
+          # The icons on a white rounded square, with the unplated variants that keep Windows from
+          # drawing them on an accent-coloured plate (scripts/msix-assets.py).
+          cp -R src-tauri/msix/Assets msix/
           # Fill each __NAME__ from the variable of that name, XML-escaped. A missing variable
           # or a placeholder left over stops the run.
           node -e '
