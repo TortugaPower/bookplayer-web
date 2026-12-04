@@ -6,7 +6,7 @@
  * through the webview.
  */
 import { uuid } from '../id';
-import { AUDIO_EXTENSIONS } from '../paths';
+import { AUDIO_EXTENSIONS, naturalCompare } from '../paths';
 import type { LibraryItem } from '../types';
 import { getFiles } from '../storage/files';
 import { importStored, type ImportProgress, type ImportResult, type Placement } from './import';
@@ -35,7 +35,10 @@ export async function pickDiskFiles(): Promise<DiskFile[]> {
 	);
 }
 
-/** Copy the files into the store, then import them as stored files. */
+/**
+ * Copy the files into the store, then import them as stored files, in natural
+ * order as the browser import does. A file that can't be copied is skipped.
+ */
 export async function importDiskFiles(
 	files: DiskFile[],
 	currentFolder: LibraryItem | null,
@@ -44,18 +47,30 @@ export async function importDiskFiles(
 ): Promise<ImportResult> {
 	const { copyIntoStore } = await import('../storage/tauri-files');
 	const store = await getFiles();
+	const sorted = [...files].sort((a, b) => naturalCompare(a.name, b.name));
+	const keys: string[] = [];
 	const copied: { key: string; name: string }[] = [];
+	const skipped: string[] = [];
 	try {
-		for (const [i, f] of files.entries()) {
-			onProgress?.({ total: files.length, done: i, current: f.name });
+		for (const [i, f] of sorted.entries()) {
+			onProgress?.({ total: sorted.length, done: i, current: f.name });
 			const key = `incoming-${uuid()}`;
-			await copyIntoStore(f.path, key);
-			copied.push({ key, name: f.name });
+			// Kept before copying, so a copy that fails partway is deleted too.
+			keys.push(key);
+			try {
+				await copyIntoStore(f.path, key);
+				copied.push({ key, name: f.name });
+			} catch (err) {
+				console.warn('Could not copy', f.path, err);
+				skipped.push(f.name);
+			}
 		}
-		return await importStored(copied, currentFolder, placement, onProgress);
+		const result = await importStored(copied, currentFolder, placement, onProgress);
+		result.skipped.push(...skipped);
+		return result;
 	} finally {
 		// Imported files were moved under their book; what's left (a duplicate, a
 		// failure, or the rest after an error) is deleted.
-		for (const c of copied) await store.delete(c.key);
+		for (const key of keys) await store.delete(key);
 	}
 }
