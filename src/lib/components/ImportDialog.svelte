@@ -85,6 +85,11 @@
 				: await importFiles(list as File[], folder, placement, onProgress);
 			toast.show(m.import_done({ count: r.imported.length }));
 			if (r.duplicates.length) toast.show(m.import_duplicates({ count: r.duplicates.length }));
+			if (r.skipped.length)
+				toast.show(
+					m.import_failed({ count: r.skipped.length, names: r.skipped.join(', ') }),
+					'error'
+				);
 		} catch (err) {
 			toast.show(
 				m.common_error({ message: err instanceof Error ? err.message : String(err) }),

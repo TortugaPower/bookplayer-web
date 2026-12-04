@@ -61,7 +61,7 @@ export async function importDiskFiles(
 				await copyIntoStore(f.path, key);
 				copied.push({ key, name: f.name });
 			} catch (err) {
-				console.warn('Could not copy', f.path, err);
+				console.warn('Could not copy', f.name, err);
 				skipped.push(f.name);
 			}
 		}
