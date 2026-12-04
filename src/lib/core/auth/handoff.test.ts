@@ -5,6 +5,7 @@ import {
 	newHandoffState,
 	takeHandoffNext,
 	parseHandoffUrl,
+	webAddPasskeyUrl,
 	webLoginUrl
 } from './handoff';
 import { Tier } from '../types';
@@ -62,5 +63,12 @@ describe('desktop handoff', () => {
 		expect(webLoginUrl('https://host.ts.net/', 'x y')).toBe(
 			'https://host.ts.net/login?desktop=1&state=x%20y'
 		);
+	});
+
+	it('sends a passkey request through the login page to the account page', () => {
+		const url = new URL(webAddPasskeyUrl('https://host.ts.net/', 'acct 1'));
+		expect(url.pathname).toBe('/login');
+		expect(url.searchParams.get('next')).toBe('/account?add-passkey=acct%201');
+		expect(url.searchParams.has('desktop')).toBe(false);
 	});
 });

@@ -81,6 +81,21 @@ export function consumeHandoffState(state: string): boolean {
 	return true;
 }
 
+/** On the web account page: add a passkey for this account id, asked by the desktop app. */
+export const ADD_PASSKEY_PARAM = 'add-passkey';
+
+/**
+ * Where the desktop app sends someone to add a passkey: the web account page,
+ * through the login page so a browser that isn't signed in signs in first.
+ * The desktop app can't create one itself: a passkey belongs to the web app's
+ * origin, which only the browser can use.
+ */
+export function webAddPasskeyUrl(webAppUrl: string, accountId: string): string {
+	const base = webAppUrl.replace(/\/+$/, '');
+	const next = `/account?${ADD_PASSKEY_PARAM}=${encodeURIComponent(accountId)}`;
+	return `${base}/login?next=${encodeURIComponent(next)}`;
+}
+
 /** The hosted login page the desktop app opens in the browser. */
 export function webLoginUrl(webAppUrl: string, state: string): string {
 	const base = webAppUrl.replace(/\/+$/, '');
