@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  The Microsoft Store package, built by desktop-release.yml with `winapp pack`.
+  The Microsoft Store package, built by store-package.yml with `winapp pack`.
   The __PLACEHOLDERS__ are filled in at build time:
     __MSIX_IDENTITY_NAME__, __MSIX_PUBLISHER__, __MSIX_PUBLISHER_DISPLAY_NAME__,
     __MSIX_DISPLAY_NAME__ (the app name you reserved, also shown in the Start menu)
@@ -10,7 +10,7 @@
     __MSIX_VERSION__
       from package.json: 0.2.3 becomes 1.2.3.0, since the Store needs a first part above 0
       and keeps the last part for itself.
-  Assets\ is filled from src-tauri/icons, which Tauri already generates at these sizes.
+  Assets\ is src-tauri/msix/Assets, made by scripts/msix-assets.py from the app icon.
 -->
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
