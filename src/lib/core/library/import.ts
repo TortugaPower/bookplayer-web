@@ -4,7 +4,7 @@
  * parent is rolled up, and cloud upload tasks are queued by tier.
  */
 import { uuid } from '../id';
-import { isAudioFile, joinPath, naturalCompare, stripExtension } from '../paths';
+import { isAudioFile, joinPath, naturalCompare, stripExtension, withMediaType } from '../paths';
 import { ItemType, type Chapter, type LibraryItem } from '../types';
 import { getFiles } from '../storage/files';
 import { ensureVideoArtwork } from './thumbnail';
@@ -68,7 +68,7 @@ function pickedSource(file: File): Source {
 	return {
 		name: file.name,
 		parse: () => parseLocal(file),
-		probe: () => probeDuration(file),
+		probe: () => probeDuration(withMediaType(file, file.name)),
 		place: async (id) => (await getFiles()).write(id, file),
 		file
 	};
@@ -88,7 +88,7 @@ function storedSource(key: string, name: string): Source {
 		},
 		probe: async () => {
 			const files = await getFiles();
-			const url = await files.playbackUrl(key);
+			const url = await files.playbackUrl(key, name);
 			if (!url) return null;
 			try {
 				return await probeDuration(url);

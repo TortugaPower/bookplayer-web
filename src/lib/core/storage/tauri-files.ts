@@ -94,6 +94,16 @@ async function open(p: string): Promise<StoredFile | null> {
 	};
 }
 
+/**
+ * Copy a file from anywhere on disk (one the open dialog returned, which puts
+ * it in the fs scope) into the store under `key`. Native: nothing crosses into
+ * the webview.
+ */
+export async function copyIntoStore(absolutePath: string, key: string): Promise<void> {
+	await ensureParent(key);
+	await fs.copyFile(absolutePath, rel(key), { toPathBaseDir: fs.BaseDirectory.AppData });
+}
+
 export function createTauriFiles(): FileStore {
 	return {
 		write: async (p, blob) => {
