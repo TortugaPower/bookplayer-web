@@ -60,7 +60,10 @@ interface Source {
 	probe(): Promise<number | null>;
 	/** Store it under the new book's uuid. */
 	place(uuid: string): Promise<void>;
-	/** For a video's first frame; absent for stored files, which are read back instead. */
+	/**
+	 * For a video's first frame. Absent for stored files: reading one back would
+	 * load the whole video, so its frame is taken when it is first played.
+	 */
 	file?: File;
 }
 
@@ -204,7 +207,7 @@ async function importSources(
 				: [syntheticChapter(id, item.title, duration)];
 		await repo.putChapters(id, chapters);
 		if (meta?.artwork) await repo.putArtwork(id, meta.artwork);
-		else await ensureVideoArtwork(item, file.file);
+		else if (file.file) await ensureVideoArtwork(item, file.file);
 		result.imported.push(item);
 		await queueUploadMetadata(item, { withFile: true, withArtwork: !!meta?.artwork });
 		// Like Android, only single books are matched, not books inside a bound folder.
