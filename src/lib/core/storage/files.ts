@@ -27,8 +27,11 @@ export interface FileStore {
 	delete(relativePath: string): Promise<void>;
 	deleteTree(relativePath: string): Promise<void>;
 	move(from: string, to: string): Promise<void>;
-	/** A URL the audio element can play. Callers release it with `releaseUrl`. */
-	playbackUrl(relativePath: string): Promise<string | null>;
+	/**
+	 * A URL the audio element can play. Callers release it with `releaseUrl`.
+	 * `name`: the file's own name, for its media type where the store has none.
+	 */
+	playbackUrl(relativePath: string, name?: string): Promise<string | null>;
 	releaseUrl(url: string): void;
 	estimate(): Promise<{ usage: number; quota: number } | null>;
 	requestPersistence(): Promise<boolean>;

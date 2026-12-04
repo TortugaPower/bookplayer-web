@@ -69,6 +69,7 @@
 	"import_progress": "Importing {done} of {total}",
 	"import_done": "Imported {count} files",
 	"import_duplicates": "{count} duplicates skipped",
+	"import_failed": "{count} files couldn't be imported: {names}",
 	"import_no_audio": "No audio files were selected.",
 	"import_drop": "Drop audio files to import",
 	"player_play": "Play",

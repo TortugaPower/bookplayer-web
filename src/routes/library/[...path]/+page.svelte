@@ -27,6 +27,8 @@
 		queueUploadMetadata
 	} from '$lib/core/sync/engine';
 	import { audioDelete } from '$lib/core/library/audio';
+	import { pickDiskFiles, type DiskFile } from '$lib/core/library/desktop-import';
+	import { isTauri } from '$lib/core/platform';
 	import { parentPath } from '$lib/core/paths';
 	import { setFinished } from '$lib/core/library/finished';
 	import { toast } from '$lib/components/toast.svelte';
@@ -37,7 +39,7 @@
 	const folderPath = $derived(decodeURIComponent(page.params.path ?? ''));
 
 	let fileInput = $state<HTMLInputElement>();
-	let pendingFiles = $state<File[]>([]);
+	let pendingFiles = $state<(File | DiskFile)[]>([]);
 	let showImport = $state(false);
 	let addMenu = $state(false);
 	let servers = $state<Connection[]>([]);
@@ -243,6 +245,25 @@
 		else selected.set(item.uuid, item);
 	}
 
+	/** The desktop app picks with the system's own dialog, the browser with the file input. */
+	async function pickFiles() {
+		if (!isTauri()) {
+			fileInput?.click();
+			return;
+		}
+		try {
+			const picked = await pickDiskFiles();
+			if (picked.length === 0) return;
+			pendingFiles = picked;
+			showImport = true;
+		} catch (err) {
+			toast.show(
+				m.common_error({ message: err instanceof Error ? err.message : String(err) }),
+				'error'
+			);
+		}
+	}
+
 	function onFiles(files: FileList | null) {
 		if (!files || files.length === 0) return;
 		pendingFiles = [...files];
@@ -366,7 +387,7 @@
 								role="menuitem"
 								onclick={() => {
 									addMenu = false;
-									fileInput?.click();
+									void pickFiles();
 								}}><Icon name="upload" size={18} />{m.library_add_from_computer()}</button
 							>
 							{#each servers as c (c.id)}
@@ -540,7 +561,7 @@
 		<div class="empty">
 			<h2>{m.library_empty_title()}</h2>
 			<p class="muted">{m.library_empty_hint()}</p>
-			<button type="button" class="btn primary" onclick={() => fileInput?.click()}
+			<button type="button" class="btn primary" onclick={() => void pickFiles()}
 				>{m.library_import()}</button
 			>
 		</div>

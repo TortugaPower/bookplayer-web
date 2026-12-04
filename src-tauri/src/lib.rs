@@ -24,6 +24,7 @@ pub fn run() {
     .plugin(tauri_plugin_http::init())
     .plugin(tauri_plugin_sql::Builder::default().build())
     .plugin(tauri_plugin_fs::init())
+    .plugin(tauri_plugin_dialog::init())
     .invoke_handler(tauri::generate_handler![installed_from_store])
     .setup(|app| {
       // macOS registers the scheme from the bundle; Windows and Linux register at runtime.
