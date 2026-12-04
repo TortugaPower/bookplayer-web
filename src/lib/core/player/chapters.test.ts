@@ -71,8 +71,12 @@ describe('chapters of a cloud book', () => {
 		const engine = new PlayerEngine();
 		expect((await chaptersFor(engine)).map((c) => c.title)).toEqual(['Dune']);
 		expect(repo.putChapters).not.toHaveBeenCalled();
+		// Not again this session: every load would wait on the same failing read.
 		parseRemote.mockResolvedValue(parsed);
-		expect((await chaptersFor(engine)).map((c) => c.title)).toEqual(['One', 'Two']);
+		expect((await chaptersFor(engine)).map((c) => c.title)).toEqual(['Dune']);
+		expect(parseRemote).toHaveBeenCalledTimes(1);
+		// The next session (a new engine) tries again.
+		expect((await chaptersFor(new PlayerEngine())).map((c) => c.title)).toEqual(['One', 'Two']);
 	});
 
 	it('reads again, once a session, a book stored with the one-chapter fallback', async () => {

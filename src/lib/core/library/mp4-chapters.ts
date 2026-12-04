@@ -108,16 +108,19 @@ async function trackChapters(read: Read, track: Track): Promise<Mp4Chapter[] | n
 	const offsets = stco ?? co64;
 	if (!stts || !stsz || !stsc || !offsets) return null;
 
-	const starts: number[] = [];
-	let t = 0;
-	for (let i = 0, n = stts.getUint32(4); i < n; i++) {
-		const count = stts.getUint32(8 + i * 8);
-		const delta = stts.getUint32(12 + i * 8);
-		for (let k = 0; k < count; k++, t += delta) starts.push(t);
-	}
 	const uniform = stsz.getUint32(4);
 	const sizeOf = (i: number) => (uniform ? uniform : stsz.getUint32(12 + i * 4));
 	const sampleCount = stsz.getUint32(8);
+
+	// Counts come from the file: a corrupt one can claim billions of samples, so
+	// stop at the number of samples the track has.
+	const starts: number[] = [];
+	let t = 0;
+	for (let i = 0, n = stts.getUint32(4); i < n && starts.length < sampleCount; i++) {
+		const count = stts.getUint32(8 + i * 8);
+		const delta = stts.getUint32(12 + i * 8);
+		for (let k = 0; k < count && starts.length < sampleCount; k++, t += delta) starts.push(t);
+	}
 
 	const chunkCount = offsets.getUint32(4);
 	const chunkOffset = (c: number) =>
@@ -158,7 +161,7 @@ async function trackChapters(read: Read, track: Track): Promise<Mp4Chapter[] | n
 async function neroChapters(read: Read, chpl: Atom): Promise<Mp4Chapter[] | null> {
 	const v = await read(chpl.start, chpl.end);
 	let p = 4;
-	if (v.getUint8(0) === 1) p += 1; // version 1: one reserved byte
+	if (v.getUint8(0) === 1) p += 4; // version 1 (what ffmpeg writes): four reserved bytes
 	if (p >= v.byteLength) return null;
 	const count = v.getUint8(p++);
 	const out: Mp4Chapter[] = [];

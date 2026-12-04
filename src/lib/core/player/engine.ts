@@ -346,7 +346,7 @@ export class PlayerEngine {
 		}
 	}
 
-	/** Files whose stored single chapter was read again this session. */
+	/** Files read this session: a failed read or a fallback's second look isn't repeated. */
 	private reread = new Set<string>();
 
 	/**
@@ -371,6 +371,10 @@ export class PlayerEngine {
 	private async chaptersFor(file: LibraryItem) {
 		let chapters = await repo.chaptersOf(file.uuid);
 		if (chapters.length > 0 && !this.mayBeUnread(file, chapters)) return chapters;
+		// Read already this session and nothing stored: it failed (a server that hides
+		// Content-Range, say). Don't hold up every load on it; next session tries again.
+		if (chapters.length === 0 && this.reread.has(file.uuid))
+			return [syntheticChapter(file.uuid, file.title, file.duration)];
 		this.reread.add(file.uuid);
 		// Nothing stored, or a fallback worth a second look: parse. Local from the blob,
 		// remote over Range.

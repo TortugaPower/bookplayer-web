@@ -137,6 +137,7 @@ export function probeDuration(file: Blob | string, timeoutMs = 15000): Promise<n
 }
 
 const REMOTE_TIMEOUT_MS = 30_000;
+const TITLE_CHUNK = 64 * 1024;
 
 /** The total length from a `Content-Range: bytes 0-1023/5000` header. */
 function totalFromContentRange(header: string | null): number | null {
@@ -166,15 +167,16 @@ export async function openRemote(url: string, chunkSize = READ_CHUNK): Promise<S
 	};
 	const first = await get(0, chunkSize);
 	const size = totalFromContentRange(first.headers.get('Content-Range'));
-	if (size === null) throw new Error('No readable Content-Range (CORS Expose-Headers?)');
+	if (size === null) {
+		await first.body?.cancel().catch(() => undefined);
+		throw new Error('No readable Content-Range (CORS Expose-Headers?)');
+	}
 	const head = await first.blob();
 	return {
 		size,
 		blob: null,
 		slice: async (start, end) =>
-			start === 0 && end <= head.size
-				? head.slice(0, end)
-				: (await get(start, Math.min(end, size))).blob()
+			end <= head.size ? head.slice(start, end) : (await get(start, Math.min(end, size))).blob()
 	};
 }
 
@@ -190,9 +192,14 @@ export async function parseRemote(
 	try {
 		const remote = await openRemote(url, chunkSize);
 		// No duration scan: for an MP3 that walks every frame, the whole file.
-		const blob = chunkedBlob(remote, chunkSize);
-		const meta = await parseBlob(blob, { duration: false, skipPostHeaders: false });
-		return convert(meta, knownDuration, await mp4ChaptersFor(meta, blob));
+		const meta = await parseBlob(chunkedBlob(remote, chunkSize), {
+			duration: false,
+			skipPostHeaders: false
+		});
+		// Chapter titles can be spread through the audio, one small read each: smaller
+		// chunks, so forty chapters cost forty small reads, not forty megabytes.
+		const titles = chunkedBlob(remote, Math.min(chunkSize, TITLE_CHUNK));
+		return convert(meta, knownDuration, await mp4ChaptersFor(meta, titles));
 	} catch (err) {
 		console.warn('Remote metadata parse failed', err);
 		return null;
