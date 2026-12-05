@@ -113,7 +113,7 @@
 			const action = resumeAction(item, current, playing);
 			if (!action) return;
 			// Kept, as iOS's updateInfo does: a book inside a folder isn't in the root
-			// merge, and a play waiting on this fetch starts from the stored row.
+			// merge, and a later play starts from the stored row.
 			const adopted: LibraryItem = {
 				...local,
 				currentTime: item.currentTime,

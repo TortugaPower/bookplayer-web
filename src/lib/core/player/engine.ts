@@ -230,6 +230,11 @@ export class PlayerEngine {
 			/** The player is moving on by itself (end of a book, past a failed one). */
 			continuing?: boolean;
 			/**
+			 * The player is starting a finished book over (Restart finished books): it
+			 * stays at the start unless another device played it since.
+			 */
+			restarting?: boolean;
+			/**
 			 * Don't save the outgoing book first: it is paused and already saved, and
 			 * saving would stamp it as played now, newer than the play being adopted.
 			 */
@@ -246,7 +251,9 @@ export class PlayerEngine {
 			const ticket = ++this.playTicket;
 			const stored = await this.waitBeforePlay(item);
 			if (ticket !== this.playTicket) return;
-			if (stored) item = stored;
+			// A finished book the player starts over keeps its start, unless another
+			// device played it after this one did: that play wins, as on iOS.
+			if (stored) item = opts.restarting && !serverPlayIsNewer(stored, item) ? item : stored;
 		}
 		// A failure skips ahead only if playback was already going: you were
 		// listening, or the player was moving on by itself. Tapping a book while
@@ -612,7 +619,7 @@ export class PlayerEngine {
 	}
 
 	async pause(): Promise<void> {
-		// A play still waiting on the library fetch doesn't start after a pause.
+		// A play still waiting on the server's answer doesn't start after a pause.
 		this.playTicket++;
 		if (!this.audio) return;
 		const wasPlaying = this.state.playing;
@@ -948,7 +955,7 @@ export class PlayerEngine {
 		const start = n.isFinished
 			? { ...n, currentTime: 0, isFinished: false, percentCompleted: 0 }
 			: n;
-		await this.load(start, { autoplay: true, continuing: true });
+		await this.load(start, { autoplay: true, continuing: true, restarting: n.isFinished });
 	}
 
 	private startTicks(): void {
