@@ -10,7 +10,9 @@ let contentsFail: Error | null = null;
 /** Holds the server's answer until released, for an answer slower than the play's wait. */
 let contentsGate: Promise<void> | null = null;
 let contentsCalls = 0;
-/** Outbox rows by taskID, as the root-fetch wait reads them. */
+/** The abort signal the last contents request was sent with. */
+let contentsSignal: AbortSignal | undefined;
+/** Outbox rows by taskID. */
 const storedTasks = new Map<string, Partial<SyncTask>>();
 let syncQueue: QueueState = 'running';
 /** Each enqueue's payload, in order, next to `enqueued`. */
@@ -36,9 +38,15 @@ vi.mock('../api/library', () => ({
 	libraryApi: {
 		putExternal: (body: unknown) => putExternal(body),
 		uploadMetadata: async () => ({}),
-		contents: async () => {
+		contents: async (_path: string, opts: { signal?: AbortSignal } = {}) => {
 			contentsCalls++;
-			if (contentsGate) await contentsGate;
+			contentsSignal = opts.signal;
+			if (contentsGate) {
+				const aborted = new Promise<never>((_, reject) =>
+					opts.signal?.addEventListener('abort', () => reject(new Error('aborted')))
+				);
+				await Promise.race([contentsGate, aborted]);
+			}
 			if (contentsFail) throw contentsFail;
 			return contentsAnswer;
 		},
@@ -106,15 +114,11 @@ vi.mock('./outbox', async (actual) => ({
 	}
 }));
 
-const { initSync, onSyncEvent, queuePositionChange, waitForPlay, waitForSyncInProgress } =
-	await import('./engine');
+const { initSync, queuePositionChange, waitForPlay } = await import('./engine');
 initSync();
 
 const task = (jobType: string, payload: Record<string, unknown>) =>
 	({ id: 't', jobType, payload }) as SyncTask;
-const fetchRoot = () => handler(task('fetch_contents', { relativePath: '' }));
-/** Lets pending promise callbacks run. */
-const settle = () => new Promise((r) => setTimeout(r, 0));
 
 const pass = () => handler({ id: 't', jobType: 'sync_identifiers', payload: {} } as SyncTask);
 const item = (uuid: string, path: string, hasLocalFile = true, type = ItemType.BOOK) =>
@@ -246,65 +250,6 @@ describe('registering a book', () => {
 	});
 });
 
-describe('a play waiting on the library fetch', () => {
-	it('goes at once with no root fetch queued', async () => {
-		expect(await waitForSyncInProgress()).toBe(false);
-	});
-
-	it('waits for the root fetch in flight, then goes', async () => {
-		storedTasks.set('fetch:', { status: 'PENDING' });
-		let done = false;
-		const waiting = waitForSyncInProgress().then((waited) => ((done = true), waited));
-		await settle();
-		expect(done).toBe(false);
-		await fetchRoot();
-		expect(await waiting).toBe(true);
-	});
-
-	it('goes once the fetch fails, as on iOS', async () => {
-		storedTasks.set('fetch:', { status: 'RUNNING' });
-		const waiting = waitForSyncInProgress();
-		contentsFail = new Error('offline');
-		await expect(fetchRoot()).rejects.toThrow();
-		expect(await waiting).toBe(true);
-	});
-
-	it("doesn't wait for a fetch the queue can't run now", async () => {
-		storedTasks.set('fetch:', { status: 'PENDING' });
-		for (const state of ['offline', 'needs-plan', 'parked', 'retrying', 'signed-out'] as const) {
-			syncQueue = state;
-			expect(await waitForSyncInProgress()).toBe(false);
-		}
-	});
-
-	it("doesn't wait for a parked fetch", async () => {
-		storedTasks.set('fetch:', { status: 'FAILED' });
-		expect(await waitForSyncInProgress()).toBe(false);
-	});
-
-	it('waits for the resume the fetch started, too', async () => {
-		storedTasks.set('fetch:', { status: 'PENDING' });
-		contentsAnswer = { content: [], lastItemPlayed: { relativePath: 'b.m4b' } };
-		let finishResume = () => {};
-		const off = onSyncEvent(
-			(event) =>
-				new Promise<void>((resolve) => {
-					if (event === 'lastPlayed') finishResume = resolve;
-					else resolve();
-				})
-		);
-		let done = false;
-		const waiting = waitForSyncInProgress().then(() => (done = true));
-		await fetchRoot();
-		await settle();
-		expect(done).toBe(false);
-		finishResume();
-		await waiting;
-		expect(done).toBe(true);
-		off();
-	});
-});
-
 describe('a play asking the server about its book', () => {
 	// Played here at second 1000, at 51 s; another device played it at second 2000, to 115 s.
 	const here = {
@@ -325,10 +270,6 @@ describe('a play asking the server about its book', () => {
 		isFinished: false,
 		lastPlayDateTimestamp: playedAt
 	});
-	const noLate = () => {
-		throw new Error('no late answer expected');
-	};
-
 	beforeEach(() => {
 		locals = [here];
 		vi.unstubAllGlobals();
@@ -341,7 +282,7 @@ describe('a play asking the server about its book', () => {
 	it('starts from a newer play on another device, and keeps it', async () => {
 		contentsAnswer = { content: [elsewhere(2000)] };
 
-		const stored = await waitForPlay(here, noLate);
+		const stored = await waitForPlay(here);
 
 		expect(stored).toMatchObject({ currentTime: 115, lastPlayDate: 2_000_000, isFinished: false });
 		expect(locals[0]).toMatchObject({ currentTime: 115, lastPlayDate: 2_000_000 });
@@ -350,7 +291,7 @@ describe('a play asking the server about its book', () => {
 	it('keeps its own spot when the server has nothing newer, the same second included', async () => {
 		contentsAnswer = { content: [elsewhere(1000)] };
 
-		const stored = await waitForPlay({ ...here, lastPlayDate: 1_000_400 }, noLate);
+		const stored = await waitForPlay({ ...here, lastPlayDate: 1_000_400 });
 
 		expect(stored).toMatchObject({ currentTime: 51 });
 	});
@@ -358,36 +299,44 @@ describe('a play asking the server about its book', () => {
 	it("doesn't ask offline or without a sync plan, and plays from here when the request fails", async () => {
 		contentsAnswer = { content: [elsewhere(2000)] };
 		vi.stubGlobal('navigator', { onLine: false });
-		expect(await waitForPlay(here, noLate)).toMatchObject({ currentTime: 51 });
+		expect(await waitForPlay(here)).toMatchObject({ currentTime: 51 });
 		vi.unstubAllGlobals();
 		account = { ...account, tier: Tier.FREE };
-		expect(await waitForPlay(here, noLate)).toMatchObject({ currentTime: 51 });
+		expect(await waitForPlay(here)).toMatchObject({ currentTime: 51 });
 		expect(contentsCalls).toBe(0);
 
 		account = { ...account, tier: Tier.PRO };
 		contentsFail = new Error('offline');
-		expect(await waitForPlay(here, noLate)).toMatchObject({ currentTime: 51 });
+		expect(await waitForPlay(here)).toMatchObject({ currentTime: 51 });
 	});
 
-	it('moves the book when the answer comes after the wait', async () => {
+	it('gives up after 2 s without an answer and drops a later one, as on iOS', async () => {
 		vi.useFakeTimers();
 		try {
 			contentsAnswer = { content: [elsewhere(2000)] };
 			let answer = () => {};
 			contentsGate = new Promise<void>((resolve) => (answer = resolve));
-			const late = vi.fn();
 
-			const waiting = waitForPlay(here, late);
-			await vi.advanceTimersByTimeAsync(1_500);
+			const waiting = waitForPlay(here);
+			await vi.advanceTimersByTimeAsync(1_999);
+			expect(contentsSignal?.aborted).toBe(false);
+			await vi.advanceTimersByTimeAsync(1);
 			expect(await waiting).toMatchObject({ currentTime: 51 });
-			expect(late).not.toHaveBeenCalled();
+			expect(contentsSignal?.aborted).toBe(true);
 
 			answer();
 			await vi.runAllTimersAsync();
-			expect(late).toHaveBeenCalledWith(expect.objectContaining({ currentTime: 115 }));
+			expect(locals[0]).toMatchObject({ currentTime: 51, lastPlayDate: 1_000_000 });
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	it("doesn't wait for the root fetch in flight, as on iOS", async () => {
+		storedTasks.set('fetch:', { status: 'PENDING' });
+		contentsAnswer = { content: [elsewhere(2000)] };
+
+		expect(await waitForPlay(here)).toMatchObject({ currentTime: 115 });
 	});
 });
 

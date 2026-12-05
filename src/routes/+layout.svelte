@@ -74,18 +74,10 @@
 				() => toast.show(m.desktop_rejected(), 'error')
 			);
 			initSync();
-			// A play asks the server about its book first, as on iOS and Android, so it
-			// starts from another device's newer position instead of sending this one's.
-			// An answer after the wait moves the book mid-playback, as a fetch's reload does.
-			player.waitBeforePlay = (item) =>
-				waitForPlay(item, async (adopted) => {
-					if (player.state.item?.uuid !== adopted.uuid) return;
-					await player.load(adopted, {
-						silent: true,
-						adopting: true,
-						autoplay: player.state.playing
-					});
-				});
+			// A play asks the server about its book first, as on iOS, so it starts from
+			// another device's newer position instead of sending this one's. It gives up
+			// after 2 s and plays from here: a later answer is dropped.
+			player.waitBeforePlay = waitForPlay;
 			// Desktop: look for a new version now and then (not in `tauri dev`).
 			updates.start({ auto: !dev });
 			// What other devices changed since the last visit: the root, preferences,

@@ -127,8 +127,9 @@ export class PlayerEngine {
 	private lastSaveAt = 0;
 	/**
 	 * What a play waits for first (the sync engine's waitForPlay, set by the app):
-	 * the server's word on the book pressed, as it stood then. Resolves to the
-	 * book's stored row, which another device's newer play may have moved.
+	 * the server's word on the book pressed, as it stood then, for at most 2 s.
+	 * Resolves to the book's stored row, which another device's newer play may have
+	 * moved.
 	 */
 	waitBeforePlay: ((item: LibraryItem) => Promise<LibraryItem | null>) | null = null;
 	/** Bumped by each waiting play and by pause: a play still waiting gives way. */
