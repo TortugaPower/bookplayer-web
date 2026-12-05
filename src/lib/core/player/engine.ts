@@ -236,11 +236,12 @@ export class PlayerEngine {
 		} = {}
 	): Promise<void> {
 		if (item.type === ItemType.FOLDER) return;
-		// A play you asked for asks the server first, as on iOS and Android, and then
-		// starts from the stored row, which another device's newer play may have
-		// moved. Not a resume being adopted (that is the server's answer already) nor
-		// the player moving on by itself.
-		if (opts.autoplay && !opts.adopting && !opts.continuing && this.waitBeforePlay) {
+		// A play asks the server first, as on iOS, and then starts from the stored row,
+		// which another device's newer play may have moved: one you asked for, and the
+		// player moving on by itself to the next book (end of a book, past a failed
+		// one), as that's another book (decided 2026-12-01). Not a resume being adopted:
+		// that is the server's answer already.
+		if (opts.autoplay && !opts.adopting && this.waitBeforePlay) {
 			const ticket = ++this.playTicket;
 			const stored = await this.waitBeforePlay(item);
 			if (ticket !== this.playTicket) return;

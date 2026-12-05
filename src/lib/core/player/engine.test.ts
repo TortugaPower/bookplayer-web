@@ -101,6 +101,27 @@ describe('play()', () => {
 	});
 });
 
+describe('moving on to the next book', () => {
+	const next = { uuid: 'b3', type: ItemType.BOOK, title: 'Next' } as LibraryItem;
+	type Moving = { siblings: LibraryItem[]; autoplayNext(): Promise<void> };
+
+	it('asks the server for it first, as a play you asked for does: it is another book', async () => {
+		const engine = new PlayerEngine();
+		engine.state = { ...engine.state, item: book };
+		const internals = engine as unknown as Moving;
+		internals.siblings = [book, next];
+		const asked: LibraryItem[] = [];
+		engine.waitBeforePlay = (item) => {
+			asked.push(item);
+			// Never answers: the load stops here, which is all this needs
+			return new Promise<LibraryItem | null>(() => undefined);
+		};
+		void internals.autoplayNext();
+		await new Promise((r) => setTimeout(r, 0));
+		expect(asked).toEqual([next]);
+	});
+});
+
 describe('a book that cannot play', () => {
 	const missing = { uuid: 'b2', type: ItemType.BOOK, title: 'Gone' } as LibraryItem;
 	const next = { uuid: 'b3', type: ItemType.BOOK, title: 'Next' } as LibraryItem;
