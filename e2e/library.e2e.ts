@@ -1,4 +1,13 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator } from '@playwright/test';
+
+/**
+ * Playing for real: the bar has stopped announcing "Loading the book", and shows
+ * Pause. Pause alone isn't enough: it also shows while a pressed book loads.
+ */
+async function expectPlaying(bar: Locator, timeout = 10_000) {
+	await expect(bar.getByRole('status')).toHaveText('', { timeout });
+	await expect(bar.getByRole('button', { name: 'Pause' })).toBeVisible({ timeout });
+}
 
 /** A 2-second 8 kHz mono 16-bit PCM WAV with a 440 Hz tone. */
 function makeWav(seconds = 2, rate = 8000): Buffer {
@@ -51,7 +60,7 @@ test('import a local file, see it in the library, and play it', async ({ page })
 	await page.getByRole('button', { name: /^Chapter 2,/ }).click();
 	const bar = page.getByRole('region', { name: 'BookPlayer' });
 	await expect(bar).toBeVisible();
-	await expect(bar.getByRole('button', { name: 'Pause' })).toBeVisible({ timeout: 10_000 });
+	await expectPlaying(bar);
 	await expect(bar.getByRole('slider', { name: 'Seek' })).toHaveAttribute('max', '2');
 });
 
@@ -184,7 +193,7 @@ test('a missing file is reported; it moves on only while playing; adding the fil
 
 	// While Beta plays, tapping Alpha moves on to the next book (Beta).
 	await page.getByRole('button', { name: /^Beta,/ }).click();
-	await expect(bar.getByRole('button', { name: 'Pause' })).toBeVisible({ timeout: 10_000 });
+	await expectPlaying(bar);
 	await page.getByRole('button', { name: /^Alpha,/ }).click();
 	await expect(dialog).toBeVisible();
 	await expect(dialog).toContainText('continues with the next book');
@@ -196,7 +205,7 @@ test('a missing file is reported; it moves on only while playing; adding the fil
 		.setInputFiles({ name: 'Alpha.wav', mimeType: 'audio/wav', buffer: makeWav() });
 	await expect(dialog).toBeHidden();
 	await expect(bar).toContainText('Alpha');
-	await expect(bar.getByRole('button', { name: 'Pause' })).toBeVisible({ timeout: 10_000 });
+	await expectPlaying(bar);
 });
 
 test('editing the playing book updates the player and survives the next progress save', async ({
@@ -213,7 +222,7 @@ test('editing the playing book updates the player and survives the next progress
 	await expect(page.getByRole('dialog', { name: 'Import' })).toBeHidden();
 	await page.getByRole('button', { name: /^Draft,/ }).click();
 	const bar = page.getByRole('region', { name: 'BookPlayer' });
-	await bar.getByRole('button', { name: 'Pause' }).waitFor();
+	await expectPlaying(bar);
 	await expect(bar).toContainText('Draft');
 
 	await page.getByRole('button', { name: 'Options for Draft' }).click();
@@ -260,7 +269,7 @@ test('the play button on a folder starts its first book without opening it', asy
 	await folderCard.getByRole('button', { name: 'Play' }).click();
 	const bar = page.getByRole('region', { name: 'BookPlayer' });
 	await expect(bar).toContainText('Part 1');
-	await expect(bar.getByRole('button', { name: 'Pause' })).toBeVisible({ timeout: 10_000 });
+	await expectPlaying(bar);
 	// Still at the root: the folder was not opened.
 	await expect(page.getByRole('heading', { name: 'Library' })).toBeVisible();
 
@@ -299,7 +308,7 @@ test('a book moved into a folder still plays from inside the folder', async ({ p
 
 	await page.getByRole('button', { name: /^Moved,/ }).click();
 	const bar = page.getByRole('region', { name: 'BookPlayer' });
-	await expect(bar.getByRole('button', { name: 'Pause' })).toBeVisible({ timeout: 10_000 });
+	await expectPlaying(bar);
 	await expect(page.getByRole('dialog', { name: /play/ })).toHaveCount(0);
 	// No cloud badge either: the book is local, not synced.
 	await expect(page.getByRole('button', { name: /^Moved,.*In the cloud/ })).toHaveCount(0);
@@ -322,7 +331,7 @@ test('a video book shows the floating panel; closing it keeps playing; the book 
 
 	await page.getByRole('button', { name: /^Lecture,/ }).click();
 	const bar = page.getByRole('region', { name: 'BookPlayer' });
-	await expect(bar.getByRole('button', { name: 'Pause' })).toBeVisible({ timeout: 10_000 });
+	await expectPlaying(bar);
 
 	const panel = page.getByRole('region', { name: 'Video' });
 	await expect(panel).toBeVisible();
@@ -331,7 +340,7 @@ test('a video book shows the floating panel; closing it keeps playing; the book 
 	await panel.hover();
 	await panel.getByRole('button', { name: /Hide video/ }).click();
 	await expect(panel).toBeHidden();
-	await expect(bar.getByRole('button', { name: 'Pause' })).toBeVisible();
+	await expectPlaying(bar);
 
 	await bar.getByRole('button', { name: 'Show video' }).click();
 	await expect(panel).toBeVisible();
@@ -515,7 +524,7 @@ test('the now playing list switches between chapters and bookmarks', async ({ pa
 		.click();
 	await page.getByRole('button', { name: /^Dune,/ }).click();
 	const bar = page.getByRole('region', { name: 'BookPlayer' });
-	await expect(bar.getByRole('button', { name: 'Pause' })).toBeVisible({ timeout: 10_000 });
+	await expectPlaying(bar);
 	await bar.getByRole('link').first().click();
 
 	const panel = page.locator('.now-playing');
@@ -569,14 +578,14 @@ test('a bound book with no files leaves the playing book alone', async ({ page }
 
 	await page.getByRole('button', { name: /^Playing,/ }).click();
 	const bar = page.getByRole('region', { name: 'BookPlayer' });
-	await expect(bar.getByRole('button', { name: 'Pause' })).toBeVisible({ timeout: 10_000 });
+	await expectPlaying(bar);
 
 	await page.getByRole('button', { name: /^Empty Bound,/ }).click();
 	await expect(page.getByRole('alert')).toContainText('This bound book has no files.');
 	// Still the first book, still playing.
 	await expect(bar).toContainText('Playing');
 	await expect(bar).not.toContainText('Empty Bound');
-	await expect(bar.getByRole('button', { name: 'Pause' })).toBeVisible();
+	await expectPlaying(bar);
 });
 
 test('the player controls settings open from the bar and the now playing panel', async ({
@@ -592,7 +601,7 @@ test('the player controls settings open from the bar and the now playing panel',
 		.click();
 	await page.getByRole('button', { name: /^Dune,/ }).click();
 	const bar = page.getByRole('region', { name: 'BookPlayer' });
-	await expect(bar.getByRole('button', { name: 'Pause' })).toBeVisible({ timeout: 10_000 });
+	await expectPlaying(bar);
 
 	const sheet = page.getByRole('dialog', { name: 'Player Controls' });
 	await bar.getByRole('button', { name: 'Player Controls' }).click();
@@ -740,7 +749,8 @@ test('on a phone the taller player bar never covers the end of the page', async 
 		.click();
 	await page.getByRole('button', { name: /^Short,/ }).click();
 	const bar = page.getByRole('region', { name: 'BookPlayer' });
-	await expect(bar).toBeVisible();
+	// The bar shows the book on the press; it is the last book (restored below) once it plays.
+	await expectPlaying(bar);
 
 	// Settings is longer than the screen: scrolled to the end, its last line sits above the bar.
 	await page.goto('/settings');

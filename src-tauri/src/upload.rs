@@ -56,8 +56,12 @@ pub async fn upload_part<R: Runtime>(
   let client = client()?;
   // No extra headers: the signature covers `host` only. Errors leave out the URL:
   // a presigned URL works as a credential for the user's file.
+  // A stalled part fails (and the queue moves on) instead of holding its worker
+  // forever: a limit sized to the part at 256 kbit/s, never under 5 minutes.
+  let limit = Duration::from_secs((body.len() as u64 / (32 * 1024)).max(300));
   let res = client
     .put(url)
+    .timeout(limit)
     .body(body)
     .send()
     .await
@@ -74,10 +78,10 @@ fn client() -> Result<&'static reqwest::Client, String> {
   let built = reqwest::Client::builder()
     // A presigned PUT never redirects; not following keeps the body on the https URL.
     .redirect(reqwest::redirect::Policy::none())
-    // A stalled connection fails the part (and the queue moves on) instead of holding
-    // its worker forever. No total limit: a 64 MB part on a slow link takes minutes.
+    // A dead connection is found by keepalive. No read timeout: reqwest's spans
+    // sending the whole body, which on a slow link takes minutes.
     .connect_timeout(Duration::from_secs(30))
-    .read_timeout(Duration::from_secs(120))
+    .tcp_keepalive(Duration::from_secs(30))
     .build()
     .map_err(|e| e.without_url().to_string())?;
   Ok(CLIENT.get_or_init(|| built))
