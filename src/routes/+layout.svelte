@@ -131,7 +131,7 @@
 			await player.load(adopted, {
 				silent: true,
 				adopting: true,
-				autoplay: action === 'reload' && playing,
+				autoplay: action === 'reload' && (playing || player.state.pendingPlay),
 				siblings
 			});
 		});
