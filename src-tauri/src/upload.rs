@@ -11,15 +11,16 @@
 //! page's AbortController did for its own fetch.
 
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::SeekFrom;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use bytes::Bytes;
+use futures_util::StreamExt;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::oneshot;
+use tokio_util::io::ReaderStream;
 
 use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_http::reqwest;
@@ -111,40 +112,42 @@ async fn send_part<R: Runtime>(
     .map_err(|e| e.to_string())?
     .join("processed");
   let path = under(&base, &key).ok_or("not a stored file")?;
-  let body = tauri::async_runtime::spawn_blocking(move || -> std::io::Result<Vec<u8>> {
-    let mut file = File::open(path)?;
-    // Never more than the file holds, whatever range was asked for.
-    let len = file.metadata()?.len().saturating_sub(start).min(end - start);
-    file.seek(SeekFrom::Start(start))?;
-    let mut body = Vec::with_capacity(len as usize);
-    file.take(end - start).read_to_end(&mut body)?;
-    Ok(body)
-  })
-  .await
-  .map_err(|e| e.to_string())?
-  .map_err(|e| e.to_string())?;
-  if body.len() as u64 != end - start {
+  put_from_file(client()?, &url, &path, start, end).await
+}
+
+/// PUT bytes `[start, end)` of the file at `path` to `url`, streamed from the file.
+async fn put_from_file(
+  client: &reqwest::Client,
+  url: &str,
+  path: &std::path::Path,
+  start: u64,
+  end: u64,
+) -> Result<u16, String> {
+  // The part is read from the file as it goes out, a piece at a time: a few
+  // hundred KB held per part, not the whole 64 MB.
+  let mut file = tokio::fs::File::open(path)
+    .await
+    .map_err(|e| e.to_string())?;
+  let size = file.metadata().await.map_err(|e| e.to_string())?.len();
+  if size < end {
     return Err("file shorter than expected".into());
   }
-  let client = client()?;
-  let len = body.len();
+  file
+    .seek(SeekFrom::Start(start))
+    .await
+    .map_err(|e| e.to_string())?;
+  let len = end - start;
 
   // A part fails only when it stops moving: no bytes taken for STALL. A slow link
   // that keeps sending is never cut off (four parts share it, so each can be slow).
-  // The body goes out in small chunks, each one taken marking progress.
+  // Each piece taken marks progress.
   let started = Instant::now();
   let last = Arc::new(AtomicU64::new(0));
   let progress = last.clone();
-  // Pieces of the one buffer, not copies of it.
-  let body = Bytes::from(body);
-  let chunks: Vec<Bytes> = (0..len)
-    .step_by(CHUNK)
-    .map(|i| body.slice(i..(i + CHUNK).min(len)))
-    .collect();
-  let stream = futures_util::stream::iter(chunks.into_iter().map(move |chunk| {
+  let stream = ReaderStream::with_capacity(file.take(len), CHUNK).map(move |piece| {
     progress.store(started.elapsed().as_secs(), Ordering::Relaxed);
-    Ok::<_, std::io::Error>(chunk)
-  }));
+    piece
+  });
   // No extra headers but the length: the signature covers `host` only, and S3 needs
   // the length of a streamed body. Errors leave out the URL: a presigned URL works
   // as a credential for the user's file.
@@ -210,5 +213,63 @@ mod tests {
   fn a_cancel_that_arrives_first_is_kept_for_the_part() {
     cancel_upload("part-early".into());
     assert!(parts().lock().unwrap().early.contains("part-early"));
+  }
+
+  /// What S3 needs from a streamed part: a Content-Length, not chunked encoding,
+  /// and exactly the bytes of the range.
+  #[tokio::test]
+  async fn streams_the_range_with_its_length() {
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::TcpListener;
+
+    let dir = std::env::temp_dir().join(format!("bp-upload-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("book");
+    let bytes: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(&path, &bytes).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+      let (mut socket, _) = listener.accept().await.unwrap();
+      let mut received = Vec::new();
+      let mut buf = [0u8; 65536];
+      loop {
+        let n = socket.read(&mut buf).await.unwrap();
+        received.extend_from_slice(&buf[..n]);
+        let text = String::from_utf8_lossy(&received);
+        if let Some(head_end) = text.find("\r\n\r\n") {
+          let head = text[..head_end].to_ascii_lowercase();
+          let length: usize = head
+            .lines()
+            .find_map(|l| l.strip_prefix("content-length:"))
+            .map(|v| v.trim().parse().unwrap())
+            .unwrap_or(usize::MAX);
+          if received.len() >= head_end + 4 + length || n == 0 {
+            socket
+              .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+              .await
+              .unwrap();
+            return (head, received[head_end + 4..].to_vec());
+          }
+        }
+      }
+    });
+
+    let status = put_from_file(
+      &reqwest::Client::new(),
+      &format!("http://{addr}/part"),
+      &path,
+      1_000,
+      251_000,
+    )
+    .await
+    .unwrap();
+    let (head, body) = server.await.unwrap();
+    assert_eq!(status, 200);
+    assert!(head.contains("content-length: 250000"), "{head}");
+    assert!(!head.contains("transfer-encoding"), "{head}");
+    assert_eq!(body, bytes[1_000..251_000]);
+    std::fs::remove_dir_all(dir).ok();
   }
 }

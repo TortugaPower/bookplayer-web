@@ -146,6 +146,8 @@ export class PlayerEngine {
 	private loadToken = 0;
 	/** Bumped each time the player hands over to another book (`handOver`). */
 	private handoverId = 0;
+	/** The previous book as the last hand-over saved it, for a load that fails. */
+	private handoverSnapshot: ReturnType<PlayerEngine['snapshot']> | null = null;
 	/** Pause pressed since the last hand-over: a book put back stays paused. */
 	private pausedSinceHandover = false;
 	private siblings: LibraryItem[] = [];
@@ -262,7 +264,7 @@ export class PlayerEngine {
 	): Promise<void> {
 		if (item.type === ItemType.FOLDER) return;
 		// If this load fails before a source is set, the previous book is put back.
-		const snapshot = this.snapshot();
+		let snapshot = this.snapshot();
 		const wasPlaying = this.wantsPlay;
 		// Another book: the player is its from the press on, not once it has loaded.
 		const handover =
@@ -271,6 +273,8 @@ export class PlayerEngine {
 				: null;
 		// A press since (during this one's save) owns the player now.
 		if (handover !== null && handover !== this.handoverId) return;
+		// The previous book as just saved, not as it was before its save.
+		if (handover !== null && this.handoverSnapshot) snapshot = this.handoverSnapshot;
 		const handoverAtStart = handover ?? this.handoverId;
 		// A play asks the server first, as on iOS, and then starts from the stored row,
 		// which another device's newer play may have moved: one you asked for, and the
@@ -766,6 +770,9 @@ export class PlayerEngine {
 		await this.saveBeforeLeaving();
 		// Another press while that saved takes over from here.
 		if (id !== this.handoverId) return id;
+		// What a failed load puts back: the book as saved (its date, position,
+		// finished), still playing, before it stops below.
+		this.handoverSnapshot = this.snapshot();
 		this.stopTicks();
 		// `playing` first, so the element's pause event isn't taken as the browser's.
 		this.emit({ playing: false });

@@ -358,6 +358,22 @@ describe('pressing another book', () => {
 		expect(load).toHaveBeenCalledWith(third, { autoplay: true });
 	});
 
+	it('puts back the previous book as its save left it, not as it was before', async () => {
+		const { engine, save } = playingEngine();
+		const finished = { ...book, isFinished: true, lastPlayDate: 9_000_000 };
+		// The save on leaving updates the book (as saveProgress does).
+		save.mockImplementation(async () => void (engine.state = { ...engine.state, item: finished }));
+		void engine.load(other, { autoplay: true });
+		await new Promise((r) => setTimeout(r, 0));
+		const internals = engine as unknown as {
+			handoverSnapshot: { item: LibraryItem } | null;
+			restore(snap: unknown): void;
+		};
+		(internals as unknown as { startTicks: () => void }).startTicks = () => undefined;
+		internals.restore(internals.handoverSnapshot);
+		expect(engine.state.item).toMatchObject({ isFinished: true, lastPlayDate: 9_000_000 });
+	});
+
 	it('keeps the previous book paused when Pause was pressed before the pressed one failed', async () => {
 		const { engine, audio, internals } = playingEngine();
 		const snapshot = (engine as unknown as { snapshot(): unknown }).snapshot();
