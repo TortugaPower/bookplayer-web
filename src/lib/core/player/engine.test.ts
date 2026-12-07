@@ -309,6 +309,22 @@ describe('pressing another book', () => {
 		expect(engine.state).toMatchObject({ item: other, loading: false, playing: false });
 	});
 
+	it('shows Pause while the pressed book loads, and pressing it cancels the play', async () => {
+		const { engine, answer } = playingEngine();
+		const loading = engine.load(other, { autoplay: true });
+		await new Promise((r) => setTimeout(r, 0));
+		expect(engine.state).toMatchObject({ playing: false, loading: true, pendingPlay: true });
+		await engine.toggle();
+		answer(other);
+		await loading;
+		expect(engine.state).toMatchObject({
+			item: other,
+			loading: false,
+			pendingPlay: false,
+			playing: false
+		});
+	});
+
 	it('goes on playing the previous book when the pressed one cannot start', async () => {
 		const engine = new PlayerEngine();
 		const audio = { paused: true, play: vi.fn(async () => void (audio.paused = false)) };

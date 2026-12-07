@@ -107,9 +107,9 @@
 					type="button"
 					class="center"
 					onclick={() => player.toggle()}
-					aria-label={s.playing ? m.player_pause() : m.player_play()}
+					aria-label={playerView.wantsPlay ? m.player_pause() : m.player_play()}
 				>
-					<Icon name={s.playing ? 'pause' : 'play'} size={26} />
+					<Icon name={playerView.wantsPlay ? 'pause' : 'play'} size={26} />
 				</button>
 				<div class="progress" aria-hidden="true"><div class="fill" style:width="{pct}%"></div></div>
 			</div>

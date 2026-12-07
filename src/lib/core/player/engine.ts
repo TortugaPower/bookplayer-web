@@ -70,6 +70,12 @@ export interface PlayerState {
 	chapterIndex: number;
 	playing: boolean;
 	loading: boolean;
+	/**
+	 * A play was asked for and the book is still loading (the server check, the
+	 * chapter read): the controls show Pause, and pausing cancels it, as on iOS.
+	 * Only meaningful while `loading`; cleared by a pause and when the load ends.
+	 */
+	pendingPlay: boolean;
 	speed: number;
 	volume: number;
 	sleep: SleepMode;
@@ -96,6 +102,7 @@ export class PlayerEngine {
 		chapterIndex: -1,
 		playing: false,
 		loading: false,
+		pendingPlay: false,
 		speed: getSettings().playback_speed,
 		volume: getSettings().playback_volume,
 		sleep: { kind: 'off' },
@@ -249,7 +256,9 @@ export class PlayerEngine {
 		const wasPlaying = this.state.playing;
 		// Another book: the player is its from the press on, not once it has loaded.
 		const handover =
-			!opts.adopting && item.uuid !== this.state.item?.uuid ? await this.handOver(item) : null;
+			!opts.adopting && item.uuid !== this.state.item?.uuid
+				? await this.handOver(item, !!opts.autoplay)
+				: null;
 		// A play asks the server first, as on iOS, and then starts from the stored row,
 		// which another device's newer play may have moved: one you asked for, and the
 		// player moving on by itself to the next book (end of a book, past a failed
@@ -279,6 +288,8 @@ export class PlayerEngine {
 		this.clearSleepIfChapterArmed(item);
 		this.emit({
 			loading: true,
+			// Set by the handover when there was one: a pause since then has cleared it.
+			...(handover === null ? { pendingPlay: !!opts.autoplay } : {}),
 			error: null,
 			item,
 			position: item.currentTime,
@@ -521,11 +532,20 @@ export class PlayerEngine {
 			a.muted = false;
 		}
 		if (token !== this.loadToken) return;
-		this.emit({ loading: false, position, chapterIndex: chapterIndexAt(t, position) });
+		// Paused while it loaded: it stays loaded, and paused (the early start, muted
+		// until now, stops too).
+		const go = autoplay && this.state.pendingPlay;
+		if (autoplay && !go) a.pause();
+		this.emit({
+			loading: false,
+			pendingPlay: false,
+			position,
+			chapterIndex: chapterIndexAt(t, position)
+		});
 		this.updateMediaSessionMetadata();
 		// A load that plays has asked the server already (`load`), or is the player
 		// moving on by itself, which doesn't: start without asking again.
-		if (autoplay) await this.startLoaded();
+		if (go) await this.startLoaded();
 	}
 
 	private seekElement(local: number): Promise<void> {
@@ -630,8 +650,10 @@ export class PlayerEngine {
 	}
 
 	async pause(): Promise<void> {
-		// A play still waiting on the server's answer doesn't start after a pause.
+		// A play still waiting on the server's answer, or on the book loading, doesn't
+		// start after a pause.
 		this.playTicket++;
+		if (this.state.pendingPlay) this.emit({ pendingPlay: false });
 		if (!this.audio) return;
 		const wasPlaying = this.state.playing;
 		this.audio.pause();
@@ -644,7 +666,8 @@ export class PlayerEngine {
 	}
 
 	async toggle(): Promise<void> {
-		if (this.state.playing) await this.pause();
+		// A book loading to play shows Pause (as on iOS): pressing it cancels the play.
+		if (this.state.playing || (this.state.loading && this.state.pendingPlay)) await this.pause();
 		else await this.play();
 	}
 
@@ -711,7 +734,7 @@ export class PlayerEngine {
 	 * progress bar, through the server check and the chapter read, which for a
 	 * cloud book take seconds. Returns this handover's id.
 	 */
-	private async handOver(item: LibraryItem): Promise<number> {
+	private async handOver(item: LibraryItem, autoplay: boolean): Promise<number> {
 		const id = ++this.handoverId;
 		await this.saveBeforeLeaving();
 		this.stopTicks();
@@ -727,6 +750,7 @@ export class PlayerEngine {
 		this.emit({
 			item,
 			loading: true,
+			pendingPlay: autoplay,
 			error: null,
 			isVideo: false,
 			timeline: null,

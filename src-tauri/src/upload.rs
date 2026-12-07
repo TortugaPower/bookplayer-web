@@ -39,8 +39,10 @@ pub async fn upload_part<R: Runtime>(
   let path = under(&base, &key).ok_or("not a stored file")?;
   let body = tauri::async_runtime::spawn_blocking(move || -> std::io::Result<Vec<u8>> {
     let mut file = File::open(path)?;
+    // Never more than the file holds, whatever range was asked for.
+    let len = file.metadata()?.len().saturating_sub(start).min(end - start);
     file.seek(SeekFrom::Start(start))?;
-    let mut body = Vec::with_capacity((end - start) as usize);
+    let mut body = Vec::with_capacity(len as usize);
     file.take(end - start).read_to_end(&mut body)?;
     Ok(body)
   })
@@ -53,6 +55,8 @@ pub async fn upload_part<R: Runtime>(
   // A stalled connection fails the part (and the queue moves on) instead of holding
   // its worker forever. No total limit: a 64 MB part on a slow link takes minutes.
   let client = reqwest::Client::builder()
+    // A presigned PUT never redirects; not following keeps the body on the https URL.
+    .redirect(reqwest::redirect::Policy::none())
     .connect_timeout(Duration::from_secs(30))
     .read_timeout(Duration::from_secs(120))
     .build()
