@@ -64,9 +64,10 @@ async fn download_into(
     request = request.header(name, value);
   }
   // Errors leave out the URL: a server's link can carry its token.
-  let mut res = request
-    .send()
+  // A server that never answers fails too, not only one that stops sending.
+  let mut res = tokio::time::timeout(STALL, request.send())
     .await
+    .map_err(|_| "stalled".to_string())?
     .map_err(|e| e.without_url().to_string())?;
   let status = res.status().as_u16();
   let content_type = res
@@ -87,14 +88,10 @@ async fn download_into(
   }
 
   if let Some(dir) = path.parent() {
-    tokio::fs::create_dir_all(dir)
-      .await
-      .map_err(|e| e.to_string())?;
+    tokio::fs::create_dir_all(dir).await.map_err(io)?;
   }
   // Written without blocking the runtime's threads, which other commands share.
-  let mut file = tokio::fs::File::create(path)
-    .await
-    .map_err(|e| e.to_string())?;
+  let mut file = tokio::fs::File::create(path).await.map_err(io)?;
   let mut head = Vec::with_capacity(4);
   let mut written = 0u64;
   let result: Result<(), String> = async {
@@ -110,10 +107,10 @@ async fn download_into(
         let take = (4 - head.len()).min(chunk.len());
         head.extend_from_slice(&chunk[..take]);
       }
-      file.write_all(&chunk).await.map_err(|e| e.to_string())?;
+      file.write_all(&chunk).await.map_err(io)?;
       written += chunk.len() as u64;
     }
-    file.flush().await.map_err(|e| e.to_string())
+    file.flush().await.map_err(io)
   }
   .await;
   if let Err(e) = result {
@@ -127,6 +124,12 @@ async fn download_into(
     head,
     written,
   })
+}
+
+/// A failure on this device (disk full, a write refused), told apart from the
+/// network's by its `io: ` prefix.
+fn io(e: std::io::Error) -> String {
+  format!("io: {e}")
 }
 
 /// How long a download may receive nothing before it fails.

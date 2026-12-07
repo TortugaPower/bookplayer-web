@@ -301,7 +301,11 @@ async function downloadNatively(
 		r = await files.downloadInto!(key, req.url, req.headers);
 	} catch (err) {
 		console.warn('Download failed', err);
-		throw new UnreachableError(req.url);
+		const message = String(err);
+		// This device's own failure (a full disk, a failed write): said as it is,
+		// not as the server being unreachable.
+		if (message.startsWith('io: ')) throw new Error(message.slice(4), { cause: err });
+		throw new UnreachableError(req.url, message);
 	}
 	if (r.status === 401 || r.status === 403) throw new SessionExpiredError();
 	if (r.status < 200 || r.status >= 300) throw new ServerHttpError(r.status, `HTTP ${r.status}`);

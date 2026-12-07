@@ -260,6 +260,15 @@ describe('downloading on desktop', () => {
 		expect(stored.size).toBe(0);
 	});
 
+	it("reports this device's own failure as itself, not as the server being unreachable", async () => {
+		downloadInto = vi.fn(async () => {
+			throw 'io: No space left on device (os error 28)';
+		});
+		const r = await downloadBooks(server, [book('j1', 'Dune')]);
+		expect(r.failed).toEqual(['Dune']);
+		expect(stored.size).toBe(0);
+	});
+
 	it('fails a book the server refuses, writing nothing', async () => {
 		downloadInto = native([], 500);
 		const r = await downloadBooks(server, [book('j1', 'Dune')]);
