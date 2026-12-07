@@ -1,19 +1,15 @@
 /**
  * Desktop implementation of FileStore over the app data directory
  * (`<AppData>/processed/<relativePath>`), served to the audio element through
- * Tauri's asset protocol.
+ * `media://` (src-tauri/src/media.rs).
  */
 import { convertFileSrc } from '@tauri-apps/api/core';
-import { appDataDir, join } from '@tauri-apps/api/path';
 import * as fs from '@tauri-apps/plugin-fs';
+import { mediaType } from '../paths';
 import type { FileStore, StoredFile } from './files';
 
 const BASE = { baseDir: fs.BaseDirectory.AppData };
 const rel = (p: string) => `processed/${p}`;
-
-async function absolute(p: string): Promise<string> {
-	return join(await appDataDir(), rel(p));
-}
 
 async function ensureParent(p: string): Promise<void> {
 	const dir = rel(p).split('/').slice(0, -1).join('/');
@@ -141,9 +137,13 @@ export function createTauriFiles(): FileStore {
 				newPathBaseDir: fs.BaseDirectory.AppData
 			});
 		},
-		playbackUrl: async (p) => {
+		// Through media:// (src-tauri/src/media.rs), which sends the type named here: the
+		// asset protocol guesses it from the bytes, and WebKit won't play an M4B as it guesses.
+		playbackUrl: async (p, name) => {
 			if (!(await fs.exists(rel(p), BASE).catch(() => false))) return null;
-			return convertFileSrc(await absolute(p));
+			const type = name ? mediaType(name) : null;
+			const url = convertFileSrc(p, 'media');
+			return type ? `${url}?type=${encodeURIComponent(type)}` : url;
 		},
 		releaseUrl: () => undefined,
 		estimate: async () => null,
