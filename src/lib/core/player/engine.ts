@@ -137,6 +137,8 @@ export class PlayerEngine {
 	private pausedAt: number | null = null;
 	private tickTimer: number | null = null;
 	private loadToken = 0;
+	/** Bumped each time the player hands over to another book (`handOver`). */
+	private handoverId = 0;
 	private siblings: LibraryItem[] = [];
 	private seekingTo: number | null = null;
 
@@ -242,6 +244,12 @@ export class PlayerEngine {
 		} = {}
 	): Promise<void> {
 		if (item.type === ItemType.FOLDER) return;
+		// If this load fails before a source is set, the previous book is put back.
+		const snapshot = this.snapshot();
+		const wasPlaying = this.state.playing;
+		// Another book: the player is its from the press on, not once it has loaded.
+		const handover =
+			!opts.adopting && item.uuid !== this.state.item?.uuid ? await this.handOver(item) : null;
 		// A play asks the server first, as on iOS, and then starts from the stored row,
 		// which another device's newer play may have moved: one you asked for, and the
 		// player moving on by itself to the next book (end of a book, past a failed
@@ -250,7 +258,12 @@ export class PlayerEngine {
 		if (opts.autoplay && !opts.adopting && this.waitBeforePlay) {
 			const ticket = ++this.playTicket;
 			const stored = await this.waitBeforePlay(item);
-			if (ticket !== this.playTicket) return;
+			if (ticket !== this.playTicket) {
+				// Paused while waiting, and no other book pressed since: this one stays,
+				// paused and not loaded; play loads it.
+				if (handover === this.handoverId) this.emit({ loading: false });
+				return;
+			}
 			// A finished book the player starts over keeps its start, unless another
 			// device played it after this one did: that play wins, as on iOS.
 			if (stored) item = opts.restarting && !serverPlayIsNewer(stored, item) ? item : stored;
@@ -258,14 +271,12 @@ export class PlayerEngine {
 		// A failure skips ahead only if playback was already going: you were
 		// listening, or the player was moving on by itself. Tapping a book while
 		// idle or paused shows the problem and stays put.
-		this.advanceOnFailure = this.state.playing || !!opts.continuing;
+		this.advanceOnFailure = wasPlaying || !!opts.continuing;
 		this.pendingSkip = null;
 		const token = ++this.loadToken;
 		this.resignedFor = null;
 		if (!opts.adopting) await this.saveBeforeLeaving();
 		this.clearSleepIfChapterArmed(item);
-		// If this load fails before a source is set, the previous book stays loaded.
-		const snapshot = this.snapshot();
 		this.emit({
 			loading: true,
 			error: null,
@@ -693,6 +704,36 @@ export class PlayerEngine {
 		await this.seekToChapter(this.state.chapterIndex - 1);
 	}
 
+	/**
+	 * Switch the player to another book at once: save and stop the one playing,
+	 * then show the new one, loading, with its own saved position and no chapters
+	 * yet. Until now the old book kept playing, with its chapters around the
+	 * progress bar, through the server check and the chapter read, which for a
+	 * cloud book take seconds. Returns this handover's id.
+	 */
+	private async handOver(item: LibraryItem): Promise<number> {
+		const id = ++this.handoverId;
+		await this.saveBeforeLeaving();
+		this.stopTicks();
+		// `playing` first, so the element's pause event isn't taken as the browser's.
+		this.emit({ playing: false });
+		this.audio?.pause();
+		// The old file's time updates stop counting, and play waits for this load.
+		this.fileIndex = -1;
+		this.timelineItem = null;
+		this.emit({
+			item,
+			loading: true,
+			error: null,
+			isVideo: false,
+			timeline: null,
+			position: item.currentTime,
+			duration: item.duration,
+			chapterIndex: -1
+		});
+		return id;
+	}
+
 	private snapshot() {
 		const { item, timeline, position, duration, chapterIndex, playing } = this.state;
 		return {
@@ -717,7 +758,8 @@ export class PlayerEngine {
 			position: snap.position,
 			duration: snap.duration,
 			chapterIndex: snap.chapterIndex,
-			playing: snap.playing,
+			// Paused by the handover, it stays paused: playing it again needs a press.
+			playing: snap.playing && !!this.audio && !this.audio.paused,
 			loading: false
 		});
 	}
