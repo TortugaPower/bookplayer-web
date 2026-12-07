@@ -98,6 +98,11 @@ async function open(p: string): Promise<StoredFile | null> {
 			const id = uuid();
 			const cancel = () => void invoke('cancel_upload', { id }).catch(() => undefined);
 			signal?.addEventListener('abort', cancel, { once: true });
+			// Aborted while the import above loaded: the listener came too late for it.
+			if (signal?.aborted) {
+				signal.removeEventListener('abort', cancel);
+				return null;
+			}
 			try {
 				return await invoke<number>('upload_part', { id, key: p, start, end, url });
 			} catch (err) {

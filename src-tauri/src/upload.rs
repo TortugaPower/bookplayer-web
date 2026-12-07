@@ -13,8 +13,10 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use tokio::sync::oneshot;
 
@@ -51,6 +53,10 @@ pub async fn upload_part<R: Runtime>(
   url: String,
 ) -> Result<u16, String> {
   let (cancel, cancelled) = oneshot::channel();
+  // Cancelled before it got here (the two calls can arrive in either order).
+  if early_cancels().lock().map_err(|e| e.to_string())?.remove(&id) {
+    return Err("cancelled".into());
+  }
   in_flight()
     .lock()
     .map_err(|e| e.to_string())?
@@ -62,11 +68,25 @@ pub async fn upload_part<R: Runtime>(
   }
 }
 
-/// Abandon the part `id`, if it is still under way.
+/// Ids cancelled before their part started, so it doesn't start.
+fn early_cancels() -> &'static Mutex<HashSet<String>> {
+  static EARLY: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+  EARLY.get_or_init(Default::default)
+}
+
+/// Abandon the part `id`: under way, or about to start. A part that already ended
+/// leaves an id nobody asks for again, a few bytes.
 #[tauri::command]
 pub fn cancel_upload(id: String) {
-  if let Some(cancel) = in_flight().lock().ok().and_then(|mut p| p.remove(&id)) {
-    let _ = cancel.send(());
+  match in_flight().lock().ok().and_then(|mut p| p.remove(&id)) {
+    Some(cancel) => {
+      let _ = cancel.send(());
+    }
+    None => {
+      if let Ok(mut early) = early_cancels().lock() {
+        early.insert(id);
+      }
+    }
   }
 }
 
@@ -105,20 +125,47 @@ async fn send_part<R: Runtime>(
     return Err("file shorter than expected".into());
   }
   let client = client()?;
-  // No extra headers: the signature covers `host` only. Errors leave out the URL:
-  // a presigned URL works as a credential for the user's file.
-  // A stalled part fails (and the queue moves on) instead of holding its worker
-  // forever: a limit sized to the part at 256 kbit/s, never under 5 minutes.
-  let limit = Duration::from_secs((body.len() as u64 / (32 * 1024)).max(300));
-  let res = client
+  let len = body.len();
+
+  // A part fails only when it stops moving: no bytes taken for STALL. A slow link
+  // that keeps sending is never cut off (four parts share it, so each can be slow).
+  // The body goes out in small chunks, each one taken marking progress.
+  let started = Instant::now();
+  let last = Arc::new(AtomicU64::new(0));
+  let progress = last.clone();
+  let chunks: Vec<Vec<u8>> = body.chunks(CHUNK).map(<[u8]>::to_vec).collect();
+  drop(body);
+  let stream = futures_util::stream::iter(chunks.into_iter().map(move |chunk| {
+    progress.store(started.elapsed().as_secs(), Ordering::Relaxed);
+    Ok::<_, std::io::Error>(chunk)
+  }));
+  // No extra headers but the length: the signature covers `host` only, and S3 needs
+  // the length of a streamed body. Errors leave out the URL: a presigned URL works
+  // as a credential for the user's file.
+  let send = client
     .put(url)
-    .timeout(limit)
-    .body(body)
-    .send()
-    .await
-    .map_err(|e| e.without_url().to_string())?;
-  Ok(res.status().as_u16())
+    .header(reqwest::header::CONTENT_LENGTH, len)
+    .body(reqwest::Body::wrap_stream(stream))
+    .send();
+  let stalled = async {
+    loop {
+      tokio::time::sleep(Duration::from_secs(15)).await;
+      if started.elapsed().as_secs() - last.load(Ordering::Relaxed) > STALL.as_secs() {
+        return;
+      }
+    }
+  };
+  tokio::select! {
+    res = send => Ok(res.map_err(|e| e.without_url().to_string())?.status().as_u16()),
+    _ = stalled => Err("stalled".into()),
+  }
 }
+
+/// How long a part may take no bytes before it fails. Generous: the system's send
+/// buffer can hold a few MB, which a slow link takes minutes to drain.
+const STALL: Duration = Duration::from_secs(600);
+/// The size of each piece of the body handed to the connection.
+const CHUNK: usize = 64 * 1024;
 
 /// One client for every part, so they share connections to S3.
 fn client() -> Result<&'static reqwest::Client, String> {
@@ -151,7 +198,11 @@ mod tests {
     cancel_upload("part-1".into());
     assert!(rx.try_recv().is_ok(), "its own id cancels it");
     assert!(!in_flight().lock().unwrap().contains_key("part-1"));
-    // A part already gone: nothing to do, no panic.
-    cancel_upload("part-1".into());
+  }
+
+  #[test]
+  fn a_cancel_that_arrives_first_is_kept_for_the_part() {
+    cancel_upload("part-early".into());
+    assert!(early_cancels().lock().unwrap().contains("part-early"));
   }
 }
