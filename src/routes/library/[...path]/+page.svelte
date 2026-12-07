@@ -252,7 +252,7 @@
 			return;
 		}
 		try {
-			const picked = await pickDiskFiles();
+			const picked = await pickDiskFiles(m.import_filter_audio());
 			if (picked.length === 0) return;
 			pendingFiles = picked;
 			showImport = true;

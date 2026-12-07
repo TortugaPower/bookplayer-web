@@ -18,20 +18,25 @@ export interface DiskFile {
 	path: string;
 }
 
-const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
+/** A disk path's file name. Not `paths.ts`'s helper: Windows paths use `\\`. */
+const diskBaseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 
-/** The files picked, or none when the dialog was cancelled. */
-export async function pickDiskFiles(): Promise<DiskFile[]> {
+/** The files picked, or none when the dialog was cancelled. `filterName` labels the dialog's file filter. */
+export async function pickDiskFiles(filterName: string): Promise<DiskFile[]> {
 	const { open } = await import('@tauri-apps/plugin-dialog');
 	const picked = await open({
 		multiple: true,
 		directory: false,
-		filters: [{ name: 'Audio', extensions: [...AUDIO_EXTENSIONS] }]
+		filters: [{ name: filterName, extensions: [...AUDIO_EXTENSIONS] }]
 	});
 	const paths = picked === null ? [] : Array.isArray(picked) ? picked : [picked];
 	const fs = await import('@tauri-apps/plugin-fs');
 	return Promise.all(
-		paths.map(async (path) => ({ name: baseName(path), size: (await fs.stat(path)).size, path }))
+		paths.map(async (path) => ({
+			name: diskBaseName(path),
+			size: (await fs.stat(path)).size,
+			path
+		}))
 	);
 }
 

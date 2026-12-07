@@ -32,6 +32,7 @@ describe('paths', () => {
 	it('types a stored copy from its name, as Safari needs to play an M4B', () => {
 		expect(mediaType('Book.M4B')).toBe('audio/mp4');
 		expect(mediaType('Show.mp4')).toBe('video/mp4');
+		expect(mediaType('clip.3gp')).toBe('video/3gpp');
 		expect(mediaType('song.mid')).toBeNull();
 		const untyped = new Blob([new Uint8Array(4)]);
 		const typed = withMediaType(untyped, 'Book.m4b');

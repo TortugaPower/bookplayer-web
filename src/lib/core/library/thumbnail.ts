@@ -3,7 +3,7 @@
  * Used at import, when a file is re-attached, and lazily for video items
  * that still have no artwork.
  */
-import { isVideoFile } from '../paths';
+import { isVideoFile, withMediaType } from '../paths';
 import type { LibraryItem } from '../types';
 import { audioRead } from './audio';
 import * as repo from './repository';
@@ -135,7 +135,10 @@ export async function ensureVideoArtwork(item: LibraryItem, file?: Blob): Promis
 		if (existing && !(await isBlackImage(existing))) return;
 		const blob = file ?? (await audioRead(item));
 		if (!blob) return;
-		const frame = await captureVideoFrame(blob);
+		// A stored copy has no type, and Safari won't decode an untyped MP4 or MOV.
+		const frame = await captureVideoFrame(
+			withMediaType(blob, item.originalFileName ?? item.relativePath)
+		);
 		if (frame) await repo.putArtwork(item.uuid, frame);
 	} finally {
 		inFlight.delete(item.uuid);

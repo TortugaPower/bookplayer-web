@@ -70,6 +70,8 @@
 	"import_done": "Imported {count} files",
 	"import_duplicates": "{count} duplicates skipped",
 	"import_failed": "{count} files couldn't be imported: {names}",
+	"import_failed_one": "{name} couldn't be imported",
+	"import_filter_audio": "Audio",
 	"import_no_audio": "No audio files were selected.",
 	"import_drop": "Drop audio files to import",
 	"player_play": "Play",

@@ -8,6 +8,7 @@
 	import { ItemType, type LibraryItem } from '$lib/core/types';
 	import { toast } from './toast.svelte';
 	import { m } from '$lib/paraglide/messages';
+	import { getLocale } from '$lib/paraglide/runtime';
 
 	let {
 		open = $bindable(false),
@@ -87,7 +88,12 @@
 			if (r.duplicates.length) toast.show(m.import_duplicates({ count: r.duplicates.length }));
 			if (r.skipped.length)
 				toast.show(
-					m.import_failed({ count: r.skipped.length, names: r.skipped.join(', ') }),
+					r.skipped.length === 1
+						? m.import_failed_one({ name: r.skipped[0] })
+						: m.import_failed({
+								count: r.skipped.length,
+								names: new Intl.ListFormat(getLocale(), { type: 'conjunction' }).format(r.skipped)
+							}),
 					'error'
 				);
 		} catch (err) {

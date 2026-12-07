@@ -111,6 +111,8 @@ export function mediaType(name: string): string | null {
 			return 'audio/wav';
 		case 'webm':
 			return 'video/webm';
+		case '3gp':
+			return 'video/3gpp';
 		default:
 			return null;
 	}
