@@ -91,6 +91,10 @@ fn serve(base: &Path, request: &Request<Vec<u8>>) -> Result<Response<Vec<u8>>, S
       .take(end - start + 1)
       .read_to_end(&mut body)
       .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    // The file shrank since its size was read (rewritten while playing): nothing to send.
+    if body.is_empty() {
+      return Err(StatusCode::INTERNAL_SERVER_ERROR);
+    }
   }
 
   let content_type = media_type(uri.query()).unwrap_or_else(|| {

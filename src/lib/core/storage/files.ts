@@ -1,7 +1,8 @@
 /**
  * Audio file storage interface. Browsers keep files in the Origin Private
  * File System; the desktop app keeps them under the app data directory and
- * streams them through Tauri's asset protocol, which supports Range requests.
+ * streams them through the app's own `media://` protocol (src-tauri/src/media.rs),
+ * which supports Range requests.
  */
 import { isTauri } from '../platform';
 
