@@ -16,7 +16,13 @@ export interface PanelMemory {
 export const freshPanel = (): PanelMemory => ({ lastUuid: null, parked: null });
 
 export function nextPanel(
-	s: { isVideo: boolean; item: { uuid: string } | null; loading: boolean },
+	s: {
+		isVideo: boolean;
+		item: { uuid: string } | null;
+		loading: boolean;
+		/** Set once a book has loaded; null during a switch and after one that failed. */
+		timeline: unknown;
+	},
 	visible: boolean,
 	memory: PanelMemory,
 	showOnStart: boolean
@@ -29,11 +35,12 @@ export function nextPanel(
 		else if (memory.parked !== null) visible = memory.parked;
 		return { visible, memory: { lastUuid: uuid, parked: null } };
 	}
-	if (s.loading) {
-		// Mid-switch: keep how the panel was, in case this video comes back.
-		const parked = memory.parked ?? (memory.lastUuid ? visible : null);
-		return { visible: false, memory: { lastUuid: memory.lastUuid, parked } };
-	}
-	// Another book loaded: a video after this is a new start.
-	return { visible: false, memory: freshPanel() };
+	// Another book really loaded (it has a timeline), or nothing is loaded: a video
+	// after this is a new start.
+	if (!s.loading && (s.item === null || s.timeline !== null))
+		return { visible: false, memory: freshPanel() };
+	// Mid-switch, or a switch that failed and is about to put this video back (a
+	// missing file reports its problem first): keep how the panel was.
+	const parked = memory.parked ?? (memory.lastUuid ? visible : null);
+	return { visible: false, memory: { lastUuid: memory.lastUuid, parked } };
 }
