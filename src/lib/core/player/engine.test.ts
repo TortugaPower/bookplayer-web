@@ -383,3 +383,41 @@ describe('putting the previous book back', () => {
 		expect(engine.state.playing).toBe(false);
 	});
 });
+
+describe('play pressed during a load that did not ask the server', () => {
+	it('asks the server before it starts, once the book is loaded', async () => {
+		const engine = new PlayerEngine();
+		const audio = {
+			readyState: 1,
+			currentTime: 0,
+			duration: 100,
+			muted: false,
+			playbackRate: 1,
+			volume: 1,
+			paused: true,
+			load: vi.fn(),
+			pause: vi.fn(),
+			play: vi.fn(async () => undefined)
+		};
+		const internals = engine as unknown as Internals & {
+			loadToken: number;
+			sourceFor(item: LibraryItem): Promise<string>;
+			loadFileAt(position: number, autoplay: boolean, token: number): Promise<void>;
+		};
+		internals.audio = audio;
+		internals.fileIndex = -1;
+		internals.sourceFor = async () => 'blob:book';
+		const timeline = {
+			files: [{ item: { ...book, relativePath: 'Dune.m4b' }, start: 0, duration: 100 }],
+			chapters: [
+				{ title: 'Dune', start: 0, duration: 100, chapterOffset: 0, fileIndex: 0, index: 0 }
+			],
+			duration: 100
+		};
+		// A load without autoplay (the restore at launch), with Play pressed meanwhile.
+		engine.state = { ...engine.state, item: book, timeline, loading: true, pendingPlay: true };
+		const play = vi.spyOn(engine, 'play').mockResolvedValue(undefined);
+		await internals.loadFileAt(0, false, internals.loadToken);
+		expect(play).toHaveBeenCalledOnce();
+	});
+});

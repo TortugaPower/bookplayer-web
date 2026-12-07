@@ -549,9 +549,10 @@ export class PlayerEngine {
 			chapterIndex: chapterIndexAt(t, position)
 		});
 		this.updateMediaSessionMetadata();
-		// A load that plays has asked the server already (`load`), or is the player
-		// moving on by itself, which doesn't: start without asking again.
-		if (go) await this.startLoaded();
+		// A load that plays has asked the server already (`load`): start without
+		// asking again. Play pressed during a load that didn't (the restore at launch,
+		// a book's page opening) goes through play(), which asks first.
+		if (go) await (autoplay ? this.startLoaded() : this.play());
 	}
 
 	private seekElement(local: number): Promise<void> {
