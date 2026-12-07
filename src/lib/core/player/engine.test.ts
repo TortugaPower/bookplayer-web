@@ -347,6 +347,17 @@ describe('pressing another book', () => {
 		expect(engine.state.item?.uuid).toBe('b3');
 	});
 
+	it('plays the next book when Next is pressed while a pressed book loads to play', async () => {
+		const { engine, internals } = playingEngine();
+		const third = { uuid: 'b3', type: ItemType.BOOK, title: 'Third' } as LibraryItem;
+		(internals as unknown as { siblings: LibraryItem[] }).siblings = [book, other, third];
+		void engine.load(other, { autoplay: true });
+		await new Promise((r) => setTimeout(r, 0));
+		const load = vi.spyOn(engine, 'load').mockResolvedValue(undefined);
+		await engine.nextBook();
+		expect(load).toHaveBeenCalledWith(third, { autoplay: true });
+	});
+
 	it('keeps the previous book paused when Pause was pressed before the pressed one failed', async () => {
 		const { engine, audio, internals } = playingEngine();
 		const snapshot = (engine as unknown as { snapshot(): unknown }).snapshot();

@@ -35,7 +35,12 @@
 		display: grid;
 		place-items: center;
 		border-radius: inherit;
-		animation: pulse 2s ease-out infinite alternate;
+		/* Shown only once loading has lasted a moment: a resume sets loading for an
+		   instant, and the wave would blink over the cover each time. */
+		opacity: 0;
+		animation:
+			appear 0.2s ease-out 0.25s forwards,
+			pulse 2s ease-out infinite alternate;
 		z-index: 1;
 	}
 	.bars {
@@ -58,6 +63,11 @@
 	.compact i {
 		width: 3px;
 	}
+	@keyframes appear {
+		to {
+			opacity: 1;
+		}
+	}
 	@keyframes pulse {
 		from {
 			background: rgba(0, 0, 0, 0.2);
@@ -68,7 +78,7 @@
 	}
 	@media (prefers-reduced-motion: reduce) {
 		.wave {
-			animation: none;
+			animation: appear 0.2s ease-out 0.25s forwards;
 			background: rgba(0, 0, 0, 0.5);
 		}
 	}

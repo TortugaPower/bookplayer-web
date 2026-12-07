@@ -162,6 +162,14 @@ export class PlayerEngine {
 		}
 	}
 
+	/**
+	 * Playing, or loading a book to play: what the buttons show (Pause), and what a
+	 * press decides from. During a hand-over `playing` is false until the book starts.
+	 */
+	private get wantsPlay(): boolean {
+		return this.state.playing || (this.state.loading && this.state.pendingPlay);
+	}
+
 	/** Pull the latest metadata for the loaded item, keeping the live playback fields. */
 	private async refreshItem(): Promise<void> {
 		const current = this.state.item;
@@ -255,7 +263,7 @@ export class PlayerEngine {
 		if (item.type === ItemType.FOLDER) return;
 		// If this load fails before a source is set, the previous book is put back.
 		const snapshot = this.snapshot();
-		const wasPlaying = this.state.playing;
+		const wasPlaying = this.wantsPlay;
 		// Another book: the player is its from the press on, not once it has loaded.
 		const handover =
 			!opts.adopting && item.uuid !== this.state.item?.uuid
@@ -685,7 +693,7 @@ export class PlayerEngine {
 
 	async toggle(): Promise<void> {
 		// A book loading to play shows Pause (as on iOS): pressing it cancels the play.
-		if (this.state.playing || (this.state.loading && this.state.pendingPlay)) await this.pause();
+		if (this.wantsPlay) await this.pause();
 		else await this.play();
 	}
 
@@ -963,13 +971,13 @@ export class PlayerEngine {
 
 	async nextBook(): Promise<void> {
 		const n = this.neighbor(1);
-		if (n) await this.load(n, { autoplay: this.state.playing });
+		if (n) await this.load(n, { autoplay: this.wantsPlay });
 	}
 
 	/** Previous book in the folder; with none, restart the current one from the top. */
 	async previousBook(): Promise<void> {
 		const p = this.neighbor(-1);
-		if (p) await this.load(p, { autoplay: this.state.playing });
+		if (p) await this.load(p, { autoplay: this.wantsPlay });
 		else await this.seek(0);
 	}
 
