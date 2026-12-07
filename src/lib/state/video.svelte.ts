@@ -1,5 +1,6 @@
 import { player, playerView } from './player.svelte';
 import { settings } from './settings.svelte';
+import { freshPanel, nextPanel, type PanelMemory } from '$lib/core/player/video-panel';
 
 /**
  * Where the video picture is shown. The media element itself lives in the
@@ -10,7 +11,7 @@ class VideoState {
 	visible = $state(false);
 	/** The browser's picture-in-picture window is showing the video. */
 	pip = $state(false);
-	private lastUuid: string | null = null;
+	private panel: PanelMemory = freshPanel();
 	private wired = false;
 
 	init() {
@@ -21,15 +22,12 @@ class VideoState {
 		if (!media.isConnected) document.getElementById('media-stash')?.appendChild(media);
 		media.addEventListener('enterpictureinpicture', () => (this.pip = true));
 		media.addEventListener('leavepictureinpicture', () => (this.pip = false));
-		// A video book starting shows the panel when the setting says so.
+		// A video book starting shows the panel when the setting says so; a switch
+		// that fails brings it back as it was (core/player/video-panel.ts).
 		player.onChange((s) => {
-			// `isVideo` is known only once the file's source is set, after the item.
-			const uuid = s.isVideo ? (s.item?.uuid ?? null) : null;
-			if (uuid && uuid !== this.lastUuid && settings.value.video_show_on_start) this.visible = true;
-			this.lastUuid = uuid;
-			if (!s.isVideo) {
-				this.visible = false;
-			}
+			const next = nextPanel(s, this.visible, this.panel, settings.value.video_show_on_start);
+			this.panel = next.memory;
+			if (next.visible !== this.visible) this.visible = next.visible;
 		});
 		document.addEventListener('visibilitychange', () => {
 			if (
