@@ -98,7 +98,7 @@ vi.mock('../library/repository', async (actual) => ({
 	childrenOf: async () => [],
 	rollupPath: async () => []
 }));
-vi.mock('../library/audio', () => ({ audioRead: vi.fn() }));
+vi.mock('../library/audio', () => ({ audioOpen: vi.fn() }));
 vi.mock('./multipart', () => ({ runUpload: vi.fn() }));
 /** taskIDs the outbox already holds (queued, running or parked). */
 const existingTasks = new Set<string>();

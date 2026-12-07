@@ -7,7 +7,8 @@ import { isAudioFile } from '../paths';
 import type { Chapter, LibraryItem } from '../types';
 import { audioWrite } from './audio';
 import { ensureVideoArtwork } from './thumbnail';
-import { parseLocal, syntheticChapter } from './metadata';
+import { syntheticChapter } from './metadata';
+import { parseOffThread } from './metadata-thread';
 import * as repo from './repository';
 
 export async function relinkFile(item: LibraryItem, file: File): Promise<LibraryItem> {
@@ -19,7 +20,7 @@ export async function relinkFile(item: LibraryItem, file: File): Promise<Library
 		originalFileName: item.originalFileName ?? file.name
 	};
 	try {
-		const meta = await parseLocal(file);
+		const meta = await parseOffThread(file);
 		if (meta.duration) updated = { ...updated, duration: meta.duration };
 		const chapters: Chapter[] =
 			meta.chapters.length > 0

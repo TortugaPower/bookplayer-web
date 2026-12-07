@@ -431,8 +431,8 @@ export class PlayerEngine {
 		try {
 			local = await audioOpen(file);
 			if (local) {
-				const { parseStored } = await import('../library/metadata');
-				const meta = await parseStored(local);
+				const { parseOffThread } = await import('../library/metadata-thread');
+				const meta = await parseOffThread(local);
 				chapters = meta.chapters.length
 					? meta.chapters.map((c) => ({ ...c, bookUuid: file.uuid }))
 					: [syntheticChapter(file.uuid, file.title, file.duration)];

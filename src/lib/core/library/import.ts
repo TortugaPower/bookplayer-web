@@ -8,13 +8,8 @@ import { isAudioFile, joinPath, naturalCompare, stripExtension, withMediaType } 
 import { ItemType, type Chapter, type LibraryItem } from '../types';
 import { getFiles } from '../storage/files';
 import { ensureVideoArtwork } from './thumbnail';
-import {
-	parseLocal,
-	parseStored,
-	syntheticChapter,
-	probeDuration,
-	type ParsedMetadata
-} from './metadata';
+import { syntheticChapter, probeDuration, type ParsedMetadata } from './metadata';
+import { parseOffThread } from './metadata-thread';
 import { queueAutoMatch } from '../integrations/hardcover-sync';
 import * as repo from './repository';
 import { queueUploadMetadata } from '../sync/engine';
@@ -70,7 +65,7 @@ interface Source {
 function pickedSource(file: File): Source {
 	return {
 		name: file.name,
-		parse: () => parseLocal(file),
+		parse: () => parseOffThread(file),
 		probe: () => probeDuration(withMediaType(file, file.name)),
 		place: async (id) => (await getFiles()).write(id, file),
 		file
@@ -87,7 +82,7 @@ function storedSource(key: string, name: string): Source {
 		parse: async () => {
 			const stored = await (await getFiles()).open(key);
 			if (!stored) throw new Error('Stored file is missing');
-			return parseStored(stored);
+			return parseOffThread(stored);
 		},
 		probe: async () => {
 			const files = await getFiles();
