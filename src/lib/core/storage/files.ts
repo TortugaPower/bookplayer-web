@@ -42,6 +42,24 @@ export interface FileStore {
 	estimate(): Promise<{ usage: number; quota: number } | null>;
 	requestPersistence(): Promise<boolean>;
 	storageCritical(): Promise<boolean>;
+	/**
+	 * Desktop: GET a URL straight into `relativePath` natively, the bytes never
+	 * entering the page. Nothing is written for a refusal (non-2xx) or a zip by its
+	 * type. Throws when no answer came or the transfer broke (nothing left behind).
+	 */
+	downloadInto?(
+		relativePath: string,
+		url: string,
+		headers: Record<string, string>
+	): Promise<NativeDownload>;
+}
+
+export interface NativeDownload {
+	status: number;
+	contentType: string | null;
+	/** The first bytes written. */
+	head: Uint8Array;
+	written: number;
 }
 
 let filesPromise: Promise<FileStore> | null = null;
