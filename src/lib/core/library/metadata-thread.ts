@@ -25,17 +25,37 @@ function inPage(source: Blob | StoredFile): Promise<ParsedMetadata> {
 	return source instanceof Blob ? parseLocal(source) : parseStored(source);
 }
 
+/** How the worker is made; tests put a fake in its place. */
+let createWorker = async (): Promise<Worker> => {
+	const { default: MetadataWorker } = await import('./metadata.worker?worker');
+	return new MetadataWorker();
+};
+
+/** Set by tests, where there is no real Worker: start one from their factory anyway. */
+let fakeWorkers = false;
+
+/** For tests: use `factory` for the next worker, or none (null). */
+export function useWorkerForTests(factory: (() => Worker) | null): void {
+	fakeWorkers = true;
+	createWorker = async () => {
+		if (!factory) throw new Error('No worker');
+		return factory();
+	};
+	worker = null;
+}
+
 function start(): Promise<Worker | null> {
 	if (worker) return worker;
 	worker = (async () => {
-		if (typeof Worker === 'undefined') return null;
+		if (typeof Worker === 'undefined' && !fakeWorkers) return null;
 		try {
-			const { default: MetadataWorker } = await import('./metadata.worker?worker');
-			const w = new MetadataWorker();
+			const w = await createWorker();
 			w.addEventListener('message', (e: MessageEvent<Outgoing>) => void onMessage(w, e.data));
-			// The worker itself failed (it didn't load): what it held is read here.
+			// The worker itself failed: what it held is read here, and it is stopped,
+			// so nothing it still runs waits on the page.
 			w.addEventListener('error', () => {
 				worker = Promise.resolve(null);
+				w.terminate();
 				for (const [id, job] of jobs) {
 					jobs.delete(id);
 					inPage(job.source).then(job.resolve, job.reject);
@@ -52,7 +72,11 @@ function start(): Promise<Worker | null> {
 
 async function onMessage(w: Worker, msg: Outgoing): Promise<void> {
 	const job = jobs.get(msg.id);
-	if (!job) return;
+	if (!job) {
+		// A job that moved to the page: the worker's read fails instead of hanging.
+		if (msg.type === 'range') w.postMessage({ type: 'range', key: msg.key, data: null });
+		return;
+	}
 	if (msg.type === 'range') {
 		let data: ArrayBuffer | null = null;
 		try {
