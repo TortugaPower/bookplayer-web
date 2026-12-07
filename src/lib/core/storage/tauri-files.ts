@@ -5,6 +5,7 @@
  */
 import { convertFileSrc } from '@tauri-apps/api/core';
 import * as fs from '@tauri-apps/plugin-fs';
+import { uuid } from '../id';
 import { mediaType } from '../paths';
 import type { FileStore, StoredFile } from './files';
 
@@ -89,13 +90,21 @@ async function open(p: string): Promise<StoredFile | null> {
 		blob: null,
 		// Native (src-tauri/src/upload.rs): the HTTP plugin would send the body to Rust
 		// as a JSON array of numbers, and an upload's 64 MB parts froze the app.
-		putRange: async (url, start, end) => {
+		// Cancelled through `signal`, as the page's own fetch is: sign-out, a plan that
+		// lost uploads, an upload S3 no longer has.
+		putRange: async (url, start, end, signal) => {
+			if (signal?.aborted) return null;
 			const { invoke } = await import('@tauri-apps/api/core');
+			const id = uuid();
+			const cancel = () => void invoke('cancel_upload', { id }).catch(() => undefined);
+			signal?.addEventListener('abort', cancel, { once: true });
 			try {
-				return await invoke<number>('upload_part', { key: p, start, end, url });
+				return await invoke<number>('upload_part', { id, key: p, start, end, url });
 			} catch (err) {
-				console.warn('Part upload failed', err);
+				if (!signal?.aborted) console.warn('Part upload failed', err);
 				return null;
+			} finally {
+				signal?.removeEventListener('abort', cancel);
 			}
 		}
 	};

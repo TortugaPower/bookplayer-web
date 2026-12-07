@@ -67,7 +67,7 @@ vi.mock('./outbox', async () => {
 	};
 });
 
-const { runUpload, REQUESTED_PART_SIZE } = await import('./multipart');
+const { cancelUploads, runUpload, REQUESTED_PART_SIZE } = await import('./multipart');
 
 const item = { uuid: 'book-1', type: ItemType.BOOK } as LibraryItem;
 /** A file of `parts` full parts plus a short last one. */
@@ -132,6 +132,29 @@ describe('multipart upload', () => {
 		expect(slice).not.toHaveBeenCalled();
 		expect(calls.some((c) => c.startsWith('put:'))).toBe(false);
 		expect(calls.at(-1)).toBe('complete');
+	});
+
+	it('stops native parts too when uploads are cancelled (sign-out, plan change)', async () => {
+		const d = deps(fileOf(1));
+		const stored = await d.readFile();
+		const signals: AbortSignal[] = [];
+		Object.assign(stored, {
+			// The first send hangs until cancelled; the retry goes through.
+			putRange: vi.fn(async (url: string, _a: number, _b: number, signal: AbortSignal) => {
+				if (signals.push(signal) > 1) {
+					s3.parts.add(Number(url.split('/').pop()));
+					return 200;
+				}
+				return new Promise<number | null>((resolve) =>
+					signal.addEventListener('abort', () => resolve(null))
+				);
+			})
+		});
+		const run = runUpload(task(), item, d).catch(() => undefined);
+		await vi.waitFor(() => expect(signals).toHaveLength(1));
+		cancelUploads();
+		expect(signals[0].aborted).toBe(true);
+		await run;
 	});
 
 	it('resumes from the parts S3 holds, never from memory', async () => {
