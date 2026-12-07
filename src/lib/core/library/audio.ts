@@ -24,11 +24,6 @@ export async function audioExists(item: LibraryItem): Promise<boolean> {
 	return (await locate(item)) !== null;
 }
 
-export async function audioRead(item: LibraryItem): Promise<Blob | null> {
-	const key = await locate(item);
-	return key ? (await getFiles()).read(key) : null;
-}
-
 /** The book's file, read a range at a time: for anything that may be large (uploads, parsing). */
 export async function audioOpen(item: LibraryItem): Promise<StoredFile | null> {
 	const key = await locate(item);
