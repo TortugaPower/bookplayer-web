@@ -340,6 +340,7 @@ dependencies = [
 name = "bookplayer"
 version = "0.2.7"
 dependencies = [
+ "bytes",
  "futures-util",
  "log",
  "percent-encoding",

@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use bytes::Bytes;
 use tokio::sync::oneshot;
 
 use tauri::{AppHandle, Manager, Runtime};
@@ -25,9 +26,18 @@ use tauri_plugin_http::reqwest;
 
 use crate::media::under;
 
-/// The parts under way, by id, each with the sender that cancels it.
-fn in_flight() -> &'static Mutex<HashMap<String, oneshot::Sender<()>>> {
-  static PARTS: OnceLock<Mutex<HashMap<String, oneshot::Sender<()>>>> = OnceLock::new();
+/// Parts under way, and ids cancelled before their part started. One lock for
+/// both: a part starting and its cancel can't miss each other.
+#[derive(Default)]
+struct Parts {
+  /// By id, each with the sender that cancels it.
+  in_flight: HashMap<String, oneshot::Sender<()>>,
+  /// Cancelled before their part got here (the two calls arrive in either order).
+  early: HashSet<String>,
+}
+
+fn parts() -> &'static Mutex<Parts> {
+  static PARTS: OnceLock<Mutex<Parts>> = OnceLock::new();
   PARTS.get_or_init(Default::default)
 }
 
@@ -35,8 +45,8 @@ fn in_flight() -> &'static Mutex<HashMap<String, oneshot::Sender<()>>> {
 struct Registered(String);
 impl Drop for Registered {
   fn drop(&mut self) {
-    if let Ok(mut parts) = in_flight().lock() {
-      parts.remove(&self.0);
+    if let Ok(mut parts) = parts().lock() {
+      parts.in_flight.remove(&self.0);
     }
   }
 }
@@ -53,14 +63,13 @@ pub async fn upload_part<R: Runtime>(
   url: String,
 ) -> Result<u16, String> {
   let (cancel, cancelled) = oneshot::channel();
-  // Cancelled before it got here (the two calls can arrive in either order).
-  if early_cancels().lock().map_err(|e| e.to_string())?.remove(&id) {
-    return Err("cancelled".into());
+  {
+    let mut parts = parts().lock().map_err(|e| e.to_string())?;
+    if parts.early.remove(&id) {
+      return Err("cancelled".into());
+    }
+    parts.in_flight.insert(id.clone(), cancel);
   }
-  in_flight()
-    .lock()
-    .map_err(|e| e.to_string())?
-    .insert(id.clone(), cancel);
   let _registered = Registered(id);
   tokio::select! {
     result = send_part(app, key, start, end, url) => result,
@@ -68,24 +77,17 @@ pub async fn upload_part<R: Runtime>(
   }
 }
 
-/// Ids cancelled before their part started, so it doesn't start.
-fn early_cancels() -> &'static Mutex<HashSet<String>> {
-  static EARLY: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-  EARLY.get_or_init(Default::default)
-}
-
 /// Abandon the part `id`: under way, or about to start. A part that already ended
 /// leaves an id nobody asks for again, a few bytes.
 #[tauri::command]
 pub fn cancel_upload(id: String) {
-  match in_flight().lock().ok().and_then(|mut p| p.remove(&id)) {
+  let Ok(mut parts) = parts().lock() else { return };
+  match parts.in_flight.remove(&id) {
     Some(cancel) => {
       let _ = cancel.send(());
     }
     None => {
-      if let Ok(mut early) = early_cancels().lock() {
-        early.insert(id);
-      }
+      parts.early.insert(id);
     }
   }
 }
@@ -133,8 +135,12 @@ async fn send_part<R: Runtime>(
   let started = Instant::now();
   let last = Arc::new(AtomicU64::new(0));
   let progress = last.clone();
-  let chunks: Vec<Vec<u8>> = body.chunks(CHUNK).map(<[u8]>::to_vec).collect();
-  drop(body);
+  // Pieces of the one buffer, not copies of it.
+  let body = Bytes::from(body);
+  let chunks: Vec<Bytes> = (0..len)
+    .step_by(CHUNK)
+    .map(|i| body.slice(i..(i + CHUNK).min(len)))
+    .collect();
   let stream = futures_util::stream::iter(chunks.into_iter().map(move |chunk| {
     progress.store(started.elapsed().as_secs(), Ordering::Relaxed);
     Ok::<_, std::io::Error>(chunk)
@@ -192,17 +198,17 @@ mod tests {
   #[test]
   fn cancel_reaches_the_part_by_id_only() {
     let (tx, mut rx) = oneshot::channel();
-    in_flight().lock().unwrap().insert("part-1".into(), tx);
+    parts().lock().unwrap().in_flight.insert("part-1".into(), tx);
     cancel_upload("part-2".into());
     assert!(rx.try_recv().is_err(), "another id leaves it running");
     cancel_upload("part-1".into());
     assert!(rx.try_recv().is_ok(), "its own id cancels it");
-    assert!(!in_flight().lock().unwrap().contains_key("part-1"));
+    assert!(!parts().lock().unwrap().in_flight.contains_key("part-1"));
   }
 
   #[test]
   fn a_cancel_that_arrives_first_is_kept_for_the_part() {
     cancel_upload("part-early".into());
-    assert!(early_cancels().lock().unwrap().contains("part-early"));
+    assert!(parts().lock().unwrap().early.contains("part-early"));
   }
 }

@@ -34,6 +34,7 @@ tokio = { version = "1", features = ["sync", "macros", "time"] }
 # Streaming upload bodies (upload.rs): the same reqwest the HTTP plugin uses.
 reqwest = { version = "0.12", default-features = false, features = ["stream"] }
 futures-util = { version = "0.3", default-features = false }
+bytes = "1"
 
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 tauri-plugin-process = "2"
