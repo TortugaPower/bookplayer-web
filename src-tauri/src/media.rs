@@ -132,7 +132,12 @@ fn stored_path(base: &Path, uri_path: &str) -> Option<PathBuf> {
   let relative = percent_decode_str(uri_path.trim_start_matches('/'))
     .decode_utf8()
     .ok()?;
-  let relative = Path::new(relative.as_ref());
+  under(base, &relative)
+}
+
+/// `relative` (a stored file's key) under `base`, or None when it would leave it.
+pub(crate) fn under(base: &Path, relative: &str) -> Option<PathBuf> {
+  let relative = Path::new(relative);
   if relative.as_os_str().is_empty()
     || !relative.components().all(|c| matches!(c, Component::Normal(_)))
   {

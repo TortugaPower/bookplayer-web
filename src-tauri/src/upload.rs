@@ -1,0 +1,60 @@
+//! Upload one part of a stored file to a presigned S3 URL, natively.
+//!
+//! The HTTP plugin's `fetch` sends a request body to Rust as a JSON array of
+//! numbers, one per byte. Upload parts are 64 MB and go four at a time, so a
+//! book's upload built and serialised arrays of hundreds of millions of numbers
+//! on the page's thread, and the app froze (playback too) while it ran. Here the
+//! bytes go from disk to the network without entering the webview.
+
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+
+use tauri::{AppHandle, Manager, Runtime};
+use tauri_plugin_http::reqwest;
+
+use crate::media::under;
+
+/// PUT bytes `[start, end)` of the stored file `key` to `url`; the HTTP status,
+/// or an error when nothing came back (no network, file unreadable).
+#[tauri::command]
+pub async fn upload_part<R: Runtime>(
+  app: AppHandle<R>,
+  key: String,
+  start: u64,
+  end: u64,
+  url: String,
+) -> Result<u16, String> {
+  if !url.starts_with("https://") {
+    return Err("not an https URL".into());
+  }
+  if end <= start {
+    return Err("empty range".into());
+  }
+  let base = app
+    .path()
+    .app_data_dir()
+    .map_err(|e| e.to_string())?
+    .join("processed");
+  let path = under(&base, &key).ok_or("not a stored file")?;
+  let body = tauri::async_runtime::spawn_blocking(move || -> std::io::Result<Vec<u8>> {
+    let mut file = File::open(path)?;
+    file.seek(SeekFrom::Start(start))?;
+    let mut body = Vec::with_capacity((end - start) as usize);
+    file.take(end - start).read_to_end(&mut body)?;
+    Ok(body)
+  })
+  .await
+  .map_err(|e| e.to_string())?
+  .map_err(|e| e.to_string())?;
+  if body.len() as u64 != end - start {
+    return Err("file shorter than expected".into());
+  }
+  // No extra headers: the signature covers `host` only.
+  let res = reqwest::Client::new()
+    .put(url)
+    .body(body)
+    .send()
+    .await
+    .map_err(|e| e.to_string())?;
+  Ok(res.status().as_u16())
+}

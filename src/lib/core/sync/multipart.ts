@@ -176,7 +176,10 @@ async function sendParts(
 		let failures = 0;
 		for (;;) {
 			if (restart || failure) return;
-			const status = await putPart(await urlFor(n), await file.slice(from, to));
+			const url = await urlFor(n);
+			const status = file.putRange
+				? await file.putRange(url, from, to)
+				: await putPart(url, await file.slice(from, to));
 			if (status !== null && status >= 200 && status < 300) {
 				doneBytes += to - from;
 				onProgress(doneBytes);

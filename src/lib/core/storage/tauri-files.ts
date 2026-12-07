@@ -86,7 +86,18 @@ async function open(p: string): Promise<StoredFile | null> {
 	return {
 		size,
 		slice: async (a, b) => new Blob([(await readRange(p, a, Math.min(b, size))) as BlobPart]),
-		blob: null
+		blob: null,
+		// Native (src-tauri/src/upload.rs): the HTTP plugin would send the body to Rust
+		// as a JSON array of numbers, and an upload's 64 MB parts froze the app.
+		putRange: async (url, start, end) => {
+			const { invoke } = await import('@tauri-apps/api/core');
+			try {
+				return await invoke<number>('upload_part', { key: p, start, end, url });
+			} catch (err) {
+				console.warn('Part upload failed', err);
+				return null;
+			}
+		}
 	};
 }
 

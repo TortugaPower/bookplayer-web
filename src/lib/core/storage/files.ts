@@ -16,6 +16,11 @@ export interface StoredFile {
 	slice(start: number, end: number): Promise<Blob>;
 	/** The whole file as a lazily read Blob, where the platform has one (browsers). */
 	readonly blob: Blob | null;
+	/**
+	 * Desktop: PUT bytes [start, end) to a URL natively, without the bytes
+	 * entering the page. The HTTP status, or null when nothing came back.
+	 */
+	putRange?(url: string, start: number, end: number): Promise<number | null>;
 }
 
 export interface FileStore {

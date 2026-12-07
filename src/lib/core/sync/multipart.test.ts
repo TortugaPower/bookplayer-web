@@ -111,6 +111,29 @@ describe('multipart upload', () => {
 		expect(d.markSynced).toHaveBeenCalledOnce();
 	});
 
+	it('sends parts natively when the stored file can (desktop), never reading them into the page', async () => {
+		const d = deps(fileOf(2));
+		const stored = await d.readFile();
+		const sent: [number, number][] = [];
+		const slice = vi.fn(stored.slice);
+		Object.assign(stored, {
+			slice,
+			putRange: vi.fn(async (url: string, a: number, b: number) => {
+				sent.push([a, b]);
+				s3.parts.add(Number(url.split('/').pop()));
+				return 200;
+			})
+		});
+		await runUpload(task(), item, d);
+		expect(sent).toEqual([
+			[0, REQUESTED_PART_SIZE],
+			[REQUESTED_PART_SIZE, fileOf(2).size]
+		]);
+		expect(slice).not.toHaveBeenCalled();
+		expect(calls.some((c) => c.startsWith('put:'))).toBe(false);
+		expect(calls.at(-1)).toBe('complete');
+	});
+
 	it('resumes from the parts S3 holds, never from memory', async () => {
 		s3.uploads = 1;
 		s3.parts = new Set([1, 2]);
