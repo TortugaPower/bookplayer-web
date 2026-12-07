@@ -8,7 +8,7 @@ export interface UploadMetadataResponse {
 export const libraryApi = {
 	contents: (
 		relativePath: string,
-		opts: { sign?: boolean; uuid?: string; noLastItemPlayed?: boolean } = {}
+		opts: { sign?: boolean; uuid?: string; noLastItemPlayed?: boolean; signal?: AbortSignal } = {}
 	) =>
 		http.get<ContentsResponse>('/library', {
 			query: {
@@ -16,7 +16,8 @@ export const libraryApi = {
 				sign: opts.sign ? 'true' : undefined,
 				uuid: opts.uuid,
 				noLastItemPlayed: opts.noLastItemPlayed ? 'true' : undefined
-			}
+			},
+			signal: opts.signal
 		}),
 
 	/** PUT /library: create metadata, returns a presigned PUT for the audio file. */

@@ -101,6 +101,68 @@ describe('play()', () => {
 	});
 });
 
+describe('moving on to the next book', () => {
+	const next = { uuid: 'b3', type: ItemType.BOOK, title: 'Next' } as LibraryItem;
+	type Moving = { siblings: LibraryItem[]; autoplayNext(): Promise<void> };
+
+	it('asks the server for it first, as a play you asked for does: it is another book', async () => {
+		const engine = new PlayerEngine();
+		engine.state = { ...engine.state, item: book };
+		const internals = engine as unknown as Moving;
+		internals.siblings = [book, next];
+		const asked: LibraryItem[] = [];
+		engine.waitBeforePlay = (item) => {
+			asked.push(item);
+			// Never answers: the load stops here, which is all this needs
+			return new Promise<LibraryItem | null>(() => undefined);
+		};
+		void internals.autoplayNext();
+		await new Promise((r) => setTimeout(r, 0));
+		expect(asked).toEqual([next]);
+	});
+
+	describe('a finished next book, with Restart finished books on', () => {
+		const finished = {
+			...next,
+			currentTime: 600,
+			duration: 3_600,
+			isFinished: true,
+			percentCompleted: 17,
+			lastPlayDate: 1_000_000
+		} as LibraryItem;
+
+		/** The book the load went on with once the server answered `stored`. */
+		async function loadedAfter(stored: LibraryItem): Promise<LibraryItem | null> {
+			const engine = new PlayerEngine();
+			engine.state = { ...engine.state, item: book };
+			vi.spyOn(engine, 'saveBeforeLeaving').mockResolvedValue(undefined);
+			const internals = engine as unknown as Moving;
+			internals.siblings = [book, finished];
+			engine.waitBeforePlay = async () => stored;
+			// What follows the check (account, files) isn't faked: only the book it went on with counts
+			await internals.autoplayNext().catch(() => undefined);
+			return engine.state.item;
+		}
+
+		it('starts it over when the server has nothing newer', async () => {
+			expect(await loadedAfter(finished)).toMatchObject({ currentTime: 0, isFinished: false });
+		});
+
+		it('starts at a newer play from another device instead, as on iOS', async () => {
+			const elsewhere = {
+				...finished,
+				currentTime: 30,
+				isFinished: false,
+				lastPlayDate: 2_000_000
+			};
+			expect(await loadedAfter(elsewhere)).toMatchObject({
+				currentTime: 30,
+				lastPlayDate: 2_000_000
+			});
+		});
+	});
+});
+
 describe('a book that cannot play', () => {
 	const missing = { uuid: 'b2', type: ItemType.BOOK, title: 'Gone' } as LibraryItem;
 	const next = { uuid: 'b3', type: ItemType.BOOK, title: 'Next' } as LibraryItem;
