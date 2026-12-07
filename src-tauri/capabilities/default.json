@@ -1,7 +1,7 @@
 {
 	"$schema": "../gen/schemas/desktop-schema.json",
 	"identifier": "default",
-	"description": "Local library (SQLite and app data files, and audio files picked in the open dialog, which adds them to the fs scope), opening the browser for sign-in, and the bookplayer:// sign-in link, and native HTTP to the API, storage, RevenueCat, Hardcover and media servers (Jellyfin and Audiobookshelf may be plain http on the home network)",
+	"description": "Local library (SQLite and app data files, and audio files picked in the open dialog, which adds them to the fs scope for the session; the app only copies them), opening the browser for sign-in, and the bookplayer:// sign-in link, and native HTTP to the API, storage, RevenueCat, Hardcover and media servers (Jellyfin and Audiobookshelf may be plain http on the home network)",
 	"windows": ["main"],
 	"permissions": [
 		"core:default",
