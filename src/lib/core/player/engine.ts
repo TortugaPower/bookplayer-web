@@ -146,6 +146,8 @@ export class PlayerEngine {
 	private loadToken = 0;
 	/** Bumped each time the player hands over to another book (`handOver`). */
 	private handoverId = 0;
+	/** Pause pressed since the last hand-over: a book put back stays paused. */
+	private pausedSinceHandover = false;
 	private siblings: LibraryItem[] = [];
 	private seekingTo: number | null = null;
 
@@ -666,6 +668,7 @@ export class PlayerEngine {
 		// A play still waiting on the server's answer, or on the book loading, doesn't
 		// start after a pause.
 		this.playTicket++;
+		this.pausedSinceHandover = true;
 		if (this.state.pendingPlay) this.emit({ pendingPlay: false });
 		if (!this.audio) return;
 		const wasPlaying = this.state.playing;
@@ -749,6 +752,7 @@ export class PlayerEngine {
 	 */
 	private async handOver(item: LibraryItem, autoplay: boolean): Promise<number> {
 		const id = ++this.handoverId;
+		this.pausedSinceHandover = false;
 		await this.saveBeforeLeaving();
 		this.stopTicks();
 		// `playing` first, so the element's pause event isn't taken as the browser's.
@@ -803,8 +807,10 @@ export class PlayerEngine {
 			pendingPlay: false
 		});
 		// Paused by the handover: a book that was playing goes on, as it did before
-		// the press, since the one pressed never started.
-		if (snap.playing && snap.fileIndex >= 0 && this.audio?.paused) void this.resume();
+		// the press, since the one pressed never started. Not after a pause pressed
+		// meanwhile: that stops it.
+		if (snap.playing && !this.pausedSinceHandover && snap.fileIndex >= 0 && this.audio?.paused)
+			void this.resume();
 	}
 
 	private async resume(): Promise<void> {

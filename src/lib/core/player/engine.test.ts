@@ -255,7 +255,7 @@ describe('pressing another book', () => {
 	/** An engine playing `book`, whose server check for the next press never answers until told. */
 	function playingEngine() {
 		const engine = new PlayerEngine();
-		const audio = { pause: vi.fn(), paused: false };
+		const audio = { pause: vi.fn(), play: vi.fn(async () => undefined), paused: false };
 		audio.pause.mockImplementation(() => (audio.paused = true));
 		const internals = engine as unknown as Handing;
 		internals.audio = audio;
@@ -324,6 +324,19 @@ describe('pressing another book', () => {
 		answer(other);
 		await pressed.catch(() => undefined);
 		expect(engine.state.item?.uuid).toBe('b3');
+	});
+
+	it('keeps the previous book paused when Pause was pressed before the pressed one failed', async () => {
+		const { engine, audio, internals } = playingEngine();
+		const snapshot = (engine as unknown as { snapshot(): unknown }).snapshot();
+		void engine.load(other, { autoplay: true });
+		await new Promise((r) => setTimeout(r, 0));
+		await engine.pause();
+		// The pressed book can't start: the previous one is put back.
+		(internals as unknown as { restore(snap: unknown): void }).restore(snapshot);
+		await new Promise((r) => setTimeout(r, 0));
+		expect(audio.play).not.toHaveBeenCalled();
+		expect(engine.state).toMatchObject({ item: book, playing: false });
 	});
 
 	it('goes on playing the previous book when the pressed one cannot start', async () => {
