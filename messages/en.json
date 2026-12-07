@@ -74,6 +74,7 @@
 	"import_filter_audio": "Audio",
 	"import_no_audio": "No audio files were selected.",
 	"import_drop": "Drop audio files to import",
+	"player_loading": "Loading the book",
 	"player_play": "Play",
 	"player_pause": "Pause",
 	"player_rewind": "Rewind {seconds} seconds",

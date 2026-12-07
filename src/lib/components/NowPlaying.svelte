@@ -5,6 +5,7 @@
 	import { video } from '$lib/state/video.svelte';
 	import Icon from '$lib/components/Icon.svelte';
 	import PlayerControls from '$lib/components/PlayerControls.svelte';
+	import LoadingWave from '$lib/components/LoadingWave.svelte';
 	import Sheet from '$lib/components/Sheet.svelte';
 	import BookmarksSheet from '$lib/components/BookmarksSheet.svelte';
 	import SleepSheet from '$lib/components/SleepSheet.svelte';
@@ -405,7 +406,12 @@
 						<!-- Full-width stage: a blurred, stretched copy of the artwork behind the real cover. -->
 						<div class="cover-stage">
 							<div class="cover-blur" aria-hidden="true"><Artwork item={book} fill /></div>
-							<div class="cover"><Artwork item={book} fill /></div>
+							<div class="cover">
+								<Artwork item={book} fill />
+								{#if playerView.s.loading && playerView.s.item?.uuid === book.uuid}
+									<LoadingWave />
+								{/if}
+							</div>
 						</div>
 						<div class="titles">
 							<h1 title={book.title}>{book.title}</h1>

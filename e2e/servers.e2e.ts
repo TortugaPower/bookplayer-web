@@ -1,4 +1,13 @@
-import { expect, test, type Page, type Route } from '@playwright/test';
+import { expect, test, type Locator, type Page, type Route } from '@playwright/test';
+
+/**
+ * Playing for real: the bar has stopped announcing "Loading the book", and shows
+ * Pause. Pause alone isn't enough: it also shows while a pressed book loads.
+ */
+async function expectPlaying(bar: Locator, timeout = 10_000) {
+	await expect(bar.getByRole('status')).toHaveText('', { timeout });
+	await expect(bar.getByRole('button', { name: 'Pause' })).toBeVisible({ timeout });
+}
 
 /** A 2-second 8 kHz mono 16-bit PCM WAV. */
 function makeWav(seconds = 2, rate = 8000): Buffer {
@@ -187,7 +196,7 @@ test('add a Jellyfin server, browse it, download a book and play it', async ({ p
 	await page.goto('/library');
 	await page.getByRole('button', { name: /^Dune,/ }).click();
 	const bar = page.getByRole('region', { name: 'BookPlayer' });
-	await expect(bar.getByRole('button', { name: 'Pause' })).toBeVisible({ timeout: 10_000 });
+	await expectPlaying(bar);
 
 	// Progress made here goes back to the server it came from.
 	await bar.getByRole('button', { name: 'Pause' }).click();
@@ -382,7 +391,7 @@ test('an Audiobookshelf book of several files downloads file by file into one bo
 	await expect(page.getByRole('button', { name: /^Disc 2 - 01,/ })).toBeVisible();
 	await page.getByRole('button', { name: /^Disc 2 - 01,/ }).click();
 	const bar = page.getByRole('region', { name: 'BookPlayer' });
-	await expect(bar.getByRole('button', { name: 'Pause' })).toBeVisible({ timeout: 10_000 });
+	await expectPlaying(bar);
 });
 
 test('on a phone the server breadcrumb and toolbar fit the screen', async ({ page }) => {

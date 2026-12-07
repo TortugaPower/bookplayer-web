@@ -1,6 +1,7 @@
 use tauri::Manager;
 
 mod media;
+mod upload;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -29,7 +30,11 @@ pub fn run() {
     .plugin(tauri_plugin_dialog::init())
     // Stored audio and video for the player, typed by name (see media.rs).
     .register_asynchronous_uri_scheme_protocol("media", media::handle)
-    .invoke_handler(tauri::generate_handler![installed_from_store])
+    .invoke_handler(tauri::generate_handler![
+      installed_from_store,
+      upload::upload_part,
+      upload::cancel_upload
+    ])
     .setup(|app| {
       // macOS registers the scheme from the bundle; Windows and Linux register at runtime.
       // A Microsoft Store install declares it in its package manifest instead.

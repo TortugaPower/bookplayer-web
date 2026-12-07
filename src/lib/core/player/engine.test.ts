@@ -247,3 +247,263 @@ describe('leaving a book (another book loads, the tab closes)', () => {
 		expect(save).not.toHaveBeenCalled();
 	});
 });
+
+describe('pressing another book', () => {
+	const other = { uuid: 'b2', type: ItemType.BOOK, title: 'Emma', currentTime: 42 } as LibraryItem;
+	type Handing = Internals & { loadToken: number; timelineItem: string | null };
+
+	/** An engine playing `book`, whose server check for the next press never answers until told. */
+	function playingEngine() {
+		const engine = new PlayerEngine();
+		const audio = { pause: vi.fn(), play: vi.fn(async () => undefined), paused: false };
+		audio.pause.mockImplementation(() => (audio.paused = true));
+		const internals = engine as unknown as Handing;
+		internals.audio = audio;
+		internals.fileIndex = 0;
+		internals.timelineItem = book.uuid;
+		engine.state = {
+			...engine.state,
+			item: book,
+			playing: true,
+			timeline: { chapters: [] } as never
+		};
+		const save = vi.spyOn(engine, 'saveProgress').mockResolvedValue(undefined);
+		let answer: (stored: LibraryItem | null) => void = () => undefined;
+		engine.waitBeforePlay = () => new Promise((resolve) => (answer = resolve));
+		return { engine, audio, internals, save, answer: (s: LibraryItem | null) => answer(s) };
+	}
+
+	it('saves and stops the playing book, and shows the new one loading, on the press', async () => {
+		const { engine, audio, save } = playingEngine();
+		void engine.load(other, { autoplay: true });
+		await new Promise((r) => setTimeout(r, 0));
+		// Still waiting on the server: the switch didn't wait for it.
+		expect(save).toHaveBeenCalledWith(true);
+		expect(audio.pause).toHaveBeenCalled();
+		expect(engine.state).toMatchObject({
+			item: other,
+			loading: true,
+			playing: false,
+			timeline: null,
+			position: 42,
+			chapterIndex: -1
+		});
+	});
+
+	it('stops a load still running for a book pressed before', async () => {
+		const { engine, internals } = playingEngine();
+		const before = internals.loadToken;
+		void engine.load(other, { autoplay: true });
+		await new Promise((r) => setTimeout(r, 0));
+		// Any earlier load compares against this token and returns.
+		expect(internals.loadToken).toBeGreaterThan(before);
+	});
+
+	it('shows Pause while the pressed book loads; pressing it cancels the play, and Play arms it again', async () => {
+		const { engine, internals } = playingEngine();
+		void engine.load(other, { autoplay: true });
+		await new Promise((r) => setTimeout(r, 0));
+		expect(engine.state).toMatchObject({ playing: false, loading: true, pendingPlay: true });
+		const token = internals.loadToken;
+		await engine.toggle();
+		// Still the pressed book, still loading (it ends up paused), nothing pending.
+		expect(engine.state).toMatchObject({ item: other, loading: true, pendingPlay: false });
+		expect(internals.loadToken).toBe(token);
+		await engine.toggle();
+		expect(engine.state).toMatchObject({ item: other, loading: true, pendingPlay: true });
+	});
+
+	it('gives way to a book chosen after it without playing it (Next during the server check)', async () => {
+		const { engine, answer } = playingEngine();
+		const pressed = engine.load(other, { autoplay: true });
+		await new Promise((r) => setTimeout(r, 0));
+		const third = { uuid: 'b3', type: ItemType.BOOK, title: 'Third' } as LibraryItem;
+		// No autoplay, no server check: it stops at whatever comes after the handover here.
+		void engine.load(third).catch(() => undefined);
+		await new Promise((r) => setTimeout(r, 0));
+		answer(other);
+		await pressed.catch(() => undefined);
+		expect(engine.state.item?.uuid).toBe('b3');
+	});
+
+	it('lets the last of two quick presses win, whichever server check answers last', async () => {
+		const { engine, save } = playingEngine();
+		// The playing book's save takes a moment: the second press lands during it.
+		const saves: (() => void)[] = [];
+		save.mockImplementation(() => new Promise<void>((r) => saves.push(r)));
+		const answers: ((s: LibraryItem | null) => void)[] = [];
+		engine.waitBeforePlay = () => new Promise((resolve) => answers.push(resolve));
+		const third = { uuid: 'b3', type: ItemType.BOOK, title: 'Third' } as LibraryItem;
+		const first = engine.load(other, { autoplay: true }).catch(() => undefined);
+		await new Promise((r) => setTimeout(r, 0));
+		void engine.load(third, { autoplay: true }).catch(() => undefined);
+		for (const done of saves) done();
+		await new Promise((r) => setTimeout(r, 0));
+		// The second press's check answers first, the first press's last.
+		answers.at(-1)?.(third);
+		await new Promise((r) => setTimeout(r, 0));
+		answers[0]?.(other);
+		await first;
+		expect(engine.state.item?.uuid).toBe('b3');
+	});
+
+	it("knows the pressed book's own folder at once, for Next and Previous during the load", async () => {
+		const { engine } = playingEngine();
+		const third = { uuid: 'b3', type: ItemType.BOOK, title: 'Third' } as LibraryItem;
+		void engine.load(other, { autoplay: true, siblings: [other, third] });
+		await new Promise((r) => setTimeout(r, 0));
+		expect(engine.state).toMatchObject({ item: other, hasNext: true, hasPrevious: false });
+		const load = vi.spyOn(engine, 'load').mockResolvedValue(undefined);
+		await engine.nextBook();
+		expect(load).toHaveBeenCalledWith(third, { autoplay: true });
+	});
+
+	it('plays the next book when Next is pressed while a pressed book loads to play', async () => {
+		const { engine, internals } = playingEngine();
+		const third = { uuid: 'b3', type: ItemType.BOOK, title: 'Third' } as LibraryItem;
+		(internals as unknown as { siblings: LibraryItem[] }).siblings = [book, other, third];
+		void engine.load(other, { autoplay: true });
+		await new Promise((r) => setTimeout(r, 0));
+		const load = vi.spyOn(engine, 'load').mockResolvedValue(undefined);
+		await engine.nextBook();
+		expect(load).toHaveBeenCalledWith(third, { autoplay: true });
+	});
+
+	it('puts back the previous book as its save left it, not as it was before', async () => {
+		const { engine, save } = playingEngine();
+		const finished = { ...book, isFinished: true, lastPlayDate: 9_000_000 };
+		// The save on leaving updates the book (as saveProgress does).
+		save.mockImplementation(async () => void (engine.state = { ...engine.state, item: finished }));
+		void engine.load(other, { autoplay: true });
+		await new Promise((r) => setTimeout(r, 0));
+		const internals = engine as unknown as {
+			handoverSnapshot: { item: LibraryItem } | null;
+			restore(snap: unknown): void;
+		};
+		(internals as unknown as { startTicks: () => void }).startTicks = () => undefined;
+		internals.restore(internals.handoverSnapshot);
+		expect(engine.state.item).toMatchObject({ isFinished: true, lastPlayDate: 9_000_000 });
+	});
+
+	it('keeps the previous book paused when Pause was pressed before the pressed one failed', async () => {
+		const { engine, audio, internals } = playingEngine();
+		const snapshot = (engine as unknown as { snapshot(): unknown }).snapshot();
+		void engine.load(other, { autoplay: true });
+		await new Promise((r) => setTimeout(r, 0));
+		await engine.pause();
+		// The pressed book can't start: the previous one is put back.
+		(internals as unknown as { restore(snap: unknown): void }).restore(snapshot);
+		await new Promise((r) => setTimeout(r, 0));
+		expect(audio.play).not.toHaveBeenCalled();
+		expect(engine.state).toMatchObject({ item: book, playing: false });
+	});
+
+	it('goes on playing the previous book when the pressed one cannot start', async () => {
+		const engine = new PlayerEngine();
+		const audio = { paused: true, play: vi.fn(async () => void (audio.paused = false)) };
+		const internals = engine as unknown as Handing & {
+			restore(snap: unknown): void;
+		};
+		internals.audio = audio;
+		(internals as unknown as { startTicks: () => void }).startTicks = () => undefined;
+		engine.state = { ...engine.state, item: other, loading: true };
+		internals.restore({
+			item: book,
+			timeline: null,
+			position: 10,
+			duration: 100,
+			chapterIndex: 0,
+			playing: true,
+			isVideo: true,
+			hasNext: false,
+			hasPrevious: false,
+			siblings: [],
+			fileIndex: 0,
+			timelineItem: book.uuid
+		});
+		await new Promise((r) => setTimeout(r, 0));
+		expect(audio.play).toHaveBeenCalledOnce();
+		// A video book comes back with its picture.
+		expect(engine.state).toMatchObject({
+			item: book,
+			playing: true,
+			loading: false,
+			isVideo: true
+		});
+	});
+});
+
+describe('putting the previous book back', () => {
+	it("doesn't take the player back from a book pressed since", async () => {
+		const engine = new PlayerEngine();
+		let started: () => void = () => undefined;
+		const audio = {
+			paused: true,
+			play: vi.fn(() => new Promise<void>((r) => (started = r)))
+		};
+		const internals = engine as unknown as Internals & {
+			loadToken: number;
+			restore(snap: unknown): void;
+		};
+		internals.audio = audio;
+		(internals as unknown as { startTicks: () => void }).startTicks = () => undefined;
+		internals.restore({
+			item: book,
+			timeline: null,
+			position: 10,
+			duration: 100,
+			chapterIndex: 0,
+			playing: true,
+			isVideo: true,
+			hasNext: false,
+			hasPrevious: false,
+			siblings: [],
+			fileIndex: 0,
+			timelineItem: book.uuid
+		});
+		// Another book is pressed while the old one is starting again.
+		internals.loadToken++;
+		engine.state = { ...engine.state, item: { ...book, uuid: 'b9' }, loading: true };
+		started();
+		await new Promise((r) => setTimeout(r, 0));
+		expect(engine.state.playing).toBe(false);
+	});
+});
+
+describe('play pressed during a load that did not ask the server', () => {
+	it('asks the server before it starts, once the book is loaded', async () => {
+		const engine = new PlayerEngine();
+		const audio = {
+			readyState: 1,
+			currentTime: 0,
+			duration: 100,
+			muted: false,
+			playbackRate: 1,
+			volume: 1,
+			paused: true,
+			load: vi.fn(),
+			pause: vi.fn(),
+			play: vi.fn(async () => undefined)
+		};
+		const internals = engine as unknown as Internals & {
+			loadToken: number;
+			sourceFor(item: LibraryItem): Promise<string>;
+			loadFileAt(position: number, autoplay: boolean, token: number): Promise<void>;
+		};
+		internals.audio = audio;
+		internals.fileIndex = -1;
+		internals.sourceFor = async () => 'blob:book';
+		const timeline = {
+			files: [{ item: { ...book, relativePath: 'Dune.m4b' }, start: 0, duration: 100 }],
+			chapters: [
+				{ title: 'Dune', start: 0, duration: 100, chapterOffset: 0, fileIndex: 0, index: 0 }
+			],
+			duration: 100
+		};
+		// A load without autoplay (the restore at launch), with Play pressed meanwhile.
+		engine.state = { ...engine.state, item: book, timeline, loading: true, pendingPlay: true };
+		const play = vi.spyOn(engine, 'play').mockResolvedValue(undefined);
+		await internals.loadFileAt(0, false, internals.loadToken);
+		expect(play).toHaveBeenCalledOnce();
+	});
+});

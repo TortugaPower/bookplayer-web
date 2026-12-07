@@ -10,6 +10,7 @@
 	import SleepSheet from './SleepSheet.svelte';
 	import SpeedSheet from './SpeedSheet.svelte';
 	import PlayerControls from './PlayerControls.svelte';
+	import LoadingWave from './LoadingWave.svelte';
 	import PlayerSettings from './PlayerSettings.svelte';
 	import { player, playerView } from '$lib/state/player.svelte';
 	import { settings } from '$lib/state/settings.svelte';
@@ -151,7 +152,10 @@
 				onclick={(e) => s.item && nowPlayingClick(e, s.item.uuid)}
 				aria-label={m.detail_open()}
 			>
-				<Artwork item={s.item} size={phone.current ? 48 : 80} />
+				<span class="cover">
+					<Artwork item={s.item} size={phone.current ? 48 : 80} />
+					{#if s.loading}<LoadingWave bars={5} compact />{/if}
+				</span>
 				<div class="info">
 					<div class="title">{s.item.title}</div>
 					<div class="sub">
@@ -164,6 +168,11 @@
 				<PlayerControls size="bar" />
 				<div class="visually-hidden" aria-live="polite">
 					{s.playing ? m.player_play() : m.player_pause()}
+				</div>
+				<!-- Always there, so the change is announced; only for a book being loaded
+				     to play, not each resume or buffering stall. -->
+				<div class="visually-hidden" role="status">
+					{s.loading && s.pendingPlay ? m.player_loading() : ''}
 				</div>
 			</div>
 
@@ -353,6 +362,13 @@
 		gap: 24px;
 		padding: 0 24px;
 		z-index: 20;
+	}
+	.cover {
+		position: relative;
+		flex: none;
+		display: flex;
+		border-radius: 8px;
+		overflow: hidden;
 	}
 	.left {
 		display: flex;

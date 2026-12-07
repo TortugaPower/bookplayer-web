@@ -93,12 +93,19 @@ export function cancelUploads(): void {
 }
 
 async function putPart(url: string, body: Blob): Promise<number | null> {
+	return cancellable(async (signal) => {
+		// No extra headers: the signature covers `host` only.
+		const res = await appFetch(url, { method: 'PUT', body, signal });
+		return res.status;
+	});
+}
+
+/** A part's send, which `cancelUploads` can stop; null when it failed or was stopped. */
+async function cancellable(send: (signal: AbortSignal) => Promise<number | null>) {
 	const controller = new AbortController();
 	inFlight.add(controller);
 	try {
-		// No extra headers: the signature covers `host` only.
-		const res = await appFetch(url, { method: 'PUT', body, signal: controller.signal });
-		return res.status;
+		return await send(controller.signal);
 	} catch {
 		return null;
 	} finally {
@@ -176,7 +183,10 @@ async function sendParts(
 		let failures = 0;
 		for (;;) {
 			if (restart || failure) return;
-			const status = await putPart(await urlFor(n), await file.slice(from, to));
+			const url = await urlFor(n);
+			const status = file.putRange
+				? await cancellable((signal) => file.putRange!(url, from, to, signal))
+				: await putPart(url, await file.slice(from, to));
 			if (status !== null && status >= 200 && status < 300) {
 				doneBytes += to - from;
 				onProgress(doneBytes);

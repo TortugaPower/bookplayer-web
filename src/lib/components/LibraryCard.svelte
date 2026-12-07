@@ -58,7 +58,7 @@
 			item.type === ItemType.FOLDER && playing.relativePath.startsWith(item.relativePath + '/')
 		);
 	});
-	const isPlaying = $derived(isCurrent && playerView.s.playing);
+	const isPlaying = $derived(isCurrent && playerView.wantsPlay);
 	const pct = $derived(Math.round(item.percentCompleted * 100));
 	const isFolder = $derived(item.type === ItemType.FOLDER);
 	const isVideo = $derived(

@@ -110,7 +110,9 @@
 			// row it isn't overwritten by the root merge that fired this event
 			// (that merge already wrote the server's date into a root book's row).
 			const current = player.state.item;
-			const action = resumeAction(item, current, playing);
+			// A book pressed and still loading counts as playing: a fetch landing then
+			// mustn't switch the player away from it.
+			const action = resumeAction(item, current, playing || player.state.pendingPlay);
 			if (!action) return;
 			// Kept, as iOS's updateInfo does: a book inside a folder isn't in the root
 			// merge, and a later play starts from the stored row.
@@ -129,7 +131,7 @@
 			await player.load(adopted, {
 				silent: true,
 				adopting: true,
-				autoplay: action === 'reload' && playing,
+				autoplay: action === 'reload' && (playing || player.state.pendingPlay),
 				siblings
 			});
 		});

@@ -51,10 +51,10 @@
 		type="button"
 		class="ctl play"
 		onclick={() => player.toggle()}
-		aria-label={s.playing ? m.player_pause() : m.player_play()}
-		aria-pressed={s.playing}
+		aria-label={playerView.wantsPlay ? m.player_pause() : m.player_play()}
+		aria-pressed={playerView.wantsPlay}
 	>
-		<Icon name={s.playing ? 'pause' : 'play'} size={big ? 34 : 24} />
+		<Icon name={playerView.wantsPlay ? 'pause' : 'play'} size={big ? 34 : 24} />
 	</button>
 	<button
 		type="button"
