@@ -4,7 +4,7 @@
  * parent is rolled up, and cloud upload tasks are queued by tier.
  */
 import { uuid } from '../id';
-import { isAudioFile, joinPath, naturalCompare, stripExtension } from '../paths';
+import { isAudioFile, joinPath, naturalCompare, stripExtension, withMediaType } from '../paths';
 import { ItemType, type Chapter, type LibraryItem } from '../types';
 import { getFiles } from '../storage/files';
 import { ensureVideoArtwork } from './thumbnail';
@@ -60,7 +60,10 @@ interface Source {
 	probe(): Promise<number | null>;
 	/** Store it under the new book's uuid. */
 	place(uuid: string): Promise<void>;
-	/** For a video's first frame; absent for stored files, which are read back instead. */
+	/**
+	 * For a video's first frame. Absent for stored files: reading one back would
+	 * load the whole video, so its frame is taken when it is first played.
+	 */
 	file?: File;
 }
 
@@ -68,7 +71,7 @@ function pickedSource(file: File): Source {
 	return {
 		name: file.name,
 		parse: () => parseLocal(file),
-		probe: () => probeDuration(file),
+		probe: () => probeDuration(withMediaType(file, file.name)),
 		place: async (id) => (await getFiles()).write(id, file),
 		file
 	};
@@ -88,7 +91,7 @@ function storedSource(key: string, name: string): Source {
 		},
 		probe: async () => {
 			const files = await getFiles();
-			const url = await files.playbackUrl(key);
+			const url = await files.playbackUrl(key, name);
 			if (!url) return null;
 			try {
 				return await probeDuration(url);
@@ -204,7 +207,7 @@ async function importSources(
 				: [syntheticChapter(id, item.title, duration)];
 		await repo.putChapters(id, chapters);
 		if (meta?.artwork) await repo.putArtwork(id, meta.artwork);
-		else await ensureVideoArtwork(item, file.file);
+		else if (file.file) await ensureVideoArtwork(item, file.file);
 		result.imported.push(item);
 		await queueUploadMetadata(item, { withFile: true, withArtwork: !!meta?.artwork });
 		// Like Android, only single books are matched, not books inside a bound folder.

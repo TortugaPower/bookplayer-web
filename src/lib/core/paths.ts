@@ -82,6 +82,48 @@ export function isVideoFile(name: string): boolean {
 	return VIDEO_EXTENSIONS.has(extension(name));
 }
 
+/**
+ * The media type to play a file as, from its name. Stored copies are named by
+ * id, so the browser gives them no type, and Safari won't play an MP4 (M4B,
+ * M4A) without one. Null where browsers agree on no type: left to sniffing.
+ */
+export function mediaType(name: string): string | null {
+	switch (extension(name)) {
+		case 'mp3':
+			return 'audio/mpeg';
+		case 'm4a':
+		case 'm4b':
+			return 'audio/mp4';
+		case 'aac':
+			return 'audio/aac';
+		case 'mp4':
+		case 'm4v':
+			return 'video/mp4';
+		case 'mov':
+			return 'video/quicktime';
+		case 'ogg':
+		case 'oga':
+		case 'opus':
+			return 'audio/ogg';
+		case 'flac':
+			return 'audio/flac';
+		case 'wav':
+			return 'audio/wav';
+		case 'webm':
+			return 'video/webm';
+		case '3gp':
+			return 'video/3gpp';
+		default:
+			return null;
+	}
+}
+
+/** The blob, typed from `name` when it has no type of its own. A slice: nothing is copied. */
+export function withMediaType(blob: Blob, name: string): Blob {
+	const type = mediaType(name);
+	return type && !blob.type ? blob.slice(0, blob.size, type) : blob;
+}
+
 /** Natural-order comparator: "Chapter 2" sorts before "Chapter 10". */
 export const naturalCompare = new Intl.Collator(undefined, {
 	numeric: true,

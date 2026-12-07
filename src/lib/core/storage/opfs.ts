@@ -4,6 +4,7 @@
  * is visible to the user's file manager.
  */
 import { CRITICAL_FREE_BYTES, type FileStore } from './files';
+import { withMediaType } from '../paths';
 
 export function opfsSupported(): boolean {
 	return typeof navigator !== 'undefined' && !!navigator.storage?.getDirectory;
@@ -112,9 +113,10 @@ export function createOpfsFiles(): FileStore {
 			await writeFile(to, f);
 			await deleteFile(from);
 		},
-		playbackUrl: async (p) => {
+		playbackUrl: async (p, name) => {
 			const f = await readFile(p);
-			return f ? URL.createObjectURL(f) : null;
+			if (!f) return null;
+			return URL.createObjectURL(name ? withMediaType(f, name) : f);
 		},
 		releaseUrl: (url) => {
 			if (url.startsWith('blob:')) URL.revokeObjectURL(url);

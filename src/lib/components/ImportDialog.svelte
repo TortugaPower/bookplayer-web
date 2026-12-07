@@ -2,22 +2,29 @@
 	import Sheet from './Sheet.svelte';
 	import Icon from './Icon.svelte';
 	import { importFiles, type ImportProgress, type Placement } from '$lib/core/library/import';
+	import { importDiskFiles, type DiskFile } from '$lib/core/library/desktop-import';
 	import { childrenOf } from '$lib/core/library/repository';
 	import { isAudioFile, isVideoFile } from '$lib/core/paths';
 	import { ItemType, type LibraryItem } from '$lib/core/types';
 	import { toast } from './toast.svelte';
 	import { m } from '$lib/paraglide/messages';
+	import { getLocale } from '$lib/paraglide/runtime';
 
 	let {
 		open = $bindable(false),
 		files,
 		folder
-	}: { open?: boolean; files: File[]; folder: LibraryItem | null } = $props();
+	}: {
+		open?: boolean;
+		/** Picked in the browser, or on disk by the desktop app's own dialog. */
+		files: (File | DiskFile)[];
+		folder: LibraryItem | null;
+	} = $props();
 
 	type Kind = 'here' | 'existing' | 'newFolder' | 'bound';
 
 	/** The files to import, editable: people can drop any before importing. */
-	let list = $state<File[]>([]);
+	let list = $state<(File | DiskFile)[]>([]);
 	let skipped = $state(0);
 	let kind = $state<Kind>('here');
 	let name = $state('');
@@ -72,9 +79,23 @@
 						? { kind: 'newFolder', name: name.trim() }
 						: { kind: 'bound', name: name.trim() };
 		try {
-			const r = await importFiles(list, folder, placement, (p) => (progress = p));
+			const onProgress = (p: ImportProgress) => (progress = p);
+			const disk = list.filter((f): f is DiskFile => !(f instanceof File));
+			const r = disk.length
+				? await importDiskFiles(disk, folder, placement, onProgress)
+				: await importFiles(list as File[], folder, placement, onProgress);
 			toast.show(m.import_done({ count: r.imported.length }));
 			if (r.duplicates.length) toast.show(m.import_duplicates({ count: r.duplicates.length }));
+			if (r.skipped.length)
+				toast.show(
+					r.skipped.length === 1
+						? m.import_failed_one({ name: r.skipped[0] })
+						: m.import_failed({
+								count: r.skipped.length,
+								names: new Intl.ListFormat(getLocale(), { type: 'conjunction' }).format(r.skipped)
+							}),
+					'error'
+				);
 		} catch (err) {
 			toast.show(
 				m.common_error({ message: err instanceof Error ? err.message : String(err) }),

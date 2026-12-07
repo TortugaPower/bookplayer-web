@@ -1,7 +1,8 @@
 /**
  * Audio file storage interface. Browsers keep files in the Origin Private
  * File System; the desktop app keeps them under the app data directory and
- * streams them through Tauri's asset protocol, which supports Range requests.
+ * streams them through the app's own `media://` protocol (src-tauri/src/media.rs),
+ * which supports Range requests.
  */
 import { isTauri } from '../platform';
 
@@ -27,8 +28,11 @@ export interface FileStore {
 	delete(relativePath: string): Promise<void>;
 	deleteTree(relativePath: string): Promise<void>;
 	move(from: string, to: string): Promise<void>;
-	/** A URL the audio element can play. Callers release it with `releaseUrl`. */
-	playbackUrl(relativePath: string): Promise<string | null>;
+	/**
+	 * A URL the audio element can play. Callers release it with `releaseUrl`.
+	 * `name`: the file's own name, for its media type where the store has none.
+	 */
+	playbackUrl(relativePath: string, name?: string): Promise<string | null>;
 	releaseUrl(url: string): void;
 	estimate(): Promise<{ usage: number; quota: number } | null>;
 	requestPersistence(): Promise<boolean>;

@@ -37,7 +37,9 @@ export async function audioOpen(item: LibraryItem): Promise<StoredFile | null> {
 
 export async function audioUrl(item: LibraryItem): Promise<string | null> {
 	const key = await locate(item);
-	return key ? (await getFiles()).playbackUrl(key) : null;
+	return key
+		? (await getFiles()).playbackUrl(key, item.originalFileName ?? item.relativePath)
+		: null;
 }
 
 export async function audioWrite(item: LibraryItem, blob: Blob): Promise<void> {

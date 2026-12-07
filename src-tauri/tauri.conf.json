@@ -18,15 +18,12 @@
 				"minWidth": 800,
 				"minHeight": 560,
 				"resizable": true,
-				"fullscreen": false
+				"fullscreen": false,
+				"dragDropEnabled": false
 			}
 		],
 		"security": {
-			"csp": null,
-			"assetProtocol": {
-				"enable": true,
-				"scope": ["$APPDATA/processed/**", "$APPDATA/artworks/**"]
-			}
+			"csp": null
 		}
 	},
 	"bundle": {
