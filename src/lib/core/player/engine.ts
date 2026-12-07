@@ -261,7 +261,9 @@ export class PlayerEngine {
 			!opts.adopting && item.uuid !== this.state.item?.uuid
 				? await this.handOver(item, !!opts.autoplay)
 				: null;
-		const handoverAtStart = this.handoverId;
+		// A press since (during this one's save) owns the player now.
+		if (handover !== null && handover !== this.handoverId) return;
+		const handoverAtStart = handover ?? this.handoverId;
 		// A play asks the server first, as on iOS, and then starts from the stored row,
 		// which another device's newer play may have moved: one you asked for, and the
 		// player moving on by itself to the next book (end of a book, past a failed
@@ -754,6 +756,8 @@ export class PlayerEngine {
 		const id = ++this.handoverId;
 		this.pausedSinceHandover = false;
 		await this.saveBeforeLeaving();
+		// Another press while that saved takes over from here.
+		if (id !== this.handoverId) return id;
 		this.stopTicks();
 		// `playing` first, so the element's pause event isn't taken as the browser's.
 		this.emit({ playing: false });

@@ -326,6 +326,27 @@ describe('pressing another book', () => {
 		expect(engine.state.item?.uuid).toBe('b3');
 	});
 
+	it('lets the last of two quick presses win, whichever server check answers last', async () => {
+		const { engine, save } = playingEngine();
+		// The playing book's save takes a moment: the second press lands during it.
+		const saves: (() => void)[] = [];
+		save.mockImplementation(() => new Promise<void>((r) => saves.push(r)));
+		const answers: ((s: LibraryItem | null) => void)[] = [];
+		engine.waitBeforePlay = () => new Promise((resolve) => answers.push(resolve));
+		const third = { uuid: 'b3', type: ItemType.BOOK, title: 'Third' } as LibraryItem;
+		const first = engine.load(other, { autoplay: true }).catch(() => undefined);
+		await new Promise((r) => setTimeout(r, 0));
+		void engine.load(third, { autoplay: true }).catch(() => undefined);
+		for (const done of saves) done();
+		await new Promise((r) => setTimeout(r, 0));
+		// The second press's check answers first, the first press's last.
+		answers.at(-1)?.(third);
+		await new Promise((r) => setTimeout(r, 0));
+		answers[0]?.(other);
+		await first;
+		expect(engine.state.item?.uuid).toBe('b3');
+	});
+
 	it('keeps the previous book paused when Pause was pressed before the pressed one failed', async () => {
 		const { engine, audio, internals } = playingEngine();
 		const snapshot = (engine as unknown as { snapshot(): unknown }).snapshot();
