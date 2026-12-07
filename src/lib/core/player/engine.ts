@@ -720,6 +720,9 @@ export class PlayerEngine {
 		this.audio?.pause();
 		// The old file's time updates stop counting, and play waits for this load.
 		this.fileIndex = -1;
+		// A load still running for a book pressed before this one stops where it is,
+		// instead of playing its book under this one's title.
+		this.loadToken++;
 		this.timelineItem = null;
 		this.emit({
 			item,
@@ -758,10 +761,23 @@ export class PlayerEngine {
 			position: snap.position,
 			duration: snap.duration,
 			chapterIndex: snap.chapterIndex,
-			// Paused by the handover, it stays paused: playing it again needs a press.
 			playing: snap.playing && !!this.audio && !this.audio.paused,
 			loading: false
 		});
+		// Paused by the handover: a book that was playing goes on, as it did before
+		// the press, since the one pressed never started.
+		if (snap.playing && snap.fileIndex >= 0 && this.audio?.paused) void this.resume();
+	}
+
+	private async resume(): Promise<void> {
+		try {
+			await this.audio!.play();
+		} catch {
+			this.emit({ playing: false });
+			return;
+		}
+		this.emit({ playing: true });
+		this.startTicks();
 	}
 
 	/**

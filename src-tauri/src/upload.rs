@@ -8,6 +8,7 @@
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
+use std::time::Duration;
 
 use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_http::reqwest;
@@ -49,12 +50,20 @@ pub async fn upload_part<R: Runtime>(
   if body.len() as u64 != end - start {
     return Err("file shorter than expected".into());
   }
-  // No extra headers: the signature covers `host` only.
-  let res = reqwest::Client::new()
+  // A stalled connection fails the part (and the queue moves on) instead of holding
+  // its worker forever. No total limit: a 64 MB part on a slow link takes minutes.
+  let client = reqwest::Client::builder()
+    .connect_timeout(Duration::from_secs(30))
+    .read_timeout(Duration::from_secs(120))
+    .build()
+    .map_err(|e| e.without_url().to_string())?;
+  // No extra headers: the signature covers `host` only. Errors leave out the URL:
+  // a presigned URL works as a credential for the user's file.
+  let res = client
     .put(url)
     .body(body)
     .send()
     .await
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| e.without_url().to_string())?;
   Ok(res.status().as_u16())
 }
