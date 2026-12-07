@@ -299,30 +299,18 @@ describe('pressing another book', () => {
 		expect(internals.loadToken).toBeGreaterThan(before);
 	});
 
-	it('keeps the new book, paused and not loading, after a pause during the server check', async () => {
-		const { engine, answer } = playingEngine();
-		const loading = engine.load(other, { autoplay: true });
-		await new Promise((r) => setTimeout(r, 0));
-		await engine.pause();
-		answer(other);
-		await loading;
-		expect(engine.state).toMatchObject({ item: other, loading: false, playing: false });
-	});
-
-	it('shows Pause while the pressed book loads, and pressing it cancels the play', async () => {
-		const { engine, answer } = playingEngine();
-		const loading = engine.load(other, { autoplay: true });
+	it('shows Pause while the pressed book loads; pressing it cancels the play, and Play arms it again', async () => {
+		const { engine, internals } = playingEngine();
+		void engine.load(other, { autoplay: true });
 		await new Promise((r) => setTimeout(r, 0));
 		expect(engine.state).toMatchObject({ playing: false, loading: true, pendingPlay: true });
+		const token = internals.loadToken;
 		await engine.toggle();
-		answer(other);
-		await loading;
-		expect(engine.state).toMatchObject({
-			item: other,
-			loading: false,
-			pendingPlay: false,
-			playing: false
-		});
+		// Still the pressed book, still loading (it ends up paused), nothing pending.
+		expect(engine.state).toMatchObject({ item: other, loading: true, pendingPlay: false });
+		expect(internals.loadToken).toBe(token);
+		await engine.toggle();
+		expect(engine.state).toMatchObject({ item: other, loading: true, pendingPlay: true });
 	});
 
 	it('goes on playing the previous book when the pressed one cannot start', async () => {
@@ -347,5 +335,38 @@ describe('pressing another book', () => {
 		await new Promise((r) => setTimeout(r, 0));
 		expect(audio.play).toHaveBeenCalledOnce();
 		expect(engine.state).toMatchObject({ item: book, playing: true, loading: false });
+	});
+});
+
+describe('putting the previous book back', () => {
+	it("doesn't take the player back from a book pressed since", async () => {
+		const engine = new PlayerEngine();
+		let started: () => void = () => undefined;
+		const audio = {
+			paused: true,
+			play: vi.fn(() => new Promise<void>((r) => (started = r)))
+		};
+		const internals = engine as unknown as Internals & {
+			loadToken: number;
+			restore(snap: unknown): void;
+		};
+		internals.audio = audio;
+		(internals as unknown as { startTicks: () => void }).startTicks = () => undefined;
+		internals.restore({
+			item: book,
+			timeline: null,
+			position: 10,
+			duration: 100,
+			chapterIndex: 0,
+			playing: true,
+			fileIndex: 0,
+			timelineItem: book.uuid
+		});
+		// Another book is pressed while the old one is starting again.
+		internals.loadToken++;
+		engine.state = { ...engine.state, item: { ...book, uuid: 'b9' }, loading: true };
+		started();
+		await new Promise((r) => setTimeout(r, 0));
+		expect(engine.state.playing).toBe(false);
 	});
 });

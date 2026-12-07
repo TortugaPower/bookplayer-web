@@ -5,7 +5,6 @@
 	 * SoundwaveLoadingOverlay: ten bars, new heights each cycle.
 	 */
 	import { onMount, untrack } from 'svelte';
-	import { m } from '$lib/paraglide/messages';
 
 	let { bars = 10, compact = false }: { bars?: number; compact?: boolean } = $props();
 
@@ -20,8 +19,9 @@
 	});
 </script>
 
-<div class="wave" class:compact role="status" aria-label={m.player_loading()}>
-	<div class="bars" aria-hidden="true">
+<!-- Decoration: the player bar announces loading in its own live region. -->
+<div class="wave" class:compact aria-hidden="true">
+	<div class="bars">
 		{#each heights as h, i (i)}
 			<i style:transform="scaleY({h})"></i>
 		{/each}

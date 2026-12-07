@@ -267,12 +267,10 @@ export class PlayerEngine {
 		if (opts.autoplay && !opts.adopting && this.waitBeforePlay) {
 			const ticket = ++this.playTicket;
 			const stored = await this.waitBeforePlay(item);
-			if (ticket !== this.playTicket) {
-				// Paused while waiting, and no other book pressed since: this one stays,
-				// paused and not loaded; play loads it.
-				if (handover === this.handoverId) this.emit({ loading: false });
-				return;
-			}
+			// Another press since (a newer load) owns the player now. A pause alone
+			// doesn't stop a book pressed here: it loads, and stays paused unless play is
+			// pressed again before it's ready (`pendingPlay`).
+			if (ticket !== this.playTicket && (handover === null || handover !== this.handoverId)) return;
 			// A finished book the player starts over keeps its start, unless another
 			// device played it after this one did: that play wins, as on iOS.
 			if (stored) item = opts.restarting && !serverPlayIsNewer(stored, item) ? item : stored;
@@ -306,6 +304,7 @@ export class PlayerEngine {
 						.filter((c) => c.type === ItemType.BOOK)
 						.sort((a, b) => a.orderRank - b.orderRank)
 				: [item];
+		if (token !== this.loadToken) return;
 		if (files.length === 0) {
 			// Keep the book that was playing: the new one can't start.
 			this.restore(snapshot);
@@ -331,6 +330,7 @@ export class PlayerEngine {
 			const hasCloudCopy = !!f.remoteURL || f.synced;
 			if (f.hasLocalFile) await repo.putItem({ ...f, hasLocalFile: false });
 			const server = await streamSourceFor(f);
+			if (token !== this.loadToken) return;
 			if (server.kind === 'missing' && !hasCloudCopy) {
 				await this.reportAndSkip(
 					'server_missing',
@@ -373,7 +373,7 @@ export class PlayerEngine {
 		} catch (err) {
 			if (token !== this.loadToken) return;
 			console.warn('load failed', err);
-			this.emit({ loading: false, error: opts.silent ? null : 'playback' });
+			this.emit({ loading: false, pendingPlay: false, error: opts.silent ? null : 'playback' });
 		}
 	}
 
@@ -514,7 +514,7 @@ export class PlayerEngine {
 			// browsers (WebKit most strictly) refuse play() once that moment has
 			// passed, and loading and seeking a fresh file can take seconds. Muted
 			// until the seek below lands on the saved position.
-			if (autoplay) {
+			if (autoplay && this.state.pendingPlay) {
 				a.muted = true;
 				early = a.play().catch(() => undefined);
 			}
@@ -532,10 +532,14 @@ export class PlayerEngine {
 			a.muted = false;
 		}
 		if (token !== this.loadToken) return;
-		// Paused while it loaded: it stays loaded, and paused (the early start, muted
-		// until now, stops too).
-		const go = autoplay && this.state.pendingPlay;
-		if (autoplay && !go) a.pause();
+		// Paused while it loaded: it stays loaded, and paused, and the early start
+		// (muted until now) stops. `playing` first, so the pause isn't taken as the
+		// browser's and saved as a play. Played pressed again meanwhile: it starts.
+		const go = this.state.pendingPlay;
+		if (!go && early) {
+			this.emit({ playing: false });
+			a.pause();
+		}
 		this.emit({
 			loading: false,
 			pendingPlay: false,
@@ -599,7 +603,13 @@ export class PlayerEngine {
 		// never settles, so load again; that load asks the server as below, then
 		// plays, or reports why it can't.
 		if (!this.audio || this.fileIndex < 0) {
-			if (!this.state.loading) await this.load(this.state.item, { autoplay: true });
+			// A load under way starts the book once it's ready (a pause meanwhile had
+			// called that off).
+			if (this.state.loading) {
+				if (!this.state.pendingPlay) this.emit({ pendingPlay: true });
+				return;
+			}
+			await this.load(this.state.item, { autoplay: true });
 			return;
 		}
 		// iOS's prepareForPlayback: the server first. Played on another device after
@@ -786,7 +796,8 @@ export class PlayerEngine {
 			duration: snap.duration,
 			chapterIndex: snap.chapterIndex,
 			playing: snap.playing && !!this.audio && !this.audio.paused,
-			loading: false
+			loading: false,
+			pendingPlay: false
 		});
 		// Paused by the handover: a book that was playing goes on, as it did before
 		// the press, since the one pressed never started.
@@ -794,12 +805,15 @@ export class PlayerEngine {
 	}
 
 	private async resume(): Promise<void> {
+		const token = this.loadToken;
 		try {
 			await this.audio!.play();
 		} catch {
-			this.emit({ playing: false });
+			if (token === this.loadToken) this.emit({ playing: false });
 			return;
 		}
+		// Another book pressed meanwhile owns the player.
+		if (token !== this.loadToken) return;
 		this.emit({ playing: true });
 		this.startTicks();
 	}
@@ -871,6 +885,7 @@ export class PlayerEngine {
 		this.emit({
 			problem: { item, file: file ?? item, reason, detail, skipped: !!next },
 			loading: false,
+			pendingPlay: false,
 			error: null
 		});
 		if (next) {

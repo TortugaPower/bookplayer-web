@@ -169,6 +169,8 @@
 				<div class="visually-hidden" aria-live="polite">
 					{s.playing ? m.player_play() : m.player_pause()}
 				</div>
+				<!-- Always there, so the change to "loading" is announced. -->
+				<div class="visually-hidden" role="status">{s.loading ? m.player_loading() : ''}</div>
 			</div>
 
 			<div class="right">
