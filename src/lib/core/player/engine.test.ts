@@ -347,6 +347,17 @@ describe('pressing another book', () => {
 		expect(engine.state.item?.uuid).toBe('b3');
 	});
 
+	it("knows the pressed book's own folder at once, for Next and Previous during the load", async () => {
+		const { engine } = playingEngine();
+		const third = { uuid: 'b3', type: ItemType.BOOK, title: 'Third' } as LibraryItem;
+		void engine.load(other, { autoplay: true, siblings: [other, third] });
+		await new Promise((r) => setTimeout(r, 0));
+		expect(engine.state).toMatchObject({ item: other, hasNext: true, hasPrevious: false });
+		const load = vi.spyOn(engine, 'load').mockResolvedValue(undefined);
+		await engine.nextBook();
+		expect(load).toHaveBeenCalledWith(third, { autoplay: true });
+	});
+
 	it('plays the next book when Next is pressed while a pressed book loads to play', async () => {
 		const { engine, internals } = playingEngine();
 		const third = { uuid: 'b3', type: ItemType.BOOK, title: 'Third' } as LibraryItem;
@@ -403,12 +414,22 @@ describe('pressing another book', () => {
 			duration: 100,
 			chapterIndex: 0,
 			playing: true,
+			isVideo: true,
+			hasNext: false,
+			hasPrevious: false,
+			siblings: [],
 			fileIndex: 0,
 			timelineItem: book.uuid
 		});
 		await new Promise((r) => setTimeout(r, 0));
 		expect(audio.play).toHaveBeenCalledOnce();
-		expect(engine.state).toMatchObject({ item: book, playing: true, loading: false });
+		// A video book comes back with its picture.
+		expect(engine.state).toMatchObject({
+			item: book,
+			playing: true,
+			loading: false,
+			isVideo: true
+		});
 	});
 });
 
@@ -433,6 +454,10 @@ describe('putting the previous book back', () => {
 			duration: 100,
 			chapterIndex: 0,
 			playing: true,
+			isVideo: true,
+			hasNext: false,
+			hasPrevious: false,
+			siblings: [],
 			fileIndex: 0,
 			timelineItem: book.uuid
 		});

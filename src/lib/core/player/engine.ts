@@ -269,7 +269,7 @@ export class PlayerEngine {
 		// Another book: the player is its from the press on, not once it has loaded.
 		const handover =
 			!opts.adopting && item.uuid !== this.state.item?.uuid
-				? await this.handOver(item, !!opts.autoplay)
+				? await this.handOver(item, !!opts.autoplay, opts.siblings)
 				: null;
 		// A press since (during this one's save) owns the player now.
 		if (handover !== null && handover !== this.handoverId) return;
@@ -764,7 +764,11 @@ export class PlayerEngine {
 	 * progress bar, through the server check and the chapter read, which for a
 	 * cloud book take seconds. Returns this handover's id.
 	 */
-	private async handOver(item: LibraryItem, autoplay: boolean): Promise<number> {
+	private async handOver(
+		item: LibraryItem,
+		autoplay: boolean,
+		siblings?: LibraryItem[]
+	): Promise<number> {
 		const id = ++this.handoverId;
 		this.pausedSinceHandover = false;
 		await this.saveBeforeLeaving();
@@ -783,6 +787,8 @@ export class PlayerEngine {
 		// instead of playing its book under this one's title.
 		this.loadToken++;
 		this.timelineItem = null;
+		// Its own folder from the press, so Next and Previous work during the load.
+		this.siblings = siblings ?? this.siblings;
 		this.emit({
 			item,
 			loading: true,
@@ -794,11 +800,13 @@ export class PlayerEngine {
 			duration: item.duration,
 			chapterIndex: -1
 		});
+		this.emit({ hasNext: this.neighbor(1) !== null, hasPrevious: this.neighbor(-1) !== null });
 		return id;
 	}
 
 	private snapshot() {
-		const { item, timeline, position, duration, chapterIndex, playing } = this.state;
+		const { item, timeline, position, duration, chapterIndex, playing, isVideo } = this.state;
+		const { hasNext, hasPrevious } = this.state;
 		return {
 			item,
 			timeline,
@@ -806,6 +814,10 @@ export class PlayerEngine {
 			duration,
 			chapterIndex,
 			playing,
+			isVideo,
+			hasNext,
+			hasPrevious,
+			siblings: this.siblings,
 			fileIndex: this.fileIndex,
 			timelineItem: this.timelineItem
 		};
@@ -815,8 +827,12 @@ export class PlayerEngine {
 	private restore(snap: ReturnType<PlayerEngine['snapshot']>) {
 		this.fileIndex = snap.fileIndex;
 		this.timelineItem = snap.timelineItem;
+		this.siblings = snap.siblings;
 		this.emit({
 			item: snap.item,
+			isVideo: snap.isVideo,
+			hasNext: snap.hasNext,
+			hasPrevious: snap.hasPrevious,
 			timeline: snap.timeline,
 			position: snap.position,
 			duration: snap.duration,
