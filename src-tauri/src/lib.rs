@@ -1,5 +1,6 @@
 use tauri::Manager;
 
+mod download;
 mod media;
 mod upload;
 
@@ -32,6 +33,7 @@ pub fn run() {
     .register_asynchronous_uri_scheme_protocol("media", media::handle)
     .invoke_handler(tauri::generate_handler![
       installed_from_store,
+      download::download_to_store,
       upload::upload_part,
       upload::cancel_upload
     ])

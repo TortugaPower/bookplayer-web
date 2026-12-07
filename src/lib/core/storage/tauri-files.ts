@@ -165,6 +165,22 @@ export function createTauriFiles(): FileStore {
 			return type ? `${url}?type=${encodeURIComponent(type)}` : url;
 		},
 		releaseUrl: () => undefined,
+		// Native (src-tauri/src/download.rs): through the HTTP plugin every chunk came
+		// into the page and went back out to be written.
+		downloadInto: async (p, url, headers) => {
+			const r = await invoke<{
+				status: number;
+				content_type: string | null;
+				head: number[];
+				written: number;
+			}>('download_to_store', { url, headers, key: p });
+			return {
+				status: r.status,
+				contentType: r.content_type,
+				head: Uint8Array.from(r.head),
+				written: r.written
+			};
+		},
 		estimate: async () => null,
 		requestPersistence: async () => true,
 		storageCritical: async () => false

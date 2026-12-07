@@ -24,7 +24,7 @@ import { audioDelete } from '../library/audio';
 import { syntheticChapter } from '../library/metadata';
 import { appFetch } from '../net';
 import { isAudioFile, parentPath } from '../paths';
-import { getFiles } from '../storage/files';
+import { getFiles, type FileStore, type NativeDownload } from '../storage/files';
 import { ItemType, Tier, type ExternalResource, type LibraryItem, type SyncTask } from '../types';
 import { saveResource, resourcesOf } from './external';
 import { queueAutoMatch } from './hardcover-sync';
@@ -255,6 +255,8 @@ async function downloadToStore(req: {
 	url: string;
 	headers: Record<string, string>;
 }): Promise<string> {
+	const files = await getFiles();
+	if (files.downloadInto) return downloadNatively(files, req);
 	let res: Response;
 	try {
 		res = await appFetch(req.url, { headers: req.headers });
@@ -277,7 +279,6 @@ async function downloadToStore(req: {
 			controller.enqueue(chunk);
 		}
 	});
-	const files = await getFiles();
 	const key = `downloads/${uuid()}`;
 	try {
 		await files.writeStream(key, res.body.pipeThrough(watch));
@@ -285,6 +286,34 @@ async function downloadToStore(req: {
 	} catch (err) {
 		await files.delete(key).catch(() => {});
 		throw err;
+	}
+	return key;
+}
+
+/** The desktop's downloadToStore: the same answers, the bytes written natively. */
+async function downloadNatively(
+	files: FileStore,
+	req: { url: string; headers: Record<string, string> }
+): Promise<string> {
+	const key = `downloads/${uuid()}`;
+	let r: NativeDownload;
+	try {
+		r = await files.downloadInto!(key, req.url, req.headers);
+	} catch (err) {
+		console.warn('Download failed', err);
+		const message = String(err);
+		// This device's own failure (a full disk, a failed write): said as it is,
+		// not as the server being unreachable.
+		if (message.startsWith('io: ')) throw new Error(message.slice(4), { cause: err });
+		throw new UnreachableError(req.url, message);
+	}
+	if (r.status === 401 || r.status === 403) throw new SessionExpiredError();
+	if (r.status < 200 || r.status >= 300) throw new ServerHttpError(r.status, `HTTP ${r.status}`);
+	if (/zip/i.test(r.contentType ?? '')) throw new MultiFileError();
+	if (r.written === 0 || isZip(r.head)) {
+		await files.delete(key).catch(() => {});
+		if (r.written === 0) throw new ServerHttpError(r.status, 'Empty response');
+		throw new MultiFileError();
 	}
 	return key;
 }

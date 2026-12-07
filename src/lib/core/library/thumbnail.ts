@@ -5,7 +5,8 @@
  */
 import { isVideoFile, withMediaType } from '../paths';
 import type { LibraryItem } from '../types';
-import { audioRead } from './audio';
+import { audioUrl } from './audio';
+import { getFiles } from '../storage/files';
 import * as repo from './repository';
 
 function once(el: HTMLMediaElement, event: string, ms: number): Promise<void> {
@@ -64,12 +65,22 @@ const DARK = 12;
  * Grab a frame that is not black. Tries a few points through the file,
  * starting about a tenth of the way in so a black lead-in is skipped.
  * Returns null for audio-only files or when the browser cannot decode the video.
+ *
+ * Takes the file in hand, or a stored file's playback URL, which the element
+ * reads only as far as it needs: on desktop, reading the file instead loaded the
+ * whole video into the page for one frame.
  */
-export async function captureVideoFrame(blob: Blob, maxSize = 720): Promise<Blob | null> {
+export async function captureVideoFrame(
+	source: Blob | string,
+	maxSize = 720
+): Promise<Blob | null> {
 	if (typeof document === 'undefined') return null;
-	const url = URL.createObjectURL(blob);
+	const url = typeof source === 'string' ? source : URL.createObjectURL(source);
 	const v = document.createElement('video');
 	try {
+		// The desktop's media:// is another origin: without CORS (it allows any) the
+		// canvas would be tainted and give no image.
+		v.crossOrigin = 'anonymous';
 		v.muted = true;
 		v.playsInline = true;
 		v.preload = 'auto';
@@ -104,7 +115,7 @@ export async function captureVideoFrame(blob: Blob, maxSize = 720): Promise<Blob
 	} finally {
 		v.removeAttribute('src');
 		v.load();
-		URL.revokeObjectURL(url);
+		if (typeof source !== 'string') URL.revokeObjectURL(url);
 	}
 }
 
@@ -133,12 +144,21 @@ export async function ensureVideoArtwork(item: LibraryItem, file?: Blob): Promis
 	try {
 		const existing = await repo.getArtwork(item.uuid);
 		if (existing && !(await isBlackImage(existing))) return;
-		const blob = file ?? (await audioRead(item));
-		if (!blob) return;
-		// A stored copy has no type, and Safari won't decode an untyped MP4 or MOV.
-		const frame = await captureVideoFrame(
-			withMediaType(blob, item.originalFileName ?? item.relativePath)
-		);
+		const name = item.originalFileName ?? item.relativePath;
+		let frame: Blob | null;
+		if (file) {
+			// A stored copy has no type, and Safari won't decode an untyped MP4 or MOV.
+			frame = await captureVideoFrame(withMediaType(file, name));
+		} else {
+			// The stored file through its playback URL, typed like playback's.
+			const url = await audioUrl(item);
+			if (!url) return;
+			try {
+				frame = await captureVideoFrame(url);
+			} finally {
+				(await getFiles()).releaseUrl(url);
+			}
+		}
 		if (frame) await repo.putArtwork(item.uuid, frame);
 	} finally {
 		inFlight.delete(item.uuid);

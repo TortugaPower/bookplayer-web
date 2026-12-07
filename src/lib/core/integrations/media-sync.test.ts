@@ -56,8 +56,11 @@ const importStored = vi.fn(async (list: { key: string; name: string }[], folder:
 	return { imported, duplicates: [] as string[], skipped: [] as string[] };
 });
 vi.mock('../library/import', () => ({ importStored }));
+/** Set to stand in for the desktop's native download. */
+let downloadInto: ((key: string, url: string) => Promise<unknown>) | undefined;
 vi.mock('../storage/files', () => ({
 	getFiles: async () => ({
+		downloadInto,
 		writeStream: async (key: string, body: ReadableStream<Uint8Array>) => {
 			let n = 0;
 			for await (const c of body as unknown as AsyncIterable<Uint8Array>) n += c.byteLength;
@@ -126,6 +129,7 @@ beforeEach(() => {
 	stored.clear();
 	appFetch.mockReset();
 	importStored.mockClear();
+	downloadInto = undefined;
 });
 
 describe('streaming a server book', () => {
@@ -227,6 +231,48 @@ describe('downloading a server book', () => {
 		);
 		const r = await downloadBooks(server, [book('j1', 'Dune')]);
 		expect(r.failed).toEqual(['Dune (several files)']);
+		expect(stored.size).toBe(0);
+	});
+});
+
+describe('downloading on desktop', () => {
+	const native = (head: number[], status = 200) =>
+		vi.fn(async (key: string) => {
+			if (status === 200) stored.set(key, 10);
+			return { status, contentType: 'audio/mpeg', head: Uint8Array.from(head), written: 10 };
+		});
+
+	it('writes each file natively, never through the page', async () => {
+		downloadInto = native([0x49, 0x44, 0x33, 4]);
+		const r = await downloadBooks(server, [book('abs1', 'Dune')]);
+		expect(appFetch).not.toHaveBeenCalled();
+		expect((downloadInto as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[1])).toEqual([
+			'https://abs/api/items/abs1/file/11',
+			'https://abs/api/items/abs1/file/12'
+		]);
+		expect(r.added[0].type).toBe(ItemType.BOUND);
+	});
+
+	it('refuses a zip it wrote, without keeping it', async () => {
+		downloadInto = native([0x50, 0x4b, 3, 4]);
+		const r = await downloadBooks(server, [book('j1', 'Dune')]);
+		expect(r.failed).toEqual(['Dune (several files)']);
+		expect(stored.size).toBe(0);
+	});
+
+	it("reports this device's own failure as itself, not as the server being unreachable", async () => {
+		downloadInto = vi.fn(async () => {
+			throw 'io: No space left on device (os error 28)';
+		});
+		const r = await downloadBooks(server, [book('j1', 'Dune')]);
+		expect(r.failed).toEqual(['Dune']);
+		expect(stored.size).toBe(0);
+	});
+
+	it('fails a book the server refuses, writing nothing', async () => {
+		downloadInto = native([], 500);
+		const r = await downloadBooks(server, [book('j1', 'Dune')]);
+		expect(r.failed).toEqual(['Dune']);
 		expect(stored.size).toBe(0);
 	});
 });
