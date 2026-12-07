@@ -3,7 +3,7 @@
  * (`<AppData>/processed/<relativePath>`), served to the audio element through
  * `media://` (src-tauri/src/media.rs).
  */
-import { convertFileSrc } from '@tauri-apps/api/core';
+import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import * as fs from '@tauri-apps/plugin-fs';
 import { uuid } from '../id';
 import { mediaType } from '../paths';
@@ -94,15 +94,9 @@ async function open(p: string): Promise<StoredFile | null> {
 		// lost uploads, an upload S3 no longer has.
 		putRange: async (url, start, end, signal) => {
 			if (signal?.aborted) return null;
-			const { invoke } = await import('@tauri-apps/api/core');
 			const id = uuid();
 			const cancel = () => void invoke('cancel_upload', { id }).catch(() => undefined);
 			signal?.addEventListener('abort', cancel, { once: true });
-			// Aborted while the import above loaded: the listener came too late for it.
-			if (signal?.aborted) {
-				signal.removeEventListener('abort', cancel);
-				return null;
-			}
 			try {
 				return await invoke<number>('upload_part', { id, key: p, start, end, url });
 			} catch (err) {

@@ -159,7 +159,8 @@ async fn put_from_file(
   let stalled = async {
     loop {
       tokio::time::sleep(Duration::from_secs(15)).await;
-      if started.elapsed().as_secs() - last.load(Ordering::Relaxed) > STALL.as_secs() {
+      // Saturating: the stream may mark a newer second between the two reads.
+      if started.elapsed().as_secs().saturating_sub(last.load(Ordering::Relaxed)) > STALL.as_secs() {
         return;
       }
     }
