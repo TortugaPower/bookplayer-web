@@ -16,13 +16,14 @@ use percent_encoding::percent_decode_str;
 use tauri::http::{header, Request, Response, StatusCode};
 use tauri::{Manager, Runtime, UriSchemeContext};
 
-/// The most one answer to an open range (`bytes=a-`) carries: the player asks
-/// again for the rest. A closed range (`bytes=a-b`) is answered whole, up to
-/// MAX_EXACT: WebKit takes a shorter answer to one as all there is, so an MP4
-/// index read from the end of the file in one range came out cut short and the
-/// audio track was dropped.
+/// The most one answer carries: the player asks again for the rest. Except a
+/// closed range (`bytes=a-b`) of up to MAX_EXACT, answered whole: WebKit takes a
+/// shorter answer to one as all there is, so an M4B's index (8.9 MB for a 14-hour
+/// book) read from the end of the file came out cut short and the audio track was
+/// dropped. Longer closed ranges (the whole file, after a seek) are the player
+/// streaming, where pieces are fine and reading hundreds of MB at once is not.
 const MAX_CHUNK: u64 = 4 * 1024 * 1024;
-const MAX_EXACT: u64 = 256 * 1024 * 1024;
+const MAX_EXACT: u64 = 64 * 1024 * 1024;
 
 pub fn handle<R: Runtime>(
   ctx: UriSchemeContext<'_, R>,
@@ -74,8 +75,12 @@ fn serve(base: &Path, request: &Request<Vec<u8>>) -> Result<Response<Vec<u8>>, S
     None if size == 0 => (0, 0, true),
     None => (0, size - 1, true),
   };
-  let cap = if open { MAX_CHUNK } else { MAX_EXACT };
-  let end = end.min(start.saturating_add(cap - 1));
+  let whole = !open && end - start < MAX_EXACT;
+  let end = if whole {
+    end
+  } else {
+    end.min(start.saturating_add(MAX_CHUNK - 1))
+  };
 
   let mut body = Vec::new();
   if size > 0 {

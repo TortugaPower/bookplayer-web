@@ -4,7 +4,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const disk = new Map<string, Uint8Array>();
 const writes: { path: string; bytes: number; append: boolean }[] = [];
 
-vi.mock('@tauri-apps/api/core', () => ({ convertFileSrc: (p: string) => `asset://${p}` }));
+vi.mock('@tauri-apps/api/core', () => ({
+	convertFileSrc: (p: string, protocol = 'asset') =>
+		`${protocol}://localhost/${encodeURIComponent(p)}`
+}));
 vi.mock('@tauri-apps/api/path', () => ({
 	appDataDir: async () => '/data',
 	join: async (...p: string[]) => p.join('/')
@@ -92,5 +95,17 @@ describe('desktop file store', () => {
 		const part = new Uint8Array(await (await stored.slice(MiB - 2, MiB + 2500)).arrayBuffer());
 		expect(part).toEqual(disk.get('processed/book')!.slice(MiB - 2, MiB + 2500));
 		expect(await files.open('missing')).toBeNull();
+	});
+});
+
+describe('playbackUrl', () => {
+	it('serves through media:// with the type the name gives', async () => {
+		const files = createTauriFiles();
+		disk.set('processed/book-1', new Uint8Array(4));
+		expect(await files.playbackUrl('book-1', 'Book.m4b')).toBe(
+			'media://localhost/book-1?type=audio%2Fmp4'
+		);
+		expect(await files.playbackUrl('book-1', 'notes.xyz')).toBe('media://localhost/book-1');
+		expect(await files.playbackUrl('missing', 'Book.m4b')).toBeNull();
 	});
 });
