@@ -8,6 +8,7 @@
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use tauri::{AppHandle, Manager, Runtime};
@@ -52,15 +53,7 @@ pub async fn upload_part<R: Runtime>(
   if body.len() as u64 != end - start {
     return Err("file shorter than expected".into());
   }
-  // A stalled connection fails the part (and the queue moves on) instead of holding
-  // its worker forever. No total limit: a 64 MB part on a slow link takes minutes.
-  let client = reqwest::Client::builder()
-    // A presigned PUT never redirects; not following keeps the body on the https URL.
-    .redirect(reqwest::redirect::Policy::none())
-    .connect_timeout(Duration::from_secs(30))
-    .read_timeout(Duration::from_secs(120))
-    .build()
-    .map_err(|e| e.without_url().to_string())?;
+  let client = client()?;
   // No extra headers: the signature covers `host` only. Errors leave out the URL:
   // a presigned URL works as a credential for the user's file.
   let res = client
@@ -70,4 +63,22 @@ pub async fn upload_part<R: Runtime>(
     .await
     .map_err(|e| e.without_url().to_string())?;
   Ok(res.status().as_u16())
+}
+
+/// One client for every part, so they share connections to S3.
+fn client() -> Result<&'static reqwest::Client, String> {
+  static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+  if let Some(c) = CLIENT.get() {
+    return Ok(c);
+  }
+  let built = reqwest::Client::builder()
+    // A presigned PUT never redirects; not following keeps the body on the https URL.
+    .redirect(reqwest::redirect::Policy::none())
+    // A stalled connection fails the part (and the queue moves on) instead of holding
+    // its worker forever. No total limit: a 64 MB part on a slow link takes minutes.
+    .connect_timeout(Duration::from_secs(30))
+    .read_timeout(Duration::from_secs(120))
+    .build()
+    .map_err(|e| e.without_url().to_string())?;
+  Ok(CLIENT.get_or_init(|| built))
 }

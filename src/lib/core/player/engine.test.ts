@@ -313,6 +313,19 @@ describe('pressing another book', () => {
 		expect(engine.state).toMatchObject({ item: other, loading: true, pendingPlay: true });
 	});
 
+	it('gives way to a book chosen after it without playing it (Next during the server check)', async () => {
+		const { engine, answer } = playingEngine();
+		const pressed = engine.load(other, { autoplay: true });
+		await new Promise((r) => setTimeout(r, 0));
+		const third = { uuid: 'b3', type: ItemType.BOOK, title: 'Third' } as LibraryItem;
+		// No autoplay, no server check: it stops at whatever comes after the handover here.
+		void engine.load(third).catch(() => undefined);
+		await new Promise((r) => setTimeout(r, 0));
+		answer(other);
+		await pressed.catch(() => undefined);
+		expect(engine.state.item?.uuid).toBe('b3');
+	});
+
 	it('goes on playing the previous book when the pressed one cannot start', async () => {
 		const engine = new PlayerEngine();
 		const audio = { paused: true, play: vi.fn(async () => void (audio.paused = false)) };

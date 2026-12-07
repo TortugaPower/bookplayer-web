@@ -259,6 +259,7 @@ export class PlayerEngine {
 			!opts.adopting && item.uuid !== this.state.item?.uuid
 				? await this.handOver(item, !!opts.autoplay)
 				: null;
+		const handoverAtStart = this.handoverId;
 		// A play asks the server first, as on iOS, and then starts from the stored row,
 		// which another device's newer play may have moved: one you asked for, and the
 		// player moving on by itself to the next book (end of a book, past a failed
@@ -267,10 +268,11 @@ export class PlayerEngine {
 		if (opts.autoplay && !opts.adopting && this.waitBeforePlay) {
 			const ticket = ++this.playTicket;
 			const stored = await this.waitBeforePlay(item);
-			// Another press since (a newer load) owns the player now. A pause alone
+			// Another book chosen since (to play or not) owns the player now. A pause alone
 			// doesn't stop a book pressed here: it loads, and stays paused unless play is
 			// pressed again before it's ready (`pendingPlay`).
-			if (ticket !== this.playTicket && (handover === null || handover !== this.handoverId)) return;
+			if (this.handoverId !== handoverAtStart) return;
+			if (handover === null && ticket !== this.playTicket) return;
 			// A finished book the player starts over keeps its start, unless another
 			// device played it after this one did: that play wins, as on iOS.
 			if (stored) item = opts.restarting && !serverPlayIsNewer(stored, item) ? item : stored;
