@@ -41,6 +41,7 @@
 	"library_sort_recent": "Most recent",
 	"library_sort_custom": "Custom",
 	"library_sort_reverse": "Reverse order",
+	"library_streams_from": "Streams from {server}",
 	"library_cloud_only": "In the cloud",
 	"library_no_results": "No results",
 	"item_details": "Details",

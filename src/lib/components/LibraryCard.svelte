@@ -11,7 +11,10 @@
 <script lang="ts">
 	import Artwork from './Artwork.svelte';
 	import Icon from './Icon.svelte';
-	import { ItemType, type LibraryItem } from '$lib/core/types';
+	import ServerIcon from './ServerIcon.svelte';
+	import { onResourcesChange } from '$lib/core/integrations/external';
+	import { streamingLink } from '$lib/core/integrations/media-sync';
+	import { ItemType, type ExternalResource, type LibraryItem } from '$lib/core/types';
 	import { isVideoFile } from '$lib/core/paths';
 	import { formatDuration } from '$lib/core/time';
 	import { settings } from '$lib/state/settings.svelte';
@@ -49,6 +52,40 @@
 
 	let mainButton = $state<HTMLButtonElement>();
 
+	// A book not on this device plays from a media server when it has a link to
+	// one, else from our cloud. The badge says which, as on iOS: the server's
+	// mark rather than the cloud, since the file is on the user's own server. A
+	// streamed volume shows it too, until it is downloaded.
+	let link = $state<ExternalResource | null>(null);
+	$effect(() => {
+		const current = item;
+		if (current.type === ItemType.FOLDER || current.hasLocalFile) {
+			link = null;
+			return;
+		}
+		let live = true;
+		const look = () =>
+			void streamingLink(current)
+				.then((l) => live && (link = l))
+				.catch(() => undefined);
+		look();
+		// A volume's book shows its volume's link, so any change may be this card's.
+		const off = onResourcesChange(look);
+		return () => {
+			live = false;
+			off();
+		};
+	});
+	const offDevice = $derived(item.type === ItemType.BOOK && !item.hasLocalFile);
+	const streamsFrom = $derived(
+		link && (offDevice || (item.type === ItemType.BOUND && link.syncStatus === 'stream'))
+			? link.providerName
+			: null
+	);
+	const serverName = $derived(
+		streamsFrom === 'audiobookshelf' ? m.server_audiobookshelf() : m.server_jellyfin()
+	);
+
 	// The playing book, or a folder somewhere above it: both show as playing.
 	const isCurrent = $derived.by(() => {
 		const playing = playerView.s.item;
@@ -83,7 +120,11 @@
 			isVideo ? m.video_tag() : '',
 			badge ?? '',
 			item.isFinished ? m.library_finished() : '',
-			!item.hasLocalFile && item.synced && item.type === ItemType.BOOK ? m.library_cloud_only() : ''
+			streamsFrom
+				? m.library_streams_from({ server: serverName })
+				: offDevice && item.synced
+					? m.library_cloud_only()
+					: ''
 		]
 			.filter(Boolean)
 			.join(', ')
@@ -162,7 +203,11 @@
 				{#if badge && !selectable}
 					<span class="video-tag" aria-hidden="true"><Icon name="check" size={13} /> {badge}</span>
 				{/if}
-				{#if !item.hasLocalFile && item.synced && item.type === ItemType.BOOK}
+				{#if streamsFrom}
+					<span class="cloud" aria-hidden="true"
+						><ServerIcon kind={streamsFrom} size={26} bare /></span
+					>
+				{:else if offDevice && item.synced}
 					<span class="cloud" aria-hidden="true"><Icon name="cloud" size={14} /></span>
 				{/if}
 			</div>
