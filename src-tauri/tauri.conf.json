@@ -40,6 +40,7 @@
 			"debugApplicationIdSuffix": ".debug"
 		},
 		"macOS": {
+			"files": { "Resources/Assets.car": "icons/macos/Assets.car" },
 			"dmg": {
 				"background": "dmg/background.png",
 				"windowSize": { "width": 660, "height": 400 },
