@@ -455,9 +455,9 @@ async function fetchContents(relativePath: string, allowDelete: boolean): Promis
 	if (allowDelete) {
 		const serverPaths = new Set(serverItems.map((w) => w.relativePath));
 		const locals = await repo.childrenOf(relativePath);
-		for (const l of locals) {
-			if (!serverPaths.has(l.relativePath) && l.synced) await repo.deleteItemDeep(l.uuid);
-		}
+		const gone: LibraryItem[] = [];
+		for (const l of locals) if (!serverPaths.has(l.relativePath) && (await mayGo(l))) gone.push(l);
+		for (const l of await deletedElsewhere(gone)) await repo.deleteItemDeep(l.uuid);
 	}
 	if (relativePath) await repo.rollupPath(relativePath);
 	if (Object.keys(missingUuid).length)
@@ -471,6 +471,38 @@ async function fetchContents(relativePath: string, allowDelete: boolean): Promis
 	for (const l of listeners) void l('fetched');
 	if (!relativePath && res.lastItemPlayed !== undefined)
 		void Promise.allSettled([...listeners].map((l) => l('lastPlayed', res.lastItemPlayed)));
+}
+
+/**
+ * Whether an item the server no longer lists may go here too (iOS removes every
+ * such item). Kept: one waiting to be registered, and a file whose only copy is
+ * here (a book that was never uploaded, on Lite). `synced` alone can't tell: it
+ * is the server's "file uploaded" flag, false for every book streamed from a
+ * media server or added on Lite elsewhere.
+ */
+async function mayGo(l: LibraryItem): Promise<boolean> {
+	if (await hasTask(`upload_metadata:${l.uuid}`)) return false;
+	const books = l.type === ItemType.BOOK ? [l] : await repo.descendantsOf(l.relativePath);
+	return !books.some((b) => b.type === ItemType.BOOK && b.hasLocalFile && !b.synced);
+}
+
+/**
+ * Of the items the server no longer lists, the ones it knew: deleted on another
+ * device (a deleted item keeps its uuid there). One it never had, e.g. after its
+ * registration was dropped from the queue, stays for the missing-items pass to
+ * register. When the server can't be asked, everything stays until next time.
+ */
+async function deletedElsewhere(items: LibraryItem[]): Promise<LibraryItem[]> {
+	if (!items.length) return [];
+	try {
+		const unknown = new Set(
+			(await libraryApi.status(items.map((i) => i.uuid))).unknown.map((u) => u.toLowerCase())
+		);
+		return items.filter((i) => !unknown.has(i.uuid.toLowerCase()));
+	} catch (err) {
+		console.warn('Could not ask the server which items were deleted', err);
+		return [];
+	}
 }
 
 /** When the missing-items pass last finished, so it runs again weekly as on iOS. */

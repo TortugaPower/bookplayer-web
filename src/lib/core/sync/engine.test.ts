@@ -21,6 +21,7 @@ let artwork: Record<string, Blob> = {};
 let locals: LibraryItem[] = [];
 let unknownToServer: string[] = [];
 let unsyncedOnServer: string[] = [];
+let statusFail: Error | null = null;
 const statusCalls: string[][] = [];
 const matched: Record<string, string>[] = [];
 let links: Record<string, { libraryItemUuid: string }[]> = {};
@@ -52,6 +53,7 @@ vi.mock('../api/library', () => ({
 		},
 		status: async (uuids: string[]) => {
 			statusCalls.push(uuids);
+			if (statusFail) throw statusFail;
 			return {
 				unknown: uuids.filter((u) => unknownToServer.includes(u)),
 				unsynced: uuids.filter((u) => unsyncedOnServer.includes(u))
@@ -95,7 +97,16 @@ vi.mock('../library/repository', async (actual) => ({
 	bookmarksOf: async () => [],
 	toWire: (i: LibraryItem) => i,
 	putItems: async () => {},
-	childrenOf: async () => [],
+	childrenOf: async (p: string) =>
+		locals.filter((i) => (p ? i.relativePath.startsWith(`${p}/`) : !i.relativePath.includes('/'))),
+	descendantsOf: async (p: string) => locals.filter((i) => i.relativePath.startsWith(`${p}/`)),
+	deleteItemDeep: async (uuid: string) => {
+		const gone = locals.find((i) => i.uuid === uuid);
+		locals = locals.filter(
+			(i) => i.uuid !== uuid && !(gone && i.relativePath.startsWith(`${gone.relativePath}/`))
+		);
+		return [];
+	},
 	rollupPath: async () => []
 }));
 vi.mock('../library/audio', () => ({ audioOpen: vi.fn() }));
@@ -138,6 +149,7 @@ beforeEach(() => {
 	locals = [];
 	unknownToServer = [];
 	unsyncedOnServer = [];
+	statusFail = null;
 	statusCalls.length = 0;
 	matched.length = 0;
 	enqueued.length = 0;
@@ -200,6 +212,70 @@ describe('the missing-items pass', () => {
 	it('records when it ran, for the weekly repeat', async () => {
 		await pass();
 		expect(Number(storage.get('bookplayer.missingItemsPass'))).toBeGreaterThan(0);
+	});
+});
+
+describe('items deleted on another device', () => {
+	const fetchRoot = () => handler(task('fetch_contents', { relativePath: '', allowDelete: true }));
+	const kept = { ...item('kept', 'kept.m4b', false), synced: true };
+	const remove = (...ls: LibraryItem[]) => {
+		locals = [kept, ...ls];
+		contentsAnswer = { content: [{ ...kept, synced: true }] };
+	};
+
+	it('removes a book the server never had the file of (streamed elsewhere), as iOS does', async () => {
+		remove({ ...item('streamed', 'Guards.m4b', false), synced: false });
+		await fetchRoot();
+		expect(locals.map((i) => i.uuid)).toEqual(['kept']);
+	});
+
+	it('removes a folder with nothing only on this device, and what it holds', async () => {
+		remove(
+			{ ...item('folder', 'TEsto', false, ItemType.FOLDER), synced: false },
+			{ ...item('inside', 'TEsto/a.m4b', false), synced: false }
+		);
+		await fetchRoot();
+		expect(locals.map((i) => i.uuid)).toEqual(['kept']);
+	});
+
+	it('keeps an item still waiting to be registered', async () => {
+		remove({ ...item('new', 'new.m4b', false, ItemType.FOLDER), synced: false });
+		existingTasks.add('upload_metadata:new');
+		await fetchRoot();
+		expect(locals.map((i) => i.uuid)).toEqual(['kept', 'new']);
+	});
+
+	it('keeps an item the server never had, its registration lost: the weekly pass registers it', async () => {
+		remove({ ...item('lost', 'lost.m4b', false), synced: false });
+		unknownToServer = ['lost'];
+		await fetchRoot();
+		expect(locals.map((i) => i.uuid)).toEqual(['kept', 'lost']);
+		expect(statusCalls).toEqual([['lost']]);
+	});
+
+	it("keeps everything when the server can't be asked", async () => {
+		remove({ ...item('streamed', 'Guards.m4b', false), synced: false });
+		statusFail = new Error('offline');
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		await fetchRoot();
+		expect(locals.map((i) => i.uuid)).toEqual(['kept', 'streamed']);
+		warn.mockRestore();
+	});
+
+	it("doesn't ask the server when nothing is gone", async () => {
+		remove();
+		await fetchRoot();
+		expect(statusCalls).toEqual([]);
+	});
+
+	it('keeps a file whose only copy is here, and the folder holding it', async () => {
+		remove(
+			{ ...item('local', 'local.m4b'), synced: false },
+			{ ...item('folder', 'F', false, ItemType.FOLDER), synced: true },
+			{ ...item('only', 'F/only.m4b'), synced: false }
+		);
+		await fetchRoot();
+		expect(locals.map((i) => i.uuid)).toEqual(['kept', 'local', 'folder', 'only']);
 	});
 });
 
