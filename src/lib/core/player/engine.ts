@@ -222,12 +222,16 @@ export class PlayerEngine {
 		a.preservesPitch = true;
 		a.addEventListener('timeupdate', () => this.onTimeUpdate());
 		a.addEventListener('ended', () => void this.onEnded());
-		a.addEventListener('play', () => this.emit({ playing: true, loading: false }));
+		// While a pressed book is still loading to play, the muted early start (see
+		// loadFileAt) fires these too: they leave `loading` to the load, which ends it
+		// when the book is ready. Otherwise the wave dropped out mid-load and came back.
+		const settled = () => (this.state.pendingPlay ? {} : { loading: false });
+		a.addEventListener('play', () => this.emit({ playing: true, ...settled() }));
 		a.addEventListener('pause', () => this.onElementPause());
 		a.addEventListener('waiting', () => this.emit({ loading: true }));
 		a.addEventListener('playing', () => {
 			this.playedThisLoad = true;
-			this.emit({ loading: false });
+			this.emit(settled());
 		});
 		a.addEventListener('error', () => void this.onMediaError());
 		a.addEventListener('durationchange', () => void this.healDuration());
@@ -558,8 +562,11 @@ export class PlayerEngine {
 			this.emit({ playing: false });
 			a.pause();
 		}
+		// Starting now: still loading until it plays (startLoaded ends it), so the wave
+		// doesn't drop out between the load and the start.
+		const startsNow = go && autoplay;
 		this.emit({
-			loading: false,
+			...(startsNow ? {} : { loading: false }),
 			pendingPlay: false,
 			position,
 			chapterIndex: chapterIndexAt(t, position)
@@ -568,7 +575,7 @@ export class PlayerEngine {
 		// A load that plays has asked the server already (`load`): start without
 		// asking again. Play pressed during a load that didn't (the restore at launch,
 		// a book's page opening) goes through play(), which asks first.
-		if (go) await (autoplay ? this.startLoaded() : this.play());
+		if (go) await (startsNow ? this.startLoaded() : this.play());
 	}
 
 	private seekElement(local: number): Promise<void> {
@@ -648,7 +655,7 @@ export class PlayerEngine {
 	private async startLoaded(): Promise<void> {
 		if (!this.state.item || !this.audio) return;
 		if (await (await getFiles()).storageCritical()) {
-			this.emit({ storageFull: true, playing: false });
+			this.emit({ storageFull: true, playing: false, loading: false });
 			return;
 		}
 		if (this.state.item.isFinished && isFinishedAt(this.state.position, this.state.duration)) {
