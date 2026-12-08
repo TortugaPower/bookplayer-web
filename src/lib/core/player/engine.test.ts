@@ -418,6 +418,7 @@ describe('pressing another book', () => {
 			hasNext: false,
 			hasPrevious: false,
 			siblings: [],
+			pausedAt: null,
 			fileIndex: 0,
 			timelineItem: book.uuid
 		});
@@ -458,6 +459,7 @@ describe('putting the previous book back', () => {
 			hasNext: false,
 			hasPrevious: false,
 			siblings: [],
+			pausedAt: null,
 			fileIndex: 0,
 			timelineItem: book.uuid
 		});
@@ -505,5 +507,117 @@ describe('play pressed during a load that did not ask the server', () => {
 		const play = vi.spyOn(engine, 'play').mockResolvedValue(undefined);
 		await internals.loadFileAt(0, false, internals.loadToken);
 		expect(play).toHaveBeenCalledOnce();
+	});
+});
+
+describe('the loading wave through a switch', () => {
+	/** An engine whose media element is a stand-in that events can be fired on. */
+	function withElement() {
+		const element = Object.assign(new EventTarget(), {
+			setAttribute: () => undefined,
+			paused: true
+		});
+		vi.stubGlobal('document', { createElement: () => element });
+		const engine = new PlayerEngine();
+		void engine.media;
+		vi.unstubAllGlobals();
+		return { engine, element };
+	}
+
+	it('keeps loading while a pressed book loads to play, whatever the early start fires', () => {
+		const { engine, element } = withElement();
+		engine.state = { ...engine.state, item: book, loading: true, pendingPlay: true };
+		element.dispatchEvent(new Event('play'));
+		element.dispatchEvent(new Event('playing'));
+		expect(engine.state.loading).toBe(true);
+	});
+
+	it('lets play and playing end the loading otherwise (a resume, buffering)', () => {
+		const { engine, element } = withElement();
+		engine.state = { ...engine.state, item: book, loading: true, pendingPlay: false };
+		element.dispatchEvent(new Event('playing'));
+		expect(engine.state.loading).toBe(false);
+	});
+
+	it('stays loading from the end of the load into the start, with no gap', async () => {
+		const engine = new PlayerEngine();
+		const audio = {
+			readyState: 1,
+			currentTime: 0,
+			duration: 100,
+			muted: false,
+			playbackRate: 1,
+			volume: 1,
+			paused: true,
+			load: vi.fn(),
+			pause: vi.fn(),
+			play: vi.fn(async () => undefined)
+		};
+		const internals = engine as unknown as Internals & {
+			loadToken: number;
+			sourceFor(item: LibraryItem): Promise<string>;
+			loadFileAt(position: number, autoplay: boolean, token: number): Promise<void>;
+			startLoaded(): Promise<void>;
+		};
+		internals.audio = audio;
+		internals.fileIndex = -1;
+		internals.sourceFor = async () => 'blob:book';
+		const timeline = {
+			files: [{ item: { ...book, relativePath: 'Dune.m4b' }, start: 0, duration: 100 }],
+			chapters: [
+				{ title: 'Dune', start: 0, duration: 100, chapterOffset: 0, fileIndex: 0, index: 0 }
+			],
+			duration: 100
+		};
+		engine.state = { ...engine.state, item: book, timeline, loading: true, pendingPlay: true };
+		let loadingAtStart: boolean | null = null;
+		internals.startLoaded = async () => void (loadingAtStart = engine.state.loading);
+		const seen: boolean[] = [];
+		engine.onChange((s) => seen.push(s.loading));
+		await internals.loadFileAt(0, true, internals.loadToken);
+		expect(loadingAtStart).toBe(true);
+		expect(seen).not.toContain(false);
+	});
+
+	it('ends the loading when storage is full, so the wave stops', async () => {
+		const engine = new PlayerEngine();
+		(engine as unknown as Internals).audio = {};
+		engine.state = { ...engine.state, item: book, loading: true };
+		await (engine as unknown as { startLoaded(): Promise<void> }).startLoaded();
+		expect(engine.state).toMatchObject({ loading: false, storageFull: true });
+	});
+
+	it('ends the loading, with an error, when a seek before playing fails', async () => {
+		files.storageCritical.mockResolvedValueOnce(false);
+		const engine = new PlayerEngine();
+		(engine as unknown as Internals).audio = {};
+		const finished = { ...book, isFinished: true };
+		engine.state = { ...engine.state, item: finished, position: 100, duration: 100, loading: true };
+		// The restart's seek to the start fails (a file with no source offline).
+		vi.spyOn(engine, 'seek').mockRejectedValue(new Error('No playable URL'));
+		await (engine as unknown as { startLoaded(): Promise<void> }).startLoaded();
+		expect(engine.state).toMatchObject({ loading: false, playing: false, error: 'playback' });
+	});
+
+	it("doesn't rewind the pressed book for the previous book's pause", async () => {
+		const engine = new PlayerEngine();
+		const internals = engine as unknown as Internals & {
+			pausedAt: number | null;
+			handOver(item: LibraryItem, autoplay: boolean): Promise<number>;
+		};
+		internals.audio = { pause: vi.fn() };
+		internals.pausedAt = Date.now() - 60_000;
+		vi.spyOn(engine, 'saveProgress').mockResolvedValue(undefined);
+		engine.state = { ...engine.state, item: book };
+		const pausedAt = internals.pausedAt;
+		await internals.handOver({ ...book, uuid: 'b2', title: 'Emma' }, true);
+		expect(internals.pausedAt).toBeNull();
+		// If the pressed book fails, the book put back keeps its pause for smart rewind.
+		const back = internals as unknown as {
+			handoverSnapshot: unknown;
+			restore(snap: unknown): void;
+		};
+		back.restore(back.handoverSnapshot);
+		expect(internals.pausedAt).toBe(pausedAt);
 	});
 });

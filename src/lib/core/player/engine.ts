@@ -222,12 +222,16 @@ export class PlayerEngine {
 		a.preservesPitch = true;
 		a.addEventListener('timeupdate', () => this.onTimeUpdate());
 		a.addEventListener('ended', () => void this.onEnded());
-		a.addEventListener('play', () => this.emit({ playing: true, loading: false }));
+		// While a pressed book is still loading to play, the muted early start (see
+		// loadFileAt) fires these too: they leave `loading` to the load, which ends it
+		// when the book is ready. Otherwise the wave dropped out mid-load and came back.
+		const settled = () => (this.state.pendingPlay ? {} : { loading: false });
+		a.addEventListener('play', () => this.emit({ playing: true, ...settled() }));
 		a.addEventListener('pause', () => this.onElementPause());
 		a.addEventListener('waiting', () => this.emit({ loading: true }));
 		a.addEventListener('playing', () => {
 			this.playedThisLoad = true;
-			this.emit({ loading: false });
+			this.emit(settled());
 		});
 		a.addEventListener('error', () => void this.onMediaError());
 		a.addEventListener('durationchange', () => void this.healDuration());
@@ -516,7 +520,12 @@ export class PlayerEngine {
 		await this.reportAndSkip(reason, this.state.item, file, undefined, undefined, detail);
 	}
 
-	private async loadFileAt(position: number, autoplay: boolean, token: number): Promise<void> {
+	private async loadFileAt(
+		position: number,
+		autoplay: boolean,
+		token: number,
+		keepLoading = false
+	): Promise<void> {
 		const t = this.state.timeline!;
 		const idx = fileIndexAt(t, position);
 		const file = t.files[idx];
@@ -558,8 +567,11 @@ export class PlayerEngine {
 			this.emit({ playing: false });
 			a.pause();
 		}
+		// Starting now: still loading until it plays (startLoaded ends it), so the wave
+		// doesn't drop out between the load and the start.
+		const startsNow = go && autoplay;
 		this.emit({
-			loading: false,
+			...(startsNow || keepLoading ? {} : { loading: false }),
 			pendingPlay: false,
 			position,
 			chapterIndex: chapterIndexAt(t, position)
@@ -568,7 +580,7 @@ export class PlayerEngine {
 		// A load that plays has asked the server already (`load`): start without
 		// asking again. Play pressed during a load that didn't (the restore at launch,
 		// a book's page opening) goes through play(), which asks first.
-		if (go) await (autoplay ? this.startLoaded() : this.play());
+		if (go) await (startsNow ? this.startLoaded() : this.play());
 	}
 
 	private seekElement(local: number): Promise<void> {
@@ -648,19 +660,29 @@ export class PlayerEngine {
 	private async startLoaded(): Promise<void> {
 		if (!this.state.item || !this.audio) return;
 		if (await (await getFiles()).storageCritical()) {
-			this.emit({ storageFull: true, playing: false });
+			this.emit({ storageFull: true, playing: false, loading: false });
 			return;
 		}
-		if (this.state.item.isFinished && isFinishedAt(this.state.position, this.state.duration)) {
-			await this.seek(0);
-		}
-		if (this.pausedAt !== null && getSettings().smart_rewind) {
-			const pause = (Date.now() - this.pausedAt) / 1000;
-			const back = smartRewindAmount(pause, getSettings().smart_rewind_limit);
-			if (back > 0) await this.seek(Math.max(0, this.state.position - back));
+		// Loading until it plays, through the seeks below too (they keep it on), so
+		// the wave doesn't drop out and come back.
+		this.emit({ loading: true, storageFull: false });
+		try {
+			if (this.state.item.isFinished && isFinishedAt(this.state.position, this.state.duration)) {
+				await this.seek(0, true);
+			}
+			if (this.pausedAt !== null && getSettings().smart_rewind) {
+				const pause = (Date.now() - this.pausedAt) / 1000;
+				const back = smartRewindAmount(pause, getSettings().smart_rewind_limit);
+				if (back > 0) await this.seek(Math.max(0, this.state.position - back), true);
+			}
+		} catch (err) {
+			// A seek into a file with no source now (a bound book offline): the start
+			// ends here, and the wave with it.
+			console.warn('Seek before playing failed', err);
+			this.emit({ playing: false, loading: false, error: 'playback' });
+			return;
 		}
 		this.pausedAt = null;
-		this.emit({ loading: true, storageFull: false });
 		try {
 			if (this.ctx?.state === 'suspended') await this.ctx.resume();
 			await this.startElement(this.audio);
@@ -702,7 +724,8 @@ export class PlayerEngine {
 	}
 
 	/** Seek to a whole-book time. Crosses files inside a bound book. */
-	async seek(position: number): Promise<void> {
+	/** `keepLoading`: part of a start (`startLoaded`), which ends the loading itself. */
+	async seek(position: number, keepLoading = false): Promise<void> {
 		const t = this.state.timeline;
 		if (!t || !this.audio) return;
 		position = clamp(position, 0, this.state.duration);
@@ -710,7 +733,7 @@ export class PlayerEngine {
 		this.seekingTo = position;
 		this.emit({ position, chapterIndex: chapterIndexAt(t, position) });
 		const token = this.loadToken;
-		await this.loadFileAt(position, false, token);
+		await this.loadFileAt(position, false, token, keepLoading);
 		this.seekingTo = null;
 		if (wasPlaying) {
 			await this.audio.play().catch(() => undefined);
@@ -777,6 +800,9 @@ export class PlayerEngine {
 		// What a failed load puts back: the book as saved (its date, position,
 		// finished), still playing, before it stops below.
 		this.handoverSnapshot = this.snapshot();
+		// The last pause was the old book's: smart rewind mustn't rewind this one for
+		// it. Kept in the snapshot, so a book put back still has it.
+		this.pausedAt = null;
 		this.stopTicks();
 		// `playing` first, so the element's pause event isn't taken as the browser's.
 		this.emit({ playing: false });
@@ -818,6 +844,7 @@ export class PlayerEngine {
 			hasNext,
 			hasPrevious,
 			siblings: this.siblings,
+			pausedAt: this.pausedAt,
 			fileIndex: this.fileIndex,
 			timelineItem: this.timelineItem
 		};
@@ -828,6 +855,7 @@ export class PlayerEngine {
 		this.fileIndex = snap.fileIndex;
 		this.timelineItem = snap.timelineItem;
 		this.siblings = snap.siblings;
+		this.pausedAt = snap.pausedAt;
 		this.emit({
 			item: snap.item,
 			isVideo: snap.isVideo,

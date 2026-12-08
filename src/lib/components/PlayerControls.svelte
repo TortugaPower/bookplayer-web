@@ -101,7 +101,8 @@
 	<span class="time right">{rightLabel}</span>
 </div>
 {#if !big}
-	<div class="chapter" aria-live="polite">{chapter?.title ?? ''}</div>
+	<!-- While a pressed book's chapters load, its title: what a one-file book shows anyway. -->
+	<div class="chapter" aria-live="polite">{chapter?.title ?? s.item?.title ?? ''}</div>
 {/if}
 
 <style>
@@ -172,6 +173,9 @@
 	.chapter {
 		text-align: center;
 		font: var(--text-paragraph-2);
+		/* One line, even empty, so the bar never changes height. */
+		min-height: 1.4em;
+		min-height: 1lh;
 		color: var(--primary);
 		white-space: nowrap;
 		overflow: hidden;
