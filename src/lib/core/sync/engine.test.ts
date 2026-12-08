@@ -21,6 +21,7 @@ let artwork: Record<string, Blob> = {};
 let locals: LibraryItem[] = [];
 let unknownToServer: string[] = [];
 let unsyncedOnServer: string[] = [];
+let statusFail: Error | null = null;
 const statusCalls: string[][] = [];
 const matched: Record<string, string>[] = [];
 let links: Record<string, { libraryItemUuid: string }[]> = {};
@@ -52,6 +53,7 @@ vi.mock('../api/library', () => ({
 		},
 		status: async (uuids: string[]) => {
 			statusCalls.push(uuids);
+			if (statusFail) throw statusFail;
 			return {
 				unknown: uuids.filter((u) => unknownToServer.includes(u)),
 				unsynced: uuids.filter((u) => unsyncedOnServer.includes(u))
@@ -147,6 +149,7 @@ beforeEach(() => {
 	locals = [];
 	unknownToServer = [];
 	unsyncedOnServer = [];
+	statusFail = null;
 	statusCalls.length = 0;
 	matched.length = 0;
 	enqueued.length = 0;
@@ -240,6 +243,29 @@ describe('items deleted on another device', () => {
 		existingTasks.add('upload_metadata:new');
 		await fetchRoot();
 		expect(locals.map((i) => i.uuid)).toEqual(['kept', 'new']);
+	});
+
+	it('keeps an item the server never had, its registration lost: the weekly pass registers it', async () => {
+		remove({ ...item('lost', 'lost.m4b', false), synced: false });
+		unknownToServer = ['lost'];
+		await fetchRoot();
+		expect(locals.map((i) => i.uuid)).toEqual(['kept', 'lost']);
+		expect(statusCalls).toEqual([['lost']]);
+	});
+
+	it("keeps everything when the server can't be asked", async () => {
+		remove({ ...item('streamed', 'Guards.m4b', false), synced: false });
+		statusFail = new Error('offline');
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		await fetchRoot();
+		expect(locals.map((i) => i.uuid)).toEqual(['kept', 'streamed']);
+		warn.mockRestore();
+	});
+
+	it("doesn't ask the server when nothing is gone", async () => {
+		remove();
+		await fetchRoot();
+		expect(statusCalls).toEqual([]);
 	});
 
 	it('keeps a file whose only copy is here, and the folder holding it', async () => {
