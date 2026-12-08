@@ -236,6 +236,16 @@ describe('a cloud file that is not there (HTTP 404)', () => {
 		expect(engine.state.problem?.detail).toBe('audiobookshelf');
 	});
 
+	it('still reports the 404 when the server check fails', async () => {
+		streamSourceFor.mockRejectedValueOnce(new Error('store closed'));
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const engine = failOnCloud();
+		await (engine as unknown as Failing).onMediaError();
+		expect(engine.state.problem?.reason).toBe('refused');
+		expect(engine.state.problem?.detail).toBe('404');
+		warn.mockRestore();
+	});
+
 	it('says the server refused it for a book with no media server', async () => {
 		streamSourceFor.mockResolvedValueOnce({ kind: 'none' });
 		const engine = failOnCloud();

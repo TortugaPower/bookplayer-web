@@ -233,8 +233,22 @@ test('an unreachable server explains why and how to fix it', async ({ page }) =>
 	await sheet.getByRole('button', { name: 'Connect' }).click();
 	const err = page.getByRole('dialog', { name: "This browser can't reach the server" });
 	await expect(err.getByText('Use the desktop app')).toBeVisible();
+	// The address is already https: no point suggesting it.
+	await expect(err.getByText('Use an https address')).toBeHidden();
 	await err.getByRole('button', { name: 'Change address' }).click();
 	await expect(page.getByRole('dialog', { name: 'Add a server' })).toBeVisible();
+});
+
+test('an unreachable http server is told to use https', async ({ page }) => {
+	await page.route('http://down.example.test/**', (r) => r.abort());
+	await page.goto('/integrations');
+	await page.getByRole('button', { name: 'Add connection' }).click();
+	await page.getByRole('menuitem', { name: /Audiobookshelf server/ }).click();
+	const sheet = page.getByRole('dialog', { name: 'Add a server' });
+	await sheet.getByLabel('Server address').fill('http://down.example.test');
+	await sheet.getByRole('button', { name: 'Connect' }).click();
+	const err = page.getByRole('dialog', { name: "This browser can't reach the server" });
+	await expect(err.getByText('Use an https address')).toBeVisible();
 });
 
 test('picking the wrong server type switches to the right one', async ({ page }) => {

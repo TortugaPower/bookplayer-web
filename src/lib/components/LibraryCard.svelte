@@ -69,8 +69,11 @@
 				.then((l) => live && (link = l))
 				.catch(() => undefined);
 		look();
-		// A volume's book shows its volume's link, so any change may be this card's.
-		const off = onResourcesChange(look);
+		// Its own links, or its volume's for a volume's book: a batch saving one
+		// link per book doesn't make every card read again.
+		const off = onResourcesChange(
+			(u) => (u === current.uuid || u === current.parentFolderUuid) && look()
+		);
 		return () => {
 			live = false;
 			off();
