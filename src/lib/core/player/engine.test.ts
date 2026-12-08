@@ -587,6 +587,18 @@ describe('the loading wave through a switch', () => {
 		expect(engine.state).toMatchObject({ loading: false, storageFull: true });
 	});
 
+	it('ends the loading, with an error, when a seek before playing fails', async () => {
+		files.storageCritical.mockResolvedValueOnce(false);
+		const engine = new PlayerEngine();
+		(engine as unknown as Internals).audio = {};
+		const finished = { ...book, isFinished: true };
+		engine.state = { ...engine.state, item: finished, position: 100, duration: 100, loading: true };
+		// The restart's seek to the start fails (a file with no source offline).
+		vi.spyOn(engine, 'seek').mockRejectedValue(new Error('No playable URL'));
+		await (engine as unknown as { startLoaded(): Promise<void> }).startLoaded();
+		expect(engine.state).toMatchObject({ loading: false, playing: false, error: 'playback' });
+	});
+
 	it("doesn't rewind the pressed book for the previous book's pause", async () => {
 		const engine = new PlayerEngine();
 		const internals = engine as unknown as Internals & {

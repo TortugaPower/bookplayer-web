@@ -666,13 +666,21 @@ export class PlayerEngine {
 		// Loading until it plays, through the seeks below too (they keep it on), so
 		// the wave doesn't drop out and come back.
 		this.emit({ loading: true, storageFull: false });
-		if (this.state.item.isFinished && isFinishedAt(this.state.position, this.state.duration)) {
-			await this.seek(0, true);
-		}
-		if (this.pausedAt !== null && getSettings().smart_rewind) {
-			const pause = (Date.now() - this.pausedAt) / 1000;
-			const back = smartRewindAmount(pause, getSettings().smart_rewind_limit);
-			if (back > 0) await this.seek(Math.max(0, this.state.position - back), true);
+		try {
+			if (this.state.item.isFinished && isFinishedAt(this.state.position, this.state.duration)) {
+				await this.seek(0, true);
+			}
+			if (this.pausedAt !== null && getSettings().smart_rewind) {
+				const pause = (Date.now() - this.pausedAt) / 1000;
+				const back = smartRewindAmount(pause, getSettings().smart_rewind_limit);
+				if (back > 0) await this.seek(Math.max(0, this.state.position - back), true);
+			}
+		} catch (err) {
+			// A seek into a file with no source now (a bound book offline): the start
+			// ends here, and the wave with it.
+			console.warn('Seek before playing failed', err);
+			this.emit({ playing: false, loading: false, error: 'playback' });
+			return;
 		}
 		this.pausedAt = null;
 		try {
