@@ -520,7 +520,12 @@ export class PlayerEngine {
 		await this.reportAndSkip(reason, this.state.item, file, undefined, undefined, detail);
 	}
 
-	private async loadFileAt(position: number, autoplay: boolean, token: number): Promise<void> {
+	private async loadFileAt(
+		position: number,
+		autoplay: boolean,
+		token: number,
+		keepLoading = false
+	): Promise<void> {
 		const t = this.state.timeline!;
 		const idx = fileIndexAt(t, position);
 		const file = t.files[idx];
@@ -566,7 +571,7 @@ export class PlayerEngine {
 		// doesn't drop out between the load and the start.
 		const startsNow = go && autoplay;
 		this.emit({
-			...(startsNow ? {} : { loading: false }),
+			...(startsNow || keepLoading ? {} : { loading: false }),
 			pendingPlay: false,
 			position,
 			chapterIndex: chapterIndexAt(t, position)
@@ -658,16 +663,18 @@ export class PlayerEngine {
 			this.emit({ storageFull: true, playing: false, loading: false });
 			return;
 		}
+		// Loading until it plays, through the seeks below too (they keep it on), so
+		// the wave doesn't drop out and come back.
+		this.emit({ loading: true, storageFull: false });
 		if (this.state.item.isFinished && isFinishedAt(this.state.position, this.state.duration)) {
-			await this.seek(0);
+			await this.seek(0, true);
 		}
 		if (this.pausedAt !== null && getSettings().smart_rewind) {
 			const pause = (Date.now() - this.pausedAt) / 1000;
 			const back = smartRewindAmount(pause, getSettings().smart_rewind_limit);
-			if (back > 0) await this.seek(Math.max(0, this.state.position - back));
+			if (back > 0) await this.seek(Math.max(0, this.state.position - back), true);
 		}
 		this.pausedAt = null;
-		this.emit({ loading: true, storageFull: false });
 		try {
 			if (this.ctx?.state === 'suspended') await this.ctx.resume();
 			await this.startElement(this.audio);
@@ -709,7 +716,8 @@ export class PlayerEngine {
 	}
 
 	/** Seek to a whole-book time. Crosses files inside a bound book. */
-	async seek(position: number): Promise<void> {
+	/** `keepLoading`: part of a start (`startLoaded`), which ends the loading itself. */
+	async seek(position: number, keepLoading = false): Promise<void> {
 		const t = this.state.timeline;
 		if (!t || !this.audio) return;
 		position = clamp(position, 0, this.state.duration);
@@ -717,7 +725,7 @@ export class PlayerEngine {
 		this.seekingTo = position;
 		this.emit({ position, chapterIndex: chapterIndexAt(t, position) });
 		const token = this.loadToken;
-		await this.loadFileAt(position, false, token);
+		await this.loadFileAt(position, false, token, keepLoading);
 		this.seekingTo = null;
 		if (wasPlaying) {
 			await this.audio.play().catch(() => undefined);
@@ -778,6 +786,8 @@ export class PlayerEngine {
 	): Promise<number> {
 		const id = ++this.handoverId;
 		this.pausedSinceHandover = false;
+		// The last pause was the old book's: smart rewind mustn't rewind this one for it.
+		this.pausedAt = null;
 		await this.saveBeforeLeaving();
 		// Another press while that saved takes over from here.
 		if (id !== this.handoverId) return id;
