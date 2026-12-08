@@ -21,3 +21,6 @@ package-lock.json
 # The PR reviewer harness keeps its own style and runs its own tests (node --test).
 .github/claude
 .github/workflows/claude-review.yml
+
+# A copy of the iOS app's Icon Composer file: kept byte for byte as Xcode wrote it.
+src-tauri/icons/macos/AppIcon.icon
