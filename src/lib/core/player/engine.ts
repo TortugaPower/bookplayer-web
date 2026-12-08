@@ -786,14 +786,15 @@ export class PlayerEngine {
 	): Promise<number> {
 		const id = ++this.handoverId;
 		this.pausedSinceHandover = false;
-		// The last pause was the old book's: smart rewind mustn't rewind this one for it.
-		this.pausedAt = null;
 		await this.saveBeforeLeaving();
 		// Another press while that saved takes over from here.
 		if (id !== this.handoverId) return id;
 		// What a failed load puts back: the book as saved (its date, position,
 		// finished), still playing, before it stops below.
 		this.handoverSnapshot = this.snapshot();
+		// The last pause was the old book's: smart rewind mustn't rewind this one for
+		// it. Kept in the snapshot, so a book put back still has it.
+		this.pausedAt = null;
 		this.stopTicks();
 		// `playing` first, so the element's pause event isn't taken as the browser's.
 		this.emit({ playing: false });
@@ -835,6 +836,7 @@ export class PlayerEngine {
 			hasNext,
 			hasPrevious,
 			siblings: this.siblings,
+			pausedAt: this.pausedAt,
 			fileIndex: this.fileIndex,
 			timelineItem: this.timelineItem
 		};
@@ -845,6 +847,7 @@ export class PlayerEngine {
 		this.fileIndex = snap.fileIndex;
 		this.timelineItem = snap.timelineItem;
 		this.siblings = snap.siblings;
+		this.pausedAt = snap.pausedAt;
 		this.emit({
 			item: snap.item,
 			isVideo: snap.isVideo,

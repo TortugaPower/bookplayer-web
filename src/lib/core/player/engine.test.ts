@@ -418,6 +418,7 @@ describe('pressing another book', () => {
 			hasNext: false,
 			hasPrevious: false,
 			siblings: [],
+			pausedAt: null,
 			fileIndex: 0,
 			timelineItem: book.uuid
 		});
@@ -458,6 +459,7 @@ describe('putting the previous book back', () => {
 			hasNext: false,
 			hasPrevious: false,
 			siblings: [],
+			pausedAt: null,
 			fileIndex: 0,
 			timelineItem: book.uuid
 		});
@@ -595,7 +597,15 @@ describe('the loading wave through a switch', () => {
 		internals.pausedAt = Date.now() - 60_000;
 		vi.spyOn(engine, 'saveProgress').mockResolvedValue(undefined);
 		engine.state = { ...engine.state, item: book };
+		const pausedAt = internals.pausedAt;
 		await internals.handOver({ ...book, uuid: 'b2', title: 'Emma' }, true);
 		expect(internals.pausedAt).toBeNull();
+		// If the pressed book fails, the book put back keeps its pause for smart rewind.
+		const back = internals as unknown as {
+			handoverSnapshot: unknown;
+			restore(snap: unknown): void;
+		};
+		back.restore(back.handoverSnapshot);
+		expect(internals.pausedAt).toBe(pausedAt);
 	});
 });
