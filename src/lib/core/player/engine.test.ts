@@ -5,6 +5,12 @@ import { ItemType, type LibraryItem } from '../types';
 // which is enough to tell "went on to play" from "loaded again".
 const files = { storageCritical: vi.fn(async () => true) };
 vi.mock('../storage/files', () => ({ getFiles: async () => files }));
+const streamSourceFor = vi.fn(
+	async () => ({ kind: 'none' }) as { kind: string; provider?: string }
+);
+vi.mock('../integrations/media-sync', () => ({ streamSourceFor }));
+const appFetch = vi.fn(async () => new Response(null, { status: 404 }));
+vi.mock('../net', async (original) => ({ ...(await original<object>()), appFetch }));
 
 const { PlayerEngine } = await import('./engine');
 
@@ -201,6 +207,41 @@ describe('a book that cannot play', () => {
 		engine.clearProblem();
 		await engine.dismissProblem();
 		expect(load).not.toHaveBeenCalled();
+	});
+});
+
+describe('a cloud file that is not there (HTTP 404)', () => {
+	type Failing = {
+		remoteSource: string | null;
+		resignedFor: string | null;
+		onMediaError(): Promise<void>;
+	};
+	const streamed = { uuid: 'b4', type: ItemType.BOOK, title: 'Walking Disaster' } as LibraryItem;
+
+	function failOnCloud() {
+		const engine = new PlayerEngine();
+		engine.state = { ...engine.state, item: streamed };
+		const internals = engine as unknown as Failing;
+		internals.remoteSource = 'https://cloud.example/file.m4b';
+		// Already signed again: straight to finding out why.
+		internals.resignedFor = streamed.uuid;
+		return engine;
+	}
+
+	it('asks to connect the server a book streams from on another device: it was never uploaded', async () => {
+		streamSourceFor.mockResolvedValueOnce({ kind: 'missing', provider: 'audiobookshelf' });
+		const engine = failOnCloud();
+		await (engine as unknown as Failing).onMediaError();
+		expect(engine.state.problem?.reason).toBe('server_missing');
+		expect(engine.state.problem?.detail).toBe('audiobookshelf');
+	});
+
+	it('says the server refused it for a book with no media server', async () => {
+		streamSourceFor.mockResolvedValueOnce({ kind: 'none' });
+		const engine = failOnCloud();
+		await (engine as unknown as Failing).onMediaError();
+		expect(engine.state.problem?.reason).toBe('refused');
+		expect(engine.state.problem?.detail).toBe('404');
 	});
 });
 
