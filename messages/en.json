@@ -429,6 +429,8 @@
 	"server_qc_timeout": "Timed out waiting for the code to be entered. Please try again.",
 	"server_unreachable_title": "This browser can't reach the server",
 	"server_unreachable_body": "didn't answer in a way BookPlayer could read. The server may be offline, the address may be wrong, or it may not allow web apps (CORS).",
+	"server_unreachable_title_desktop": "BookPlayer can't reach the server",
+	"server_unreachable_body_desktop": "didn't answer. The server may be offline, or the address or port may be wrong.",
 	"server_unreachable_mixed": "is a plain http address, and this page is https. Browsers block that before sending anything (Safari even for localhost), so the server never sees the request. Reach the server over https, or open BookPlayer from an http address.",
 	"server_unreachable_fixes": "Ways to fix it",
 	"server_fix_https": "Use an https address",
