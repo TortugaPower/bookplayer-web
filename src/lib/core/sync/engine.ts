@@ -456,7 +456,8 @@ async function fetchContents(relativePath: string, allowDelete: boolean): Promis
 		const serverPaths = new Set(serverItems.map((w) => w.relativePath));
 		const locals = await repo.childrenOf(relativePath);
 		for (const l of locals) {
-			if (!serverPaths.has(l.relativePath) && l.synced) await repo.deleteItemDeep(l.uuid);
+			if (!serverPaths.has(l.relativePath) && (await deletedElsewhere(l)))
+				await repo.deleteItemDeep(l.uuid);
 		}
 	}
 	if (relativePath) await repo.rollupPath(relativePath);
@@ -471,6 +472,19 @@ async function fetchContents(relativePath: string, allowDelete: boolean): Promis
 	for (const l of listeners) void l('fetched');
 	if (!relativePath && res.lastItemPlayed !== undefined)
 		void Promise.allSettled([...listeners].map((l) => l('lastPlayed', res.lastItemPlayed)));
+}
+
+/**
+ * Whether an item the server no longer lists was deleted on another device, so
+ * it goes here too (iOS removes every such item). Kept: one not registered yet,
+ * and a file whose only copy is here (a book that was never uploaded, on Lite).
+ * `synced` alone can't tell: it is the server's "file uploaded" flag, false for
+ * every book streamed from a media server or added on Lite elsewhere.
+ */
+async function deletedElsewhere(l: LibraryItem): Promise<boolean> {
+	if (await hasTask(`upload_metadata:${l.uuid}`)) return false;
+	const books = l.type === ItemType.BOOK ? [l] : await repo.descendantsOf(l.relativePath);
+	return !books.some((b) => b.type === ItemType.BOOK && b.hasLocalFile && !b.synced);
 }
 
 /** When the missing-items pass last finished, so it runs again weekly as on iOS. */
