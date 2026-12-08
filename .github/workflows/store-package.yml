@@ -1,9 +1,9 @@
 # Every `uses:` is pinned to a commit SHA (version in the trailing comment).
 #
 # Packs a release's Windows build as an MSIX for the Microsoft Store, kept as the
-# BookPlayer-msix workflow artifact to upload in Partner Center by hand. The Store signs it,
-# so this needs no secrets. The app sees it runs from a package (installed_from_store in
-# lib.rs) and leaves updates to the Store.
+# BookPlayer-msix workflow artifact, and (publish job) submits it to the Store for
+# certification. The Store signs it, so packing needs no secrets. The app sees it runs from a
+# package (installed_from_store in lib.rs) and leaves updates to the Store.
 #
 # Two ways in:
 #   - desktop-release.yml calls it after its build, with that run's exe.
@@ -15,7 +15,18 @@
 # The values from Partner Center (Product identity) are repository variables, kept out of the
 # repo so a fork never packs as BookPlayer. They aren't secrets: every installed copy carries
 # them. MSIX_IDENTITY_NAME, MSIX_PUBLISHER, MSIX_PUBLISHER_DISPLAY_NAME, and MSIX_DISPLAY_NAME
-# (the app name you reserved).
+# (the app name you reserved), and MSSTORE_APP_ID (the Store ID, e.g. 9N...).
+#
+# Publishing uses a Microsoft Entra app that has the Manager role in Partner Center (Account
+# settings → User management → Microsoft Entra applications). Its values are secrets in the
+# store environment, which only lets v* tags and main deploy: MSSTORE_TENANT_ID,
+# MSSTORE_CLIENT_ID, MSSTORE_CLIENT_SECRET (expires: renew it before it does) and
+# MSSTORE_SELLER_ID (Account settings → Legal info). They can submit Store updates and nothing
+# else: the update signing key and Apple certificate stay in production.
+#
+# The submission copies the last published one (listing, pricing, markets) with this package
+# in place of the old. Change those in Partner Center, not here. The first submission of the
+# app has to be made in Partner Center: the API can only update an app already in the Store.
 name: Store package
 
 on:
@@ -25,12 +36,22 @@ on:
         description: The release tag being built, e.g. v0.2.5
         required: true
         type: string
+      publish:
+        description: Submit the package to the Store
+        required: false
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       tag:
         description: Release tag whose Windows build to pack, e.g. v0.2.5
         required: true
         type: string
+      publish:
+        description: Also submit it to the Store (otherwise only the artifact, to upload by hand)
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -150,3 +171,75 @@ jobs:
           name: BookPlayer-msix
           path: out/*.msix
           if-no-files-found: error
+
+  publish:
+    # Only the package from the job above reaches the Store, with the store environment's
+    # secrets. Nothing here runs the app's npm packages or build scripts.
+    name: Submit to the Store
+    needs: pack
+    if: inputs.publish
+    runs-on: windows-latest
+    environment: store
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: BookPlayer-msix
+          path: msix
+
+      - uses: microsoft/setup-msstore-cli@cc9910a8d59f2eb55cbb83df0a3800cf3b5300e0 # v1.4
+        with:
+          version: v0.4.4
+
+      - name: Sign in to Partner Center
+        env:
+          TENANT_ID: ${{ secrets.MSSTORE_TENANT_ID }}
+          SELLER_ID: ${{ secrets.MSSTORE_SELLER_ID }}
+          CLIENT_ID: ${{ secrets.MSSTORE_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.MSSTORE_CLIENT_SECRET }}
+          APP_ID: ${{ vars.MSSTORE_APP_ID }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for k in TENANT_ID SELLER_ID CLIENT_ID CLIENT_SECRET; do
+            [ -n "${!k}" ] || missing+=("MSSTORE_$k")
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::No ${missing[*]}: set them in the store environment, and run from main or a v* tag (see store-package.yml)"
+            exit 1
+          fi
+          if [ -z "$APP_ID" ]; then
+            echo "::error::Set the MSSTORE_APP_ID repository variable (the Store ID in Partner Center)"
+            exit 1
+          fi
+          msstore settings --enableTelemetry false
+          msstore reconfigure --tenantId "$TENANT_ID" --sellerId "$SELLER_ID" \
+            --clientId "$CLIENT_ID" --clientSecret "$CLIENT_SECRET"
+
+      - name: No submission in progress
+        # msstore publish deletes a submission that isn't finished, a draft started in Partner
+        # Center included. Stop instead, so a draft with listing changes is never lost.
+        env:
+          APP_ID: ${{ vars.MSSTORE_APP_ID }}
+        run: |
+          set -euo pipefail
+          app="$(msstore apps get "$APP_ID")"
+          pending="$(node -p '
+            const app = JSON.parse(require("fs").readFileSync(0, "utf8"));
+            const key = Object.keys(app).find((k) => k.toLowerCase() === "pendingapplicationsubmission");
+            app[key]?.Id ?? app[key]?.id ?? ""
+          ' <<< "$app")"
+          if [ -n "$pending" ]; then
+            echo "::error::Partner Center has a submission in progress ($pending). Submit or delete it there, then run Store package by hand for this tag with publish on."
+            exit 1
+          fi
+
+      - name: Submit
+        # --replacePackages: the new submission keeps only this package, not the last one's.
+        env:
+          APP_ID: ${{ vars.MSSTORE_APP_ID }}
+        run: |
+          set -euo pipefail
+          msstore publish "$(ls msix/*.msix)" --appId "$APP_ID" --replacePackages
