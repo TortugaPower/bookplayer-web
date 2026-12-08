@@ -22,6 +22,7 @@
 	import { saveServer, serverHeaders } from '$lib/core/integrations/servers';
 	import type { Connection } from '$lib/core/integrations/connections';
 	import { m } from '$lib/paraglide/messages';
+	import { isTauri } from '$lib/core/platform';
 
 	let {
 		open = $bindable(false),
@@ -35,6 +36,9 @@
 		reauth?: Connection | null;
 		onsaved?: (c: Connection) => void;
 	} = $props();
+
+	// The desktop app sends requests natively: CORS and mixed content don't apply.
+	const desktop = isTauri();
 
 	type Step = 'address' | 'signin' | 'quick' | 'unreachable';
 	const QC_INTERVAL_MS = 5000;
@@ -107,7 +111,9 @@
 		step === 'quick'
 			? m.server_quick_connect()
 			: step === 'unreachable'
-				? m.server_unreachable_title()
+				? desktop
+					? m.server_unreachable_title_desktop()
+					: m.server_unreachable_title()
 				: reauth
 					? m.server_sign_in_again()
 					: m.server_add_title()
@@ -455,7 +461,11 @@
 				<Icon name="close" size={18} />
 				<p>
 					<strong>{url}</strong>
-					{mixedContent ? m.server_unreachable_mixed() : m.server_unreachable_body()}
+					{desktop
+						? m.server_unreachable_body_desktop()
+						: mixedContent
+							? m.server_unreachable_mixed()
+							: m.server_unreachable_body()}
 				</p>
 			</div>
 			{#if unreachableDetail}
@@ -463,16 +473,22 @@
 					<span>{m.server_unreachable_detail()}</span> <code>{unreachableDetail}</code>
 				</p>
 			{/if}
-			<h3>{m.server_unreachable_fixes()}</h3>
-			<ul class="fixes">
-				<li><strong>{m.server_fix_https()}</strong><span>{m.server_fix_https_hint()}</span></li>
-				<li>
-					<strong>{m.server_fix_cors()}</strong><span
-						>{m.server_fix_cors_hint({ origin: webOrigin })}</span
-					>
-				</li>
-				<li><strong>{m.server_fix_desktop()}</strong><span>{m.server_fix_desktop_hint()}</span></li>
-			</ul>
+			{#if !desktop}
+				<h3>{m.server_unreachable_fixes()}</h3>
+				<ul class="fixes">
+					{#if !url.startsWith('https://')}
+						<li><strong>{m.server_fix_https()}</strong><span>{m.server_fix_https_hint()}</span></li>
+					{/if}
+					<li>
+						<strong>{m.server_fix_cors()}</strong><span
+							>{m.server_fix_cors_hint({ origin: webOrigin })}</span
+						>
+					</li>
+					<li>
+						<strong>{m.server_fix_desktop()}</strong><span>{m.server_fix_desktop_hint()}</span>
+					</li>
+				</ul>
+			{/if}
 			<div class="actions">
 				<button type="button" class="btn" onclick={() => (step = 'address')}
 					>{m.server_change_address()}</button

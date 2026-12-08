@@ -486,6 +486,14 @@ async function ownerOf(
 }
 
 /**
+ * The server link a book or volume plays from, for the cover's badge: the one
+ * playback uses (iOS `streamingResource`), a volume's for its books.
+ */
+export async function streamingLink(item: LibraryItem): Promise<ExternalResource | null> {
+	return (await ownerOf(item))?.link ?? null;
+}
+
+/**
  * An item's files, looked up when about to play and kept a minute: a volume
  * checks every book before playing, which would otherwise be one request each.
  */

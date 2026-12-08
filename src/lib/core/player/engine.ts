@@ -515,6 +515,20 @@ export class PlayerEngine {
 			const diag = await diagnoseRemote(this.remoteSource);
 			reason = diag.reason;
 			detail = diag.detail;
+			// A book streamed from a media server on another device was never
+			// uploaded: the cloud has no file for it. Point at the server to connect.
+			if (reason === 'refused' && detail === '404' && file) {
+				try {
+					const server = await streamSourceFor(file);
+					if (server.kind === 'missing') {
+						reason = 'server_missing';
+						detail = server.provider;
+					}
+				} catch (err) {
+					// Only a better message: the 404 is still reported.
+					console.warn('Could not check the server a book streams from', err);
+				}
+			}
 		}
 		if (this.state.playing) this.advanceOnFailure = true;
 		await this.reportAndSkip(reason, this.state.item, file, undefined, undefined, detail);

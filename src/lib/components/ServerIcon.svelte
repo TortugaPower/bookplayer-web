@@ -1,11 +1,26 @@
 <script lang="ts">
 	// Generic glyphs, as on Android: a triangle for Jellyfin, a book for
 	// Audiobookshelf, layers for Hardcover. Not the services' logos.
-	let { kind, size = 40 }: { kind: string; size?: number } = $props();
+	let {
+		kind,
+		size = 40,
+		bare = false
+	}: {
+		kind: string;
+		size?: number;
+		/** The glyph alone, in the service's colour, for a badge that has its own background. */
+		bare?: boolean;
+	} = $props();
 	const glyph = $derived(Math.round(size * 0.5));
 </script>
 
-<span class="tile {kind}" style:width="{size}px" style:height="{size}px" aria-hidden="true">
+<span
+	class="tile {kind}"
+	class:bare
+	style:width="{size}px"
+	style:height="{size}px"
+	aria-hidden="true"
+>
 	<svg
 		width={glyph}
 		height={glyph}
@@ -45,6 +60,9 @@
 	.hardcover {
 		background: color-mix(in srgb, #6b56c4 16%, transparent);
 		color: #5b47a8;
+	}
+	.tile.bare {
+		background: none;
 	}
 	:global([data-scheme='dark']) .jellyfin {
 		color: #7cb8ee;

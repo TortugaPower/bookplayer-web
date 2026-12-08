@@ -113,7 +113,7 @@ vi.mock('./servers', () => ({
 	serverForResource: async () => ({ id: 's1', kind: 'audiobookshelf' })
 }));
 
-const { clearStaleDownloads, downloadBooks, streamBooks, streamSourceFor } =
+const { clearStaleDownloads, downloadBooks, streamBooks, streamSourceFor, streamingLink } =
 	await import('./media-sync');
 
 const server = { id: 's1', kind: 'audiobookshelf' } as never;
@@ -168,6 +168,22 @@ describe('streaming a server book', () => {
 		});
 		// The volume itself has no file to play.
 		expect((await streamSourceFor(r.added[0])).kind).toBe('missing');
+	});
+});
+
+describe("the server a book's cover names", () => {
+	it('is the link of a streamed book, and of a volume for it and its books', async () => {
+		const single = (await streamBooks(server, [book('j1', 'Dune')])).added[0];
+		expect((await streamingLink(single))?.providerName).toBe('audiobookshelf');
+		const volume = (await streamBooks(server, [book('abs1', 'Dune: Part 1')])).added[0];
+		const part = [...rows.values()].find((i) => i.parentFolderUuid === volume.uuid)!;
+		expect((await streamingLink(volume))?.providerId).toBe('abs1');
+		expect((await streamingLink(part))?.providerId).toBe('abs1');
+	});
+
+	it('is none for a book with no server link', async () => {
+		const plain = { uuid: 'p', relativePath: 'p.m4b', type: ItemType.BOOK } as LibraryItem;
+		expect(await streamingLink(plain)).toBeNull();
 	});
 });
 
