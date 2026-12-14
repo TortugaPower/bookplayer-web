@@ -9,7 +9,10 @@
  *   in the connection and never sit in the queue in the clear. Several
  *   accounts on one server share its `hostId`, and removing one keeps the
  *   server saved for the others.
- * - The password or token is never sent.
+ * - The password or token is never sent. Custom headers are: the API stores
+ *   them with the server, so another device connects with only the password.
+ * - Removing the last connection here for a `hostId` deletes the account copy
+ *   for every device, as the API contract has it (remove → DELETE).
  * - A body the API refuses (422) is dropped, as is a 404 from an API that
  *   doesn't have the route yet. A 5xx or a network failure retries. Nothing
  *   here ever removes a server from this device.
