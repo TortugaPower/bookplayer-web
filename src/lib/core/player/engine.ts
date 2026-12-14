@@ -54,6 +54,8 @@ export interface PlaybackProblem {
 	reason: ProblemReason;
 	/** HTTP status for `refused`, host for `unreachable`, provider for `server_missing`. */
 	detail?: string;
+	/** `server_missing` with no server here for the book: the `hostId` it streams from. */
+	hostId?: string;
 	/** True when playback moved on to the next book. */
 	skipped: boolean;
 }
@@ -360,7 +362,8 @@ export class PlayerEngine {
 					f,
 					opts.autoplay ?? false,
 					snapshot,
-					server.provider
+					server.provider,
+					server.hostId
 				);
 				return;
 			}
@@ -511,6 +514,7 @@ export class PlayerEngine {
 		}
 		let reason: ProblemReason = code === 4 ? 'unsupported' : 'playback';
 		let detail: string | undefined;
+		let hostId: string | undefined;
 		if (this.remoteSource) {
 			const diag = await diagnoseRemote(this.remoteSource);
 			reason = diag.reason;
@@ -523,6 +527,7 @@ export class PlayerEngine {
 					if (server.kind === 'missing') {
 						reason = 'server_missing';
 						detail = server.provider;
+						hostId = server.hostId;
 					}
 				} catch (err) {
 					// Only a better message: the 404 is still reported.
@@ -531,7 +536,7 @@ export class PlayerEngine {
 			}
 		}
 		if (this.state.playing) this.advanceOnFailure = true;
-		await this.reportAndSkip(reason, this.state.item, file, undefined, undefined, detail);
+		await this.reportAndSkip(reason, this.state.item, file, undefined, undefined, detail, hostId);
 	}
 
 	private async loadFileAt(
@@ -962,14 +967,15 @@ export class PlayerEngine {
 		file: LibraryItem | null,
 		autoplay = this.state.playing,
 		snapshot?: ReturnType<PlayerEngine['snapshot']>,
-		detail?: string
+		detail?: string,
+		hostId?: string
 	): Promise<void> {
 		if (!item) return;
 		const playable = this.siblings.filter((s) => s.type !== ItemType.FOLDER);
 		const i = playable.findIndex((s) => s.uuid === item.uuid);
 		const next = i === -1 || !this.advanceOnFailure ? null : (playable[i + 1] ?? null);
 		this.emit({
-			problem: { item, file: file ?? item, reason, detail, skipped: !!next },
+			problem: { item, file: file ?? item, reason, detail, hostId, skipped: !!next },
 			loading: false,
 			pendingPlay: false,
 			error: null
@@ -1009,6 +1015,17 @@ export class PlayerEngine {
 			chapterIndex: -1,
 			playing: false
 		});
+	}
+
+	/**
+	 * Call from a click whose play comes only later (signing in to a server
+	 * first). WebKit refuses play() once the click no longer counts, unless the
+	 * element was loaded during one: this does that, so the later play starts.
+	 */
+	allowPlayLater(): void {
+		const a = this.ensureAudio();
+		if (!a.getAttribute('src')) a.load();
+		if (this.ctx?.state === 'suspended') void this.ctx.resume();
 	}
 
 	/** Close the problem without moving on, e.g. to fix it or to go elsewhere. */

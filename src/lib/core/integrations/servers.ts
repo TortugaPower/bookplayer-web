@@ -9,6 +9,8 @@
  *   any device with that server can play a streamed book.
  * - Removing a server leaves its streamed books; they play again once a
  *   matching server is added.
+ * - Saving or removing one also updates the account's copy, without the
+ *   password (server-sync.ts).
  */
 import { getStore } from '../db';
 import { uuid } from '../id';
@@ -44,6 +46,15 @@ export async function listServers(kind?: ServerKind): Promise<Connection[]> {
 
 export function hostIdFor(c: Connection): string {
 	return c.server?.stableId || canonicalServerKey(c.server?.url ?? '');
+}
+
+/** Send these servers' current state to the account (imported late: server-sync imports this file). */
+function syncToAccount(...hostIds: string[]) {
+	void import('./server-sync')
+		.then(async (s) => {
+			for (const h of new Set(hostIds)) await s.queueServerSync(h);
+		})
+		.catch((err) => console.warn('Could not queue the server for the account', err));
 }
 
 export async function serverHeaders(c: Connection): Promise<Record<string, string>> {
@@ -89,6 +100,12 @@ export async function saveServer(input: {
 	probeStableId: string | null;
 	headers: Record<string, string>;
 	replacingId?: string;
+	/**
+	 * Connecting to a server saved on the account: the `hostId` its streamed
+	 * books carry. It wins over the id the server reports, so this device
+	 * saves the server under the same `hostId` and the account keeps one copy.
+	 */
+	hostId?: string;
 }): Promise<Connection> {
 	const store = await getStore();
 	const key = canonicalServerKey(input.url);
@@ -115,7 +132,13 @@ export async function saveServer(input: {
 		server: {
 			url: input.url,
 			username: input.login.username || null,
-			stableId: input.login.stableId ?? input.probeStableId ?? existing?.server?.stableId ?? null,
+			// A restored `hostId` that is the address itself needs no stable id:
+			// hostIdFor falls back to the address.
+			stableId: input.hostId
+				? input.hostId !== key
+					? input.hostId
+					: null
+				: (input.login.stableId ?? input.probeStableId ?? existing?.server?.stableId ?? null),
 			selectedLibraryId: existing?.server?.selectedLibraryId ?? null,
 			headers,
 			expired: false
@@ -131,6 +154,8 @@ export async function saveServer(input: {
 	}
 	await store.put('connections', row);
 	notifyConnections();
+	// A changed address or id moves it to another hostId: the old one is updated too.
+	syncToAccount(hostIdFor(row), ...(existing ? [hostIdFor(existing)] : []));
 	return row;
 }
 
@@ -164,6 +189,7 @@ export async function removeServer(id: string): Promise<void> {
 			.catch(() => undefined);
 	await (await getStore()).delete('connections', id);
 	notifyConnections();
+	if (isServerKind(c.kind)) syncToAccount(hostIdFor(c));
 }
 
 export type ServerHealth =

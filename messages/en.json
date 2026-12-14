@@ -498,6 +498,8 @@
 	"server_genres": "Genres",
 	"server_file_path": "File Path",
 	"job_external_update": "Update server progress",
+	"job_sync_integration": "Save server to your account",
+	"server_restored_hint": "Filled in from your BookPlayer account. Enter your password to connect.",
 	"queue_name_servers": "Media servers",
 	"server_unreachable_detail": "Error:",
 	"server_not_found": "No Jellyfin or Audiobookshelf server answered at this address. Check the host, port and any path.",
@@ -616,5 +618,10 @@
 	"account_plan_hint_cancelled": "After it ends, your books stay on this device. Only cloud features stop.",
 	"settings_theme_unlock": "Unlock all themes",
 	"upgrade_none_found": "We couldn’t find a subscription on this account yet.",
-	"upgrade_store_owned": "Your current plan wasn’t bought on this website, so it can only be changed where it was bought."
+	"upgrade_store_owned": "Your current plan wasn’t bought on this website, so it can only be changed where it was bought.",
+	"player_problem_server_sign_in": "This book streams from your {server} server at {host}. Sign in with your password to play it.",
+	"player_problem_sign_in": "Sign in",
+	"server_status_saved": "Needs password",
+	"server_saved_hint": "Servers saved on your BookPlayer account show \"Needs password\". Sign in with your password to use them on this device.",
+	"server_restoring": "Connecting to {host}…"
 }

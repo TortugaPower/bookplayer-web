@@ -422,6 +422,8 @@ async function handleTask(task: SyncTask): Promise<void> {
 			return (await import('../integrations/hardcover-sync')).runHardcoverTask(task);
 		case 'external_update':
 			return (await import('../integrations/media-sync')).runServerTask(task);
+		case 'sync_integration':
+			return (await import('../integrations/server-sync')).runIntegrationTask(task);
 	}
 }
 

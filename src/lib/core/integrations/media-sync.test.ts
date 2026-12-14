@@ -110,8 +110,9 @@ vi.mock('./servers', () => ({
 	isServerKind: () => true,
 	markExpired: vi.fn(),
 	serverAuth: async () => ({ url: 'https://abs/', token: 't', headers: {} }),
-	serverForResource: async () => ({ id: 's1', kind: 'audiobookshelf' })
+	serverForResource: vi.fn(async () => ({ id: 's1', kind: 'audiobookshelf' }))
 }));
+const { serverForResource } = await import('./servers');
 
 const { clearStaleDownloads, downloadBooks, streamBooks, streamSourceFor, streamingLink } =
 	await import('./media-sync');
@@ -168,6 +169,16 @@ describe('streaming a server book', () => {
 		});
 		// The volume itself has no file to play.
 		expect((await streamSourceFor(r.added[0])).kind).toBe('missing');
+	});
+
+	it("names the hostId of a server this device doesn't have, to fill in from the account", async () => {
+		const r = await streamBooks(server, [book('j1', 'Dune')]);
+		vi.mocked(serverForResource).mockResolvedValueOnce(null);
+		expect(await streamSourceFor(r.added[0])).toEqual({
+			kind: 'missing',
+			provider: 'audiobookshelf',
+			hostId: 'host'
+		});
 	});
 });
 

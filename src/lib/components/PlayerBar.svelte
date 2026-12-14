@@ -22,6 +22,11 @@
 	import { m } from '$lib/paraglide/messages';
 	import { nowPlaying, nowPlayingClick } from '$lib/state/now-playing.svelte';
 	import { showIntegrations } from '$lib/state/integrations.svelte';
+	import AddServerSheet from './AddServerSheet.svelte';
+	import { savedServerFor } from '$lib/core/integrations/server-sync';
+	import type { SavedServer } from '$lib/core/api/integrations';
+	import type { ServerKind } from '$lib/core/integrations/media-servers';
+	import type { LibraryItem } from '$lib/core/types';
 	import { MediaQuery } from 'svelte/reactivity';
 
 	const s = $derived(playerView.s);
@@ -39,6 +44,46 @@
 	let relinkInput = $state<HTMLInputElement>();
 	let relinking = $state(false);
 
+	const problemKind = $derived<ServerKind>(
+		s.problem?.detail === 'audiobookshelf' ? 'audiobookshelf' : 'jellyfin'
+	);
+	// A missing server the account has saved: sign in to it right here, with
+	// only the password, instead of going through Media Servers.
+	let savedForProblem = $state<SavedServer | null>(null);
+	$effect(() => {
+		const p = s.problem;
+		const kind = problemKind;
+		savedForProblem = null;
+		if (p?.reason !== 'server_missing' || !p.hostId) return;
+		let live = true;
+		void savedServerFor(p.hostId, kind).then((x) => {
+			if (live) savedForProblem = x;
+		});
+		return () => {
+			live = false;
+		};
+	});
+	let signInOpen = $state(false);
+	let signInHostId = $state<string | null>(null);
+	let signInKind = $state<ServerKind>('jellyfin');
+	let signInItem: LibraryItem | null = null;
+
+	function signInToSaved(saved: SavedServer) {
+		signInHostId = saved.hostId;
+		signInKind = problemKind;
+		signInItem = s.problem?.item ?? null;
+		player.clearProblem();
+		signInOpen = true;
+	}
+
+	const serverHost = (url: string) => {
+		try {
+			return new URL(url).host;
+		} catch {
+			return url;
+		}
+	};
+
 	const problemText = $derived.by(() => {
 		const p = s.problem;
 		if (!p) return '';
@@ -46,6 +91,11 @@
 			case 'missing':
 				return m.player_problem_missing();
 			case 'server_missing':
+				if (savedForProblem)
+					return m.player_problem_server_sign_in({
+						server: p.detail === 'audiobookshelf' ? 'Audiobookshelf' : 'Jellyfin',
+						host: serverHost(savedForProblem.url)
+					});
 				return m.player_problem_server_missing({
 					server: p.detail === 'audiobookshelf' ? 'Audiobookshelf' : 'Jellyfin'
 				});
@@ -316,13 +366,19 @@
 			<button type="button" class="btn" onclick={() => void player.dismissProblem()}
 				>{m.common_dismiss()}</button
 			>
-			{#if s.problem.reason === 'server_missing'}
+			{#if s.problem.reason === 'server_missing' && savedForProblem}
+				{@const saved = savedForProblem}
+				<button type="button" class="btn primary" onclick={() => signInToSaved(saved)}
+					>{m.player_problem_sign_in()}</button
+				>
+			{:else if s.problem.reason === 'server_missing'}
 				<a
 					class="btn primary"
 					href={resolve('/integrations')}
 					onclick={() => {
 						showIntegrations(
-							s.problem?.detail === 'audiobookshelf' ? 'audiobookshelf' : 'jellyfin'
+							s.problem?.detail === 'audiobookshelf' ? 'audiobookshelf' : 'jellyfin',
+							s.problem?.hostId ?? null
 						);
 						player.clearProblem();
 					}}>{m.player_problem_connect()}</a
@@ -345,6 +401,20 @@
 		</div>
 	</Sheet>
 {/if}
+
+<!-- Signing in to a saved server from the problem above: only the password,
+     then the book plays. -->
+<AddServerSheet
+	bind:open={signInOpen}
+	kind={signInKind}
+	restoreHostId={signInHostId}
+	onsigningin={() => player.allowPlayLater()}
+	onsaved={() => {
+		const item = signInItem;
+		signInItem = null;
+		if (item) void player.load(item, { autoplay: true });
+	}}
+/>
 
 <style>
 	.bar {

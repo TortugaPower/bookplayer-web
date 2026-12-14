@@ -70,7 +70,9 @@ const QUEUE_FOR: Record<JobType, QueueKey> = {
 	delete_external_resource: 'sync',
 	hardcover_auto_match: 'hardcover',
 	hardcover_update_status: 'hardcover',
-	external_update: 'servers'
+	external_update: 'servers',
+	// Needs the account and its plan, as library sync does; nothing in the library waits on it.
+	sync_integration: 'preferences'
 };
 
 let handler: TaskHandler | null = null;

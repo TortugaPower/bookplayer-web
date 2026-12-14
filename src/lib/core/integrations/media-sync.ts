@@ -463,7 +463,10 @@ async function download(
 // ---------- playback ----------
 
 export type StreamSource =
-	{ kind: 'url'; url: string } | { kind: 'missing'; provider: string } | { kind: 'none' };
+	| { kind: 'url'; url: string }
+	/** `hostId` is set when no server here has it: the account may have it saved. */
+	| { kind: 'missing'; provider: string; hostId?: string }
+	| { kind: 'none' };
 
 const streams = (r: ExternalResource) =>
 	isServerKind(r.providerName) && (r.syncStatus === 'stream' || r.syncStatus === 'downloaded');
@@ -546,7 +549,7 @@ export async function streamSourceFor(item: LibraryItem): Promise<StreamSource> 
 	const { link } = owner;
 	const server = await serverForResource(link);
 	if (!server || !isServerKind(server.kind))
-		return { kind: 'missing', provider: link.providerName };
+		return { kind: 'missing', provider: link.providerName, hostId: link.hostId ?? undefined };
 	const auth = await serverAuth(server);
 	if (!auth.token) return { kind: 'missing', provider: link.providerName };
 	const client = clientFor(server.kind);

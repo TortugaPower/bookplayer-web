@@ -64,6 +64,9 @@ async function finishLogin(
 	if (tier === Tier.LITE || tier === Tier.PRO) {
 		void requestIdentifiersSync();
 		void requestPreferences({ force: true });
+		// The account's media servers, at hand for the first streamed book (imported
+		// late: media-server code has no place in sign-in otherwise).
+		void import('../integrations/server-sync').then((s) => s.prefetchSavedServers());
 	}
 	return account;
 }

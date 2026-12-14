@@ -1,0 +1,59 @@
+import { http } from './client';
+
+/**
+ * A media server saved on the account (/v1/user/integrations), so another
+ * device can connect to it with only the password. Never holds the password
+ * or token: those stay on the device.
+ */
+export interface SavedServer {
+	/** The `hostId` the server's external resources carry. */
+	hostId: string;
+	providerName: string;
+	url: string;
+	port: number | null;
+	username: string | null;
+	headers: Record<string, string>;
+	updatedAt: string | null;
+}
+
+/** What PUT takes. The API drops any other field; a password is never sent. */
+export type SavedServerInput = Omit<SavedServer, 'updatedAt'>;
+
+interface SavedServerWire {
+	hostId?: string;
+	providerName?: string;
+	url?: string;
+	port?: number | null;
+	username?: string | null;
+	headers?: Record<string, string> | null;
+	updatedAt?: string | null;
+}
+
+function decode(w: SavedServerWire): SavedServer | null {
+	if (!w.hostId || !w.providerName || !w.url) return null;
+	return {
+		hostId: w.hostId,
+		providerName: w.providerName,
+		url: w.url,
+		port: typeof w.port === 'number' ? w.port : null,
+		username: w.username ?? null,
+		headers: w.headers ?? {},
+		updatedAt: w.updatedAt ?? null
+	};
+}
+
+export const integrationsApi = {
+	list: () =>
+		http
+			.get<{ integrations?: SavedServerWire[] }>('/user/integrations')
+			.then((r) => (r.integrations ?? []).map(decode).filter((s): s is SavedServer => s !== null)),
+
+	/** Creates or replaces the server with this `hostId`. Safe to send again. */
+	put: (body: SavedServerInput) =>
+		http
+			.put<{ integration?: SavedServerWire }>('/user/integrations', body)
+			.then((r) => (r.integration ? decode(r.integration) : null)),
+
+	/** Succeeds also when the server was never saved or is already removed. */
+	remove: (hostId: string) => http.delete<unknown>('/user/integrations', { hostId })
+};

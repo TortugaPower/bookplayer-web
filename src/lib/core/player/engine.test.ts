@@ -6,7 +6,7 @@ import { ItemType, type LibraryItem } from '../types';
 const files = { storageCritical: vi.fn(async () => true) };
 vi.mock('../storage/files', () => ({ getFiles: async () => files }));
 const streamSourceFor = vi.fn(
-	async () => ({ kind: 'none' }) as { kind: string; provider?: string }
+	async () => ({ kind: 'none' }) as { kind: string; provider?: string; hostId?: string }
 );
 vi.mock('../integrations/media-sync', () => ({ streamSourceFor }));
 const appFetch = vi.fn(async () => new Response(null, { status: 404 }));
@@ -229,11 +229,17 @@ describe('a cloud file that is not there (HTTP 404)', () => {
 	}
 
 	it('asks to connect the server a book streams from on another device: it was never uploaded', async () => {
-		streamSourceFor.mockResolvedValueOnce({ kind: 'missing', provider: 'audiobookshelf' });
+		streamSourceFor.mockResolvedValueOnce({
+			kind: 'missing',
+			provider: 'audiobookshelf',
+			hostId: 'abs-123'
+		});
 		const engine = failOnCloud();
 		await (engine as unknown as Failing).onMediaError();
 		expect(engine.state.problem?.reason).toBe('server_missing');
 		expect(engine.state.problem?.detail).toBe('audiobookshelf');
+		// Passed on to the connect form, to fill in from the account's saved server.
+		expect(engine.state.problem?.hostId).toBe('abs-123');
 	});
 
 	it('still reports the 404 when the server check fails', async () => {

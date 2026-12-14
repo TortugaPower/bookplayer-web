@@ -159,6 +159,9 @@ async function call(
 	try {
 		res = await appFetch(auth.url + path, {
 			method: init.method ?? 'GET',
+			// Never a cached answer: one stored for the server's own web page (same
+			// URL, no CORS headers) fails the CORS check here (Safari).
+			cache: 'no-store',
 			headers,
 			body: init.body !== undefined ? JSON.stringify(init.body) : undefined
 		});

@@ -5,6 +5,8 @@
 	import ServerDetailsSheet from '$lib/components/ServerDetailsSheet.svelte';
 	import ServerIcon from '$lib/components/ServerIcon.svelte';
 	import { checkServer, listServers, type ServerHealth } from '$lib/core/integrations/servers';
+	import { savedServersNotHere } from '$lib/core/integrations/server-sync';
+	import type { SavedServer } from '$lib/core/api/integrations';
 	import type { ServerKind } from '$lib/core/integrations/media-servers';
 	import {
 		connectionToken,
@@ -19,10 +21,13 @@
 
 	let hardcoverRows = $state<{ connection: Connection; readable: boolean }[]>([]);
 	let servers = $state<Connection[]>([]);
+	/** Saved on the account but not on this device: sign in with only the password. */
+	let saved = $state<SavedServer[]>([]);
 	let addMenu = $state(false);
 	let addKind = $state<ServerKind>('jellyfin');
 	let showAddServer = $state(false);
 	let reauth = $state<Connection | null>(null);
+	let restoreHostId = $state<string | null>(null);
 	let detailsFor = $state<Connection | null>(null);
 	let showDetails = $state(false);
 	let editing = $state<Connection | null>(null);
@@ -57,9 +62,17 @@
 		);
 	}
 
+	async function loadSaved(fresh: boolean) {
+		saved = await savedServersNotHere(fresh);
+	}
+
 	$effect(() => {
 		void loadConnections();
-		return onConnectionsChange(() => void loadConnections());
+		void loadSaved(true);
+		return onConnectionsChange(() => {
+			void loadConnections();
+			void loadSaved(false);
+		});
 	});
 
 	function openAccount(c: Connection | null) {
@@ -68,9 +81,10 @@
 		showAccount = true;
 	}
 
-	function addServer(kind: ServerKind) {
+	function addServer(kind: ServerKind, hostId: string | null = null) {
 		addMenu = false;
 		reauth = null;
+		restoreHostId = hostId;
 		addKind = kind;
 		showAddServer = true;
 	}
@@ -79,8 +93,10 @@
 	$effect(() => {
 		const add = integrationsIntent.add;
 		if (!add) return;
+		const hostId = integrationsIntent.hostId;
 		integrationsIntent.add = null;
-		addServer(add);
+		integrationsIntent.hostId = null;
+		addServer(add, hostId);
 	});
 
 	const host = (url: string) => {
@@ -99,7 +115,7 @@
 	<h1 class="page-title">{m.settings_integrations()}</h1>
 	<p class="hint lead">{m.settings_integrations_hint()}</p>
 
-	{#if servers.length}
+	{#if servers.length || saved.length}
 		<h3 class="group-title">{m.settings_media_servers()}</h3>
 		<div class="card group">
 			{#each servers as c (c.id)}
@@ -111,8 +127,7 @@
 						<span class="account">
 							<span>{c.name}</span>
 							<span class="sub"
-								>{host(c.server?.url ?? '')} · {c.server?.username ?? m.server_anonymous()} · {c.kind ===
-								'jellyfin'
+								>{c.server?.username ?? m.server_anonymous()} · {c.kind === 'jellyfin'
 									? m.server_jellyfin()
 									: m.server_audiobookshelf()}</span
 							>
@@ -146,7 +161,27 @@
 					>
 				</div>
 			{/each}
+			{#each saved as s (s.hostId)}
+				<button
+					type="button"
+					class="row link conn"
+					onclick={() => addServer(s.providerName as ServerKind, s.hostId)}
+				>
+					<ServerIcon kind={s.providerName} size={40} />
+					<span class="account">
+						<span>{host(s.url)}</span>
+						<span class="sub"
+							>{s.username ?? m.server_anonymous()} · {s.providerName === 'jellyfin'
+								? m.server_jellyfin()
+								: m.server_audiobookshelf()}</span
+						>
+					</span>
+					<span class="status saved">{m.server_status_saved()}</span>
+					<Icon name="chevron" size={16} />
+				</button>
+			{/each}
 		</div>
+		{#if saved.length}<p class="hint">{m.server_saved_hint()}</p>{/if}
 	{/if}
 
 	{#if hardcoverRows.length}
@@ -220,6 +255,7 @@
 	bind:open={showAddServer}
 	kind={addKind}
 	{reauth}
+	{restoreHostId}
 	onsaved={(c) => goto(resolve('/servers/[id]', { id: c.id }))}
 />
 <ServerDetailsSheet
@@ -227,6 +263,7 @@
 	connection={detailsFor}
 	onreauth={(c) => {
 		reauth = c;
+		restoreHostId = null;
 		addKind = c.kind as ServerKind;
 		showAddServer = true;
 	}}
@@ -418,6 +455,12 @@
 	.gear:hover {
 		background: var(--bg-sunken);
 		color: var(--fg);
+	}
+	.status.saved {
+		color: var(--accent);
+	}
+	.status.saved::before {
+		background: var(--accent);
 	}
 	.status.checking {
 		color: var(--fg-muted);
