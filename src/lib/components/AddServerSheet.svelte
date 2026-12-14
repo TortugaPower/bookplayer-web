@@ -49,6 +49,9 @@
 		onsaved?: (c: Connection) => void;
 	} = $props();
 
+	// Per instance: the player mounts one beside the page's own.
+	const uid = $props.id();
+
 	// The desktop app sends requests natively: CORS and mixed content don't apply.
 	const desktop = isTauri();
 
@@ -337,14 +340,14 @@
 			{/if}
 
 			<div class="field">
-				<label for="server-host">{m.server_address()}</label>
+				<label for="{uid}-host">{m.server_address()}</label>
 				<div class="address">
 					<select bind:value={scheme} aria-label={m.server_connection_type()}>
 						<option value="https">https://</option>
 						<option value="http">http://</option>
 					</select>
 					<input
-						id="server-host"
+						id="{uid}-host"
 						bind:value={host}
 						onblur={onHostBlur}
 						autocomplete="url"
@@ -447,15 +450,15 @@
 			{#if restored}<p class="hint">{m.server_restored_hint()}</p>{/if}
 
 			<div class="field">
-				<label for="server-name">{m.server_name_label()}</label>
-				<input id="server-name" bind:value={name} />
+				<label for="{uid}-name">{m.server_name_label()}</label>
+				<input id="{uid}-name" bind:value={name} />
 			</div>
 
 			{#if probe.password}
 				<div class="field">
-					<label for="server-user">{m.server_username()}</label>
+					<label for="{uid}-user">{m.server_username()}</label>
 					<input
-						id="server-user"
+						id="{uid}-user"
 						bind:value={username}
 						autocomplete="username"
 						autocapitalize="off"
@@ -463,9 +466,9 @@
 					/>
 				</div>
 				<div class="field">
-					<label for="server-pass">{m.server_password()}</label>
+					<label for="{uid}-pass">{m.server_password()}</label>
 					<input
-						id="server-pass"
+						id="{uid}-pass"
 						type="password"
 						bind:value={password}
 						autocomplete="current-password"
