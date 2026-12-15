@@ -10,7 +10,8 @@
  * - Removing a server leaves its streamed books; they play again once a
  *   matching server is added.
  * - Saving or removing one also updates the account's copy, without the
- *   password (server-sync.ts).
+ *   password (server-sync.ts). One removed from the account on another
+ *   device is removed here too.
  */
 import { getStore } from '../db';
 import { uuid } from '../id';
@@ -44,8 +45,14 @@ export async function listServers(kind?: ServerKind): Promise<Connection[]> {
 	return all.filter((c) => isServerKind(c.kind) && c.server);
 }
 
+/**
+ * One definition on every app: Jellyfin's own server id (the same over LAN
+ * and Tailscale), Audiobookshelf's cleaned-up address (it has no server id;
+ * rows saved before this may carry its constant "server-settings").
+ */
 export function hostIdFor(c: Connection): string {
-	return c.server?.stableId || canonicalServerKey(c.server?.url ?? '');
+	const key = canonicalServerKey(c.server?.url ?? '');
+	return c.kind === 'audiobookshelf' ? key : c.server?.stableId || key;
 }
 
 /** Send these servers' current state to the account (imported late: server-sync imports this file). */
@@ -82,7 +89,7 @@ export async function serverForResource(r: ExternalResource): Promise<Connection
 	const candidates = await listServers(r.providerName);
 	const host = r.hostId.toLowerCase();
 	return (
-		candidates.find((c) => c.server?.stableId?.toLowerCase() === host) ??
+		candidates.find((c) => hostIdFor(c).toLowerCase() === host) ??
 		candidates.find((c) => canonicalServerKey(c.server!.url) === r.hostId) ??
 		null
 	);
@@ -134,11 +141,14 @@ export async function saveServer(input: {
 			username: input.login.username || null,
 			// A restored `hostId` that is the address itself needs no stable id:
 			// hostIdFor falls back to the address.
-			stableId: input.hostId
-				? input.hostId !== key
-					? input.hostId
-					: null
-				: (input.login.stableId ?? input.probeStableId ?? existing?.server?.stableId ?? null),
+			stableId:
+				input.kind === 'audiobookshelf'
+					? null
+					: input.hostId
+						? input.hostId !== key
+							? input.hostId
+							: null
+						: (input.login.stableId ?? input.probeStableId ?? existing?.server?.stableId ?? null),
 			selectedLibraryId: existing?.server?.selectedLibraryId ?? null,
 			headers,
 			expired: false
@@ -190,6 +200,20 @@ export async function removeServer(id: string): Promise<void> {
 	await (await getStore()).delete('connections', id);
 	notifyConnections();
 	if (isServerKind(c.kind)) syncToAccount(hostIdFor(c));
+}
+
+/**
+ * Remove a server another device removed from the account. Nothing is sent
+ * to the account (it's already gone there). Audiobookshelf's token is still
+ * revoked, as on iOS; Jellyfin's is left, as when replacing one.
+ */
+export async function removeServerGoneFromAccount(c: Connection): Promise<void> {
+	if (c.kind === 'audiobookshelf')
+		void clientFor(c.kind)
+			.logout(await serverAuth(c))
+			.catch(() => undefined);
+	await (await getStore()).delete('connections', c.id);
+	notifyConnections();
 }
 
 export type ServerHealth =

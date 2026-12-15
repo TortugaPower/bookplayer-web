@@ -55,7 +55,7 @@
 	// The desktop app sends requests natively: CORS and mixed content don't apply.
 	const desktop = isTauri();
 
-	type Step = 'address' | 'signin' | 'quick' | 'unreachable';
+	type Step = 'address' | 'headers' | 'signin' | 'quick' | 'unreachable';
 	const QC_INTERVAL_MS = 5000;
 	const QC_MAX_POLLS = 200;
 
@@ -82,6 +82,8 @@
 	let restored = $state<SavedServer | null>(null);
 	/** Looking up and reaching the saved server: the form waits instead of flashing the address step. */
 	let restoring = $state<string | null>(null);
+	/** The saved server's headers that came without a value: the account never keeps them. */
+	let askHeaders = $state<Set<string>>(new Set());
 	/** Each opening, so a late saved-server lookup can't fill a form opened since. */
 	let opening = 0;
 
@@ -98,6 +100,7 @@
 		password = '';
 		qcCode = null;
 		restoring = null;
+		askHeaders = new Set();
 		if (reauth?.server) {
 			restored = null;
 			kind = reauth.kind as ServerKind;
@@ -147,8 +150,23 @@
 		username = saved.username ?? '';
 		headers = Object.entries(saved.headers).map(([n, v]) => ({ name: n, value: v }));
 		headersOpen = headers.length > 0;
+		askHeaders = new Set(headers.filter((h) => !h.value).map((h) => h.name));
+		// The server can't be reached without its headers' values: they're asked
+		// for first, along with the password, as on iOS.
+		if (askHeaders.size) {
+			restoring = null;
+			step = 'headers';
+			return;
+		}
 		await connect();
 		if (run === opening) restoring = null;
+	}
+
+	/** Connect with the header values just typed, then sign in when the password is in. */
+	async function connectWithHeaders() {
+		onsigningin?.();
+		await connect();
+		if (step === 'signin' && probe?.password && username.trim() && password) await signIn();
 	}
 
 	const headerMap = $derived(
@@ -423,6 +441,70 @@
 					>{busy ? m.hardcover_checking() : m.server_connect()}</button
 				>
 			</div>
+		</form>
+	{:else if step === 'headers'}
+		<form
+			class="form"
+			onsubmit={(e) => {
+				e.preventDefault();
+				void connectWithHeaders();
+			}}
+		>
+			<div class="found">
+				<ServerIcon {kind} size={40} />
+				<span class="stack grow">
+					<strong>{host}</strong>
+					<span class="hint"
+						>{builtUrl} · {kind === 'jellyfin'
+							? m.server_jellyfin()
+							: m.server_audiobookshelf()}</span
+					>
+				</span>
+			</div>
+
+			<div class="field">
+				<span class="label">{m.server_headers()}</span>
+				{#each headers as h, i (i)}
+					{#if askHeaders.has(h.name)}
+						<label class="hint" for="{uid}-header-{i}">{h.name}</label>
+						<input
+							id="{uid}-header-{i}"
+							type="password"
+							bind:value={h.value}
+							placeholder={m.server_header_value()}
+							autocapitalize="off"
+							spellcheck="false"
+							{@attach (el) => {
+								if (untrack(() => headers.findIndex((x) => askHeaders.has(x.name))) === i)
+									el.focus();
+							}}
+						/>
+					{/if}
+				{/each}
+				<p class="hint">{m.server_saved_headers_hint()}</p>
+			</div>
+
+			<div class="field">
+				<label for="{uid}-user">{m.server_username()}</label>
+				<input id="{uid}-user" bind:value={username} autocomplete="username" autocapitalize="off" />
+			</div>
+			<div class="field">
+				<label for="{uid}-pass">{m.server_password()}</label>
+				<input
+					id="{uid}-pass"
+					type="password"
+					bind:value={password}
+					autocomplete="current-password"
+				/>
+			</div>
+
+			{#if error}<p class="error" role="alert">{error}</p>{/if}
+			<button
+				type="submit"
+				class="btn primary wide"
+				disabled={busy || headers.some((h) => askHeaders.has(h.name) && !h.value.trim())}
+				>{busy ? m.hardcover_checking() : m.server_sign_in()}</button
+			>
 		</form>
 	{:else if step === 'signin' && probe}
 		<form

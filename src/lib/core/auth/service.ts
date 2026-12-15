@@ -20,6 +20,11 @@ import { clearOutbox, clearQueues, wakeQueues } from '../sync/outbox';
 import { cancelUploads } from '../sync/multipart';
 import { requestIdentifiersSync, requestPreferences } from '../sync/engine';
 
+/** Media servers saved from now on are sent again before the account's list is compared. */
+async function forgetServersSent(): Promise<void> {
+	(await import('../integrations/server-sync')).forgetServersSent();
+}
+
 /**
  * A plan change: drop what the new plan doesn't cover, as iOS does when sync
  * turns off (the next subscription's first sync re-registers what's missing),
@@ -29,6 +34,7 @@ async function applyTierChange(tier: Tier): Promise<void> {
 	if (!can.cloudSync(tier)) {
 		cancelUploads();
 		await clearOutbox();
+		await forgetServersSent();
 	} else if (!can.upload(tier)) {
 		cancelUploads();
 		await clearQueues(['file']);
@@ -152,6 +158,7 @@ export const auth = {
 		clearToken();
 		await clearAccount();
 		await clearOutbox();
+		await forgetServersSent();
 		// Signing out must finish even if the SDK can't be closed.
 		await resetPurchases().catch((err) => console.warn('RevenueCat reset failed', err));
 		notify(null);

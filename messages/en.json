@@ -499,6 +499,7 @@
 	"server_file_path": "File Path",
 	"job_external_update": "Update server progress",
 	"job_sync_integration": "Save server to your account",
+	"server_saved_headers_hint": "These header values aren't saved on your BookPlayer account. Enter them to reach this server.",
 	"server_restored_hint": "Filled in from your BookPlayer account. Enter your password to connect.",
 	"queue_name_servers": "Media servers",
 	"server_unreachable_detail": "Error:",

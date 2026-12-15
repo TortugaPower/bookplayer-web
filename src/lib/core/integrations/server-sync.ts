@@ -5,14 +5,19 @@
  * - Connecting, signing in again or removing a server queues one task per
  *   `hostId`. The task carries only the id. When it runs, it sends what this
  *   device has under that id then: the server's details (PUT), or a DELETE
- *   when none is left. Custom headers can hold secrets, so they stay sealed
- *   in the connection and never sit in the queue in the clear. Several
+ *   when none is left. Several
  *   accounts on one server share its `hostId`, and removing one keeps the
  *   server saved for the others.
- * - The password or token is never sent. Custom headers are: the API stores
- *   them with the server, so another device connects with only the password.
+ * - The password or token is never sent, nor custom headers' values: only
+ *   their names, so another device asks for the values with the password.
  * - Removing the last connection here for a `hostId` deletes the account copy
  *   for every device, as the API contract has it (remove → DELETE).
+ * - The account is the truth, as for the library (iOS): at each root refresh,
+ *   once this device's servers were sent and none is waiting to be, a server
+ *   here that is no longer on the account is removed here, without sending
+ *   anything. A failed read, or an API without the route, removes nothing.
+ *   Servers saved while signed out or on Free are sent once per sign-in (and
+ *   after a lapse) before any comparison, so they aren't taken for removed.
  * - A body the API refuses (422) is dropped, as is a 404 from an API that
  *   doesn't have the route yet. A 5xx or a network failure retries. Nothing
  *   here ever removes a server from this device.
@@ -21,11 +26,11 @@ import { ApiError } from '../api/client';
 import { integrationsApi, type SavedServer, type SavedServerInput } from '../api/integrations';
 import { loadAccount } from '../auth/session';
 import { can } from '../auth/tier';
-import { enqueue } from '../sync/outbox';
+import { enqueue, listTasks } from '../sync/outbox';
 import type { SyncTask } from '../types';
 import { canonicalServerKey } from './address';
 import type { Connection } from './connections';
-import { hostIdFor, listServers, serverHeaders } from './servers';
+import { hostIdFor, listServers, removeServerGoneFromAccount, serverHeaders } from './servers';
 
 async function syncedAccount(): Promise<string | null> {
 	const account = await loadAccount();
@@ -49,11 +54,14 @@ async function toInput(c: Connection, hostId: string): Promise<SavedServerInput>
 	return {
 		hostId,
 		providerName: c.kind,
-		// The port, when not the default, is already part of the saved URL.
-		url: c.server!.url,
+		// Cleaned up as the hostId is (no trailing /). The port, when not the
+		// default, is already part of it.
+		url: canonicalServerKey(c.server!.url),
 		port: null,
 		username: c.server!.username || null,
-		headers: await serverHeaders(c)
+		// Names only: the values are often a proxy's credentials, so another
+		// device asks for them along with the password (as iOS sends them today).
+		headers: Object.fromEntries(Object.keys(await serverHeaders(c)).map((n) => [n, '']))
 	};
 }
 
@@ -79,6 +87,71 @@ export async function runIntegrationTask(task: SyncTask): Promise<void> {
 		if (err instanceof ApiError && err.status === 404) return;
 		throw err;
 	}
+}
+
+// ---------- the account is the truth ----------
+
+/** The account whose servers were all sent since sign-in (or since its plan came back). */
+const SENT_KEY = 'bookplayer.serversSent';
+
+function sentFor(): string | null {
+	try {
+		return localStorage.getItem(SENT_KEY);
+	} catch {
+		return null;
+	}
+}
+
+function markSent(accountId: string | null): void {
+	try {
+		if (accountId) localStorage.setItem(SENT_KEY, accountId);
+		else localStorage.removeItem(SENT_KEY);
+	} catch {
+		// Without storage the servers are sent again next time: harmless.
+	}
+}
+
+/** On sign-out or a lapse: servers saved from now on are sent again before any comparison. */
+export function forgetServersSent(): void {
+	markSent(null);
+}
+
+async function serverTaskQueued(): Promise<boolean> {
+	return (await listTasks()).some((t) => t.jobType === 'sync_integration');
+}
+
+/**
+ * At each root refresh. Sends this device's servers once per sign-in, then
+ * removes those another device removed from the account: only while no
+ * server change waits to be sent, since one saved here and not sent yet
+ * isn't on the account either.
+ */
+export async function removeServersGoneFromAccount(): Promise<void> {
+	const accountId = await syncedAccount();
+	if (!accountId) {
+		forgetServersSent();
+		return;
+	}
+	const local = await listServers();
+	if (sentFor() !== accountId) {
+		for (const h of new Set(local.map(hostIdFor))) await queueServerSync(h);
+		markSent(accountId);
+		return;
+	}
+	if (!local.length || (await serverTaskQueued())) return;
+	let list: SavedServer[];
+	try {
+		list = await integrationsApi.list();
+	} catch {
+		// Offline, or an API without the route: nothing is taken for removed.
+		return;
+	}
+	// A change made while the list was read is the newer one.
+	if ((await syncedAccount()) !== accountId || (await serverTaskQueued())) return;
+	cache = { accountId, list };
+	const kept = new Set(list.map((s) => `${s.providerName} ${s.hostId.toLowerCase()}`));
+	for (const c of local)
+		if (!kept.has(`${c.kind} ${hostIdFor(c).toLowerCase()}`)) await removeServerGoneFromAccount(c);
 }
 
 // ---------- restoring on another device ----------

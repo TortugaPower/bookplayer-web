@@ -568,7 +568,9 @@ export const audiobookshelf: MediaServerClient = {
 			userId: r.user.id,
 			username: r.user.username ?? username,
 			name: r.serverSettings?.serverName || 'Audiobookshelf',
-			stableId: r.serverSettings?.id ?? null
+			// serverSettings.id is the same constant ("server-settings") on every
+			// Audiobookshelf server: no server id. Its hostId is the address.
+			stableId: null
 		};
 	},
 
