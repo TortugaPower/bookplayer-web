@@ -83,8 +83,13 @@ export async function runIntegrationTask(task: SyncTask): Promise<void> {
 			console.warn(`The account refused the saved server ${hostId}: ${err.message}`);
 			return;
 		}
-		// The API doesn't have saved servers yet: nothing to sync.
-		if (err instanceof ApiError && err.status === 404) return;
+		// The API doesn't have saved servers yet: nothing to sync. Sent again once
+		// it has them, before any comparison: else its first (empty) list would
+		// remove every server here.
+		if (err instanceof ApiError && err.status === 404) {
+			forgetServersSent();
+			return;
+		}
 		throw err;
 	}
 }

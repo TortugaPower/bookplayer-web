@@ -83,10 +83,19 @@ export async function serverAuth(c: Connection): Promise<ServerAuth> {
 	};
 }
 
+/**
+ * What v0.2.11 and earlier wrote as an Audiobookshelf book's hostId: the
+ * server-settings object's id, the same on every Audiobookshelf server.
+ */
+const LEGACY_ABS_HOST_ID = 'server-settings';
+
 /** The saved server a streamed book points at: stable id first, then the canonical URL. */
 export async function serverForResource(r: ExternalResource): Promise<Connection | null> {
 	if (!r.hostId || !isServerKind(r.providerName)) return null;
 	const candidates = await listServers(r.providerName);
+	// It names no server: the first one, as those versions matched it.
+	if (r.providerName === 'audiobookshelf' && r.hostId === LEGACY_ABS_HOST_ID)
+		return candidates[0] ?? null;
 	const host = r.hostId.toLowerCase();
 	return (
 		candidates.find((c) => hostIdFor(c).toLowerCase() === host) ??

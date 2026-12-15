@@ -452,6 +452,12 @@ describe('an Audiobookshelf server’s hostId', () => {
 		});
 	});
 
+	it('plays a book streamed before, whose hostId is "server-settings"', async () => {
+		server({ kind: 'audiobookshelf' }, { url: 'https://abs.example.com/', stableId: null });
+		const book = { providerName: 'audiobookshelf', hostId: 'server-settings' };
+		expect((await servers.serverForResource(book as never))?.id).toBe('c1');
+	});
+
 	it('is the address on a row saved before, and plays the book that has it', async () => {
 		server(
 			{ kind: 'audiobookshelf' },
@@ -528,6 +534,18 @@ describe('servers another device removed from the account', () => {
 			await sync.removeServersGoneFromAccount();
 		}
 		expect(rows.size).toBe(1);
+	});
+
+	it('sends the servers again once the API has the route, before comparing', async () => {
+		server();
+		await sent();
+		answer = () => ({ status: 404 });
+		await sync.runIntegrationTask(task('jf-123'));
+		// The route ships: its first list is empty.
+		onAccount();
+		await sync.removeServersGoneFromAccount();
+		expect(rows.size).toBe(1);
+		expect(queued.map((q) => q.taskID)).toEqual(['integration:jf-123']);
 	});
 
 	it('sends the servers again after signing out, before comparing', async () => {
