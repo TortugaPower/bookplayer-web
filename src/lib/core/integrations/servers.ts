@@ -116,12 +116,6 @@ export async function saveServer(input: {
 	probeStableId: string | null;
 	headers: Record<string, string>;
 	replacingId?: string;
-	/**
-	 * Connecting to a server saved on the account: the `hostId` its streamed
-	 * books carry. It wins over the id the server reports, so this device
-	 * saves the server under the same `hostId` and the account keeps one copy.
-	 */
-	hostId?: string;
 }): Promise<Connection> {
 	const store = await getStore();
 	const key = canonicalServerKey(input.url);
@@ -148,16 +142,12 @@ export async function saveServer(input: {
 		server: {
 			url: input.url,
 			username: input.login.username || null,
-			// A restored `hostId` that is the address itself needs no stable id:
-			// hostIdFor falls back to the address.
+			// The server's own id, so every device (and the account) names it the
+			// same: a server restored from the account needs no id of its own.
 			stableId:
 				input.kind === 'audiobookshelf'
 					? null
-					: input.hostId
-						? input.hostId !== key
-							? input.hostId
-							: null
-						: (input.login.stableId ?? input.probeStableId ?? existing?.server?.stableId ?? null),
+					: (input.login.stableId ?? input.probeStableId ?? existing?.server?.stableId ?? null),
 			selectedLibraryId: existing?.server?.selectedLibraryId ?? null,
 			headers,
 			expired: false

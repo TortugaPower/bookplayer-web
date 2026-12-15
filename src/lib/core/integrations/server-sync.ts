@@ -39,6 +39,7 @@ async function syncedAccount(): Promise<string | null> {
 
 /** Queue sending this server's current state to the account. Needs Lite or Pro. */
 export async function queueServerSync(hostId: string): Promise<void> {
+	changes++;
 	if (!hostId || !(await syncedAccount())) return;
 	// Removed here: stop offering it as saved before the DELETE has run.
 	if (!(await localServer(hostId))) forget(hostId);
@@ -72,6 +73,8 @@ export async function runIntegrationTask(task: SyncTask): Promise<void> {
 		const local = await localServer(hostId);
 		if (local) {
 			const saved = await integrationsApi.put(await toInput(local, hostId));
+			changes++;
+			markOnAccount(hostId);
 			if (saved) remember(saved);
 		} else {
 			await integrationsApi.remove(hostId);
@@ -116,9 +119,44 @@ function markSent(accountId: string | null): void {
 	}
 }
 
+/**
+ * The `hostId`s this device knows the account has: sent with success, or in
+ * the last list read. Only these can be taken for removed elsewhere; a server
+ * the account never got (refused, or its task dismissed) is never removed.
+ */
+const ON_ACCOUNT_KEY = 'bookplayer.serversOnAccount';
+
+function onAccount(): Set<string> {
+	try {
+		return new Set(JSON.parse(localStorage.getItem(ON_ACCOUNT_KEY) ?? '[]') as string[]);
+	} catch {
+		return new Set();
+	}
+}
+
+function setOnAccount(ids: Iterable<string>): void {
+	try {
+		localStorage.setItem(ON_ACCOUNT_KEY, JSON.stringify([...new Set(ids)]));
+	} catch {
+		// Without storage nothing is known to be on the account: nothing is removed.
+	}
+}
+
+function markOnAccount(hostId: string): void {
+	setOnAccount([...onAccount(), hostId.toLowerCase()]);
+}
+
+/** Bumped by every server change, so a comparison made across one is dropped. */
+let changes = 0;
+
 /** On sign-out or a lapse: servers saved from now on are sent again before any comparison. */
 export function forgetServersSent(): void {
 	markSent(null);
+	try {
+		localStorage.removeItem(ON_ACCOUNT_KEY);
+	} catch {
+		// Nothing stored to clear.
+	}
 }
 
 async function serverTaskQueued(): Promise<boolean> {
@@ -127,9 +165,9 @@ async function serverTaskQueued(): Promise<boolean> {
 
 /**
  * At each root refresh. Sends this device's servers once per sign-in, then
- * removes those another device removed from the account: only while no
- * server change waits to be sent, since one saved here and not sent yet
- * isn't on the account either.
+ * removes those another device removed from the account: only a server the
+ * account was known to have, and only while no server change waits to be
+ * sent or happened during the read.
  */
 export async function removeServersGoneFromAccount(): Promise<void> {
 	const accountId = await syncedAccount();
@@ -144,6 +182,7 @@ export async function removeServersGoneFromAccount(): Promise<void> {
 		return;
 	}
 	if (!local.length || (await serverTaskQueued())) return;
+	const before = changes;
 	let list: SavedServer[];
 	try {
 		list = await integrationsApi.list();
@@ -152,18 +191,23 @@ export async function removeServersGoneFromAccount(): Promise<void> {
 		return;
 	}
 	// A change made while the list was read is the newer one.
-	if ((await syncedAccount()) !== accountId || (await serverTaskQueued())) return;
+	if (changes !== before || (await syncedAccount()) !== accountId || (await serverTaskQueued()))
+		return;
 	cache = { accountId, list };
+	const known = onAccount();
+	setOnAccount(list.map((s) => s.hostId.toLowerCase()));
 	const kept = new Set(list.map((s) => `${s.providerName} ${s.hostId.toLowerCase()}`));
-	for (const c of local)
-		if (!kept.has(`${c.kind} ${hostIdFor(c).toLowerCase()}`)) await removeServerGoneFromAccount(c);
+	for (const c of local) {
+		const id = hostIdFor(c).toLowerCase();
+		if (known.has(id) && !kept.has(`${c.kind} ${id}`)) await removeServerGoneFromAccount(c);
+	}
 }
 
 // ---------- restoring on another device ----------
 
 /** The account's saved servers, as last fetched, and whose account they are. */
 let cache: { accountId: string; list: SavedServer[] } | null = null;
-let fetching: Promise<SavedServer[]> | null = null;
+let fetching: { accountId: string; list: Promise<SavedServer[]> } | null = null;
 
 function remember(s: SavedServer) {
 	if (!cache) return;
@@ -182,18 +226,26 @@ function forget(hostId: string) {
  * the feature) is "none saved".
  */
 async function fetchSaved(accountId: string): Promise<SavedServer[]> {
-	fetching ??= integrationsApi
-		.list()
-		.catch((err) => {
-			if (err instanceof ApiError && err.status === 404) return [] as SavedServer[];
-			throw err;
-		})
-		.then((list) => {
-			cache = { accountId, list };
-			return list;
-		})
-		.finally(() => (fetching = null));
-	return fetching;
+	if (fetching?.accountId !== accountId) {
+		const run = {
+			accountId,
+			list: integrationsApi
+				.list()
+				.catch((err) => {
+					if (err instanceof ApiError && err.status === 404) return [] as SavedServer[];
+					throw err;
+				})
+				.then((list) => {
+					cache = { accountId, list };
+					return list;
+				})
+				.finally(() => {
+					if (fetching === run) fetching = null;
+				})
+		};
+		fetching = run;
+	}
+	return fetching.list;
 }
 
 /** After sign-in: have the saved servers at hand for the first streamed book. */

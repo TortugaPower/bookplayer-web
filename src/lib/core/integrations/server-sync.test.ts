@@ -361,7 +361,7 @@ describe('saved servers to sign in to on this device', () => {
 });
 
 describe('restoring a streamed book’s server on a new device', () => {
-	it('connects with the saved details and keeps the book’s hostId', async () => {
+	it('connects with the saved details under the book’s hostId', async () => {
 		answer = () => ({
 			status: 200,
 			body: {
@@ -384,45 +384,17 @@ describe('restoring a streamed book’s server on a new device', () => {
 		const saved = await sync.savedServerFor(book.hostId, book.providerName);
 		expect(saved).toMatchObject({ url: 'https://jf.example.com', username: 'reader' });
 
-		// The form signs in with only the password.
+		// The form signs in with only the password; the server reports its own id.
 		await servers.saveServer({
 			kind: 'jellyfin',
 			url: saved!.url + '/',
 			name: 'Home',
 			login: { token: 't', userId: 'u1', username: 'reader', name: 'reader', stableId: null },
-			probeStableId: null,
-			headers: saved!.headers,
-			hostId: saved!.hostId
+			probeStableId: 'jf-123',
+			headers: saved!.headers
 		});
 		const found = await servers.serverForResource(book as never);
 		expect(servers.hostIdFor(found!)).toBe('jf-123');
-	});
-
-	it('keeps the book’s hostId over the id the server reports', async () => {
-		const c = await servers.saveServer({
-			kind: 'jellyfin',
-			url: 'https://jf.example.com/',
-			name: 'Home',
-			login: { token: 't', userId: 'u1', username: 'reader', name: 'reader', stableId: 'own-id' },
-			probeStableId: 'own-id',
-			headers: {},
-			hostId: 'jf-123'
-		});
-		expect(servers.hostIdFor(c)).toBe('jf-123');
-	});
-
-	it('keeps an address hostId as the address', async () => {
-		const c = await servers.saveServer({
-			kind: 'jellyfin',
-			url: 'https://jf.example.com:8443/',
-			name: 'Home',
-			login: { token: 't', userId: 'u1', username: 'reader', name: 'reader', stableId: 'own-id' },
-			probeStableId: null,
-			headers: {},
-			hostId: 'https://jf.example.com:8443'
-		});
-		expect(c.server?.stableId).toBeNull();
-		expect(servers.hostIdFor(c)).toBe('https://jf.example.com:8443');
 	});
 });
 
@@ -440,8 +412,7 @@ describe('an Audiobookshelf server’s hostId', () => {
 				stableId: 'server-settings'
 			},
 			probeStableId: null,
-			headers: {},
-			hostId: 'server-settings'
+			headers: {}
 		});
 		expect(c.server?.stableId).toBeNull();
 		expect(servers.hostIdFor(c)).toBe('https://abs.example.com:8443');
@@ -487,10 +458,12 @@ describe('servers another device removed from the account', () => {
 					}
 				: { status: 200, body: {} });
 
-	/** Signed in, with this device's servers already sent. */
-	async function sent() {
+	/** Signed in, this device's servers sent, and these seen on the account since. */
+	async function sent(...hostIds: string[]) {
 		await sync.removeServersGoneFromAccount();
 		queued.length = 0;
+		onAccount(...hostIds);
+		await sync.removeServersGoneFromAccount();
 		requests.length = 0;
 	}
 
@@ -506,7 +479,7 @@ describe('servers another device removed from the account', () => {
 	it('removes one no longer on the account, without sending anything', async () => {
 		server();
 		server({ id: 'c2' }, { stableId: 'abs-456', url: 'https://other.example.com/' });
-		await sent();
+		await sent('jf-123', 'abs-456');
 		onAccount('JF-123');
 		await sync.removeServersGoneFromAccount();
 		expect([...rows.keys()]).toEqual(['c1']);
@@ -516,9 +489,33 @@ describe('servers another device removed from the account', () => {
 		).toEqual(['GET']);
 	});
 
+	it('never removes a server the account never got (refused, or its task dismissed)', async () => {
+		server();
+		await sent('jf-123');
+		server({ id: 'c2' }, { stableId: 'jf-456', url: 'https://other.example.com/' });
+		answer = () => ({ status: 422, body: { message: 'bad url', error: 'invalid_request' } });
+		await sync.runIntegrationTask(task('jf-456'));
+		onAccount('jf-123');
+		await sync.removeServersGoneFromAccount();
+		expect([...rows.keys()].sort()).toEqual(['c1', 'c2']);
+	});
+
+	it('removes nothing when a server changes while the list is read', async () => {
+		server();
+		await sent('jf-123');
+		onAccount();
+		const read = answer;
+		answer = (method) => {
+			void sync.queueServerSync('jf-999');
+			return read(method);
+		};
+		await sync.removeServersGoneFromAccount();
+		expect(rows.size).toBe(1);
+	});
+
 	it('removes nothing while a server change waits to be sent', async () => {
 		server();
-		await sent();
+		await sent('jf-123');
 		await sync.queueServerSync('jf-123');
 		onAccount();
 		await sync.removeServersGoneFromAccount();
@@ -528,7 +525,7 @@ describe('servers another device removed from the account', () => {
 
 	it('removes nothing when the list can’t be read, or the API lacks the route', async () => {
 		server();
-		await sent();
+		await sent('jf-123');
 		for (const status of [500, 404]) {
 			answer = () => ({ status });
 			await sync.removeServersGoneFromAccount();
@@ -538,7 +535,7 @@ describe('servers another device removed from the account', () => {
 
 	it('sends the servers again once the API has the route, before comparing', async () => {
 		server();
-		await sent();
+		await sent('jf-123');
 		answer = () => ({ status: 404 });
 		await sync.runIntegrationTask(task('jf-123'));
 		// The route ships: its first list is empty.
@@ -550,7 +547,7 @@ describe('servers another device removed from the account', () => {
 
 	it('sends the servers again after signing out, before comparing', async () => {
 		server();
-		await sent();
+		await sent('jf-123');
 		sync.forgetServersSent();
 		onAccount();
 		await sync.removeServersGoneFromAccount();
