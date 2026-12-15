@@ -202,6 +202,20 @@ describe('saving a server to the account', () => {
 		await sync.queueServerSync('jf-123');
 		expect(queued).toEqual([]);
 	});
+	it('signed in again at a new address, sends that one and deletes nothing', async () => {
+		server({ kind: 'audiobookshelf' }, { url: 'https://abs.example.com/', stableId: null });
+		await servers.saveServer({
+			kind: 'audiobookshelf',
+			url: 'https://abs.tailnet.example.com/',
+			name: 'Home',
+			login: { token: 't', userId: 'u1', username: 'reader', name: 'reader', stableId: null },
+			probeStableId: null,
+			headers: {},
+			replacingId: 'c1'
+		});
+		await vi.waitFor(() => expect(queued).toHaveLength(1));
+		expect(queued[0].taskID).toBe('integration:https://abs.tailnet.example.com');
+	});
 });
 
 describe('failures', () => {
@@ -543,6 +557,16 @@ describe('servers another device removed from the account', () => {
 		await sync.removeServersGoneFromAccount();
 		expect(rows.size).toBe(1);
 		expect(queued.map((q) => q.taskID)).toEqual(['integration:jf-123']);
+	});
+
+	it('sends nothing more while the API still lacks the route', async () => {
+		server();
+		await sent('jf-123');
+		answer = () => ({ status: 404 });
+		await sync.runIntegrationTask(task('jf-123'));
+		queued.length = 0;
+		await sync.removeServersGoneFromAccount();
+		expect(queued).toEqual([]);
 	});
 
 	it('sends the servers again after signing out, before comparing', async () => {

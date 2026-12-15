@@ -91,6 +91,7 @@ export async function runIntegrationTask(task: SyncTask): Promise<void> {
 		// remove every server here.
 		if (err instanceof ApiError && err.status === 404) {
 			forgetServersSent();
+			routeMissing = true;
 			return;
 		}
 		throw err;
@@ -149,6 +150,9 @@ function markOnAccount(hostId: string): void {
 /** Bumped by every server change, so a comparison made across one is dropped. */
 let changes = 0;
 
+/** A PUT got 404 this session: nothing is sent again until the route answers. */
+let routeMissing = false;
+
 /** On sign-out or a lapse: servers saved from now on are sent again before any comparison. */
 export function forgetServersSent(): void {
 	markSent(null);
@@ -176,6 +180,14 @@ export async function removeServersGoneFromAccount(): Promise<void> {
 		return;
 	}
 	const local = await listServers();
+	if (sentFor() !== accountId && routeMissing) {
+		try {
+			await integrationsApi.list();
+			routeMissing = false;
+		} catch {
+			return;
+		}
+	}
 	if (sentFor() !== accountId) {
 		for (const h of new Set(local.map(hostIdFor))) await queueServerSync(h);
 		markSent(accountId);
@@ -319,4 +331,5 @@ export async function savedServersNotHere(fresh = false): Promise<SavedServer[]>
 export function resetSavedServersCache(): void {
 	cache = null;
 	fetching = null;
+	routeMissing = false;
 }

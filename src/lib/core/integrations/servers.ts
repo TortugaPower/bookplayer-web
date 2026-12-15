@@ -163,8 +163,10 @@ export async function saveServer(input: {
 	}
 	await store.put('connections', row);
 	notifyConnections();
-	// A changed address or id moves it to another hostId: the old one is updated too.
-	syncToAccount(hostIdFor(row), ...(existing ? [hostIdFor(existing)] : []));
+	// Only this hostId: signed in again at another address (an Audiobookshelf
+	// server's hostId), the old one stays on the account for devices still
+	// using it. Only removing a server deletes its account copy.
+	syncToAccount(hostIdFor(row));
 	return row;
 }
 
