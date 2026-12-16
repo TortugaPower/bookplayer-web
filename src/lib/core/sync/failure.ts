@@ -9,7 +9,7 @@ import type { JobType, SyncTask } from '../types';
 import { ACCOUNTLESS_QUEUES, type FailureAction } from './outbox';
 
 /** The server's answers about the account rather than the task. */
-const ACCOUNT_CODES = new Set(['not_subscribed', 'tier_required']);
+export const ACCOUNT_CODES = new Set(['not_subscribed', 'tier_required']);
 
 /**
  * Jobs nothing later depends on park alone; every other account job changes

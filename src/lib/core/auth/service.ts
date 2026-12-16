@@ -19,6 +19,19 @@ import { resetPurchases } from '../billing/revenuecat';
 import { clearOutbox, clearQueues, wakeQueues } from '../sync/outbox';
 import { cancelUploads } from '../sync/multipart';
 import { requestIdentifiersSync, requestPreferences } from '../sync/engine';
+import {
+	forgetConfirmedServers,
+	forgetServersSent as forgetSent
+} from '../integrations/servers-sent';
+
+/**
+ * This device's media servers are sent again at the next refresh. On sign-out
+ * the servers the account was seen to list are forgotten too.
+ */
+function forgetServersSent(signedOut = false): void {
+	forgetSent();
+	if (signedOut) forgetConfirmedServers();
+}
 
 /**
  * A plan change: drop what the new plan doesn't cover, as iOS does when sync
@@ -29,6 +42,7 @@ async function applyTierChange(tier: Tier): Promise<void> {
 	if (!can.cloudSync(tier)) {
 		cancelUploads();
 		await clearOutbox();
+		forgetServersSent();
 	} else if (!can.upload(tier)) {
 		cancelUploads();
 		await clearQueues(['file']);
@@ -64,6 +78,11 @@ async function finishLogin(
 	if (tier === Tier.LITE || tier === Tier.PRO) {
 		void requestIdentifiersSync();
 		void requestPreferences({ force: true });
+		// The account's media servers, at hand for the first streamed book (imported
+		// late: media-server code has no place in sign-in otherwise).
+		void import('../integrations/server-sync')
+			.then((s) => s.prefetchSavedServers())
+			.catch((err) => console.warn('Could not fetch the saved media servers', err));
 	}
 	return account;
 }
@@ -149,6 +168,7 @@ export const auth = {
 		clearToken();
 		await clearAccount();
 		await clearOutbox();
+		forgetServersSent(true);
 		// Signing out must finish even if the SDK can't be closed.
 		await resetPurchases().catch((err) => console.warn('RevenueCat reset failed', err));
 		notify(null);

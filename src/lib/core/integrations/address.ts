@@ -86,6 +86,19 @@ export function canonicalServerKey(url: string): string {
 }
 
 /**
+ * The address sent to the account: the connection's URL without user,
+ * password, query or fragment, and no trailing slash. Its case is kept.
+ */
+export function savedServerUrl(url: string): string {
+	try {
+		const u = new URL(url.trim());
+		return `${u.origin}${u.pathname.replace(/\/+$/, '')}`;
+	} catch {
+		return url.trim().replace(/\/+$/, '');
+	}
+}
+
+/**
  * True when this page is https and the server plain http. Safari blocks those
  * requests outright, localhost included, before anything is sent ("Load
  * failed", nothing in the network log); Chrome only exempts loopback.

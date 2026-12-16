@@ -349,7 +349,13 @@ async function handleTask(task: SyncTask): Promise<void> {
 	switch (task.jobType) {
 		case 'fetch_contents': {
 			const relativePath = String(task.payload.relativePath ?? '');
-			return await fetchContents(relativePath, task.payload.allowDelete !== false);
+			await fetchContents(relativePath, task.payload.allowDelete !== false);
+			// The account's media servers are the truth too: drop those removed elsewhere.
+			if (!relativePath)
+				void import('../integrations/server-sync')
+					.then((s) => s.removeServersGoneFromAccount())
+					.catch((err) => console.warn('Could not check the saved media servers', err));
+			return;
 		}
 		case 'sync_identifiers':
 			return syncIdentifiers();
@@ -422,6 +428,8 @@ async function handleTask(task: SyncTask): Promise<void> {
 			return (await import('../integrations/hardcover-sync')).runHardcoverTask(task);
 		case 'external_update':
 			return (await import('../integrations/media-sync')).runServerTask(task);
+		case 'sync_integration':
+			return (await import('../integrations/server-sync')).runIntegrationTask(task);
 	}
 }
 

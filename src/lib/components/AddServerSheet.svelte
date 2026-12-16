@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import Sheet from './Sheet.svelte';
 	import Icon from './Icon.svelte';
 	import ServerIcon from './ServerIcon.svelte';
@@ -20,6 +21,7 @@
 		type ServerProbe
 	} from '$lib/core/integrations/media-servers';
 	import { saveServer, serverHeaders } from '$lib/core/integrations/servers';
+	import type { SavedServer } from '$lib/core/api/integrations';
 	import type { Connection } from '$lib/core/integrations/connections';
 	import { m } from '$lib/paraglide/messages';
 	import { isTauri } from '$lib/core/platform';
@@ -28,19 +30,31 @@
 		open = $bindable(false),
 		kind: initialKind = 'jellyfin',
 		reauth = null,
+		restoreServer = null,
+		onsigningin,
 		onsaved
 	}: {
 		open?: boolean;
 		kind?: ServerKind;
 		/** Sign in again to this server, prefilled. */
 		reauth?: Connection | null;
+		/**
+		 * A server saved on the account that isn't on this device: filled in from
+		 * it, asking only for the password (and its headers' values).
+		 */
+		restoreServer?: SavedServer | null;
+		/** Inside the click that starts signing in (password or Quick Connect). */
+		onsigningin?: () => void;
 		onsaved?: (c: Connection) => void;
 	} = $props();
+
+	// Per instance: the player mounts one beside the page's own.
+	const uid = $props.id();
 
 	// The desktop app sends requests natively: CORS and mixed content don't apply.
 	const desktop = isTauri();
 
-	type Step = 'address' | 'signin' | 'quick' | 'unreachable';
+	type Step = 'address' | 'headers' | 'signin' | 'quick' | 'unreachable';
 	const QC_INTERVAL_MS = 5000;
 	const QC_MAX_POLLS = 200;
 
@@ -63,10 +77,19 @@
 	let qcRun = 0;
 	let mixedContent = $state(false);
 	let unreachableDetail = $state('');
+	/** The account's saved server this form was filled in from. */
+	let restored = $state<SavedServer | null>(null);
+	/** Looking up and reaching the saved server: the form waits instead of flashing the address step. */
+	let restoring = $state<string | null>(null);
+	/** The saved server's headers that came without a value: the account never keeps them. */
+	let askHeaders = $state<Set<string>>(new Set());
+	/** Each opening, so a late saved-server lookup can't fill a form opened since. */
+	let opening = 0;
 
 	$effect(() => {
 		if (!open) {
 			qcRun++;
+			opening++;
 			return;
 		}
 		step = 'address';
@@ -75,7 +98,10 @@
 		busy = false;
 		password = '';
 		qcCode = null;
+		restoring = null;
+		askHeaders = new Set();
 		if (reauth?.server) {
+			restored = null;
 			kind = reauth.kind as ServerKind;
 			const f = fieldsFromUrl(reauth.server.url);
 			scheme = f.scheme;
@@ -97,8 +123,43 @@
 			username = '';
 			headers = [];
 			headersOpen = false;
+			restored = null;
+			// Untracked: what connecting reads mustn't reopen the sheet.
+			const saved = restoreServer;
+			if (saved) untrack(() => void restore(saved));
 		}
 	});
+
+	/** Fill in the account's saved server and go on to sign-in. */
+	async function restore(saved: SavedServer) {
+		const run = ++opening;
+		restored = saved;
+		restoring = fieldsFromUrl(saved.url).host;
+		const f = fieldsFromUrl(saved.url);
+		scheme = f.scheme;
+		host = f.host;
+		port = f.port || (saved.port ? String(saved.port) : '');
+		username = saved.username ?? '';
+		headers = Object.entries(saved.headers).map(([n, v]) => ({ name: n, value: v }));
+		headersOpen = headers.length > 0;
+		askHeaders = new Set(headers.filter((h) => !h.value).map((h) => h.name));
+		// The server can't be reached without its headers' values: they're asked
+		// for first, along with the password, as on iOS.
+		if (askHeaders.size) {
+			restoring = null;
+			step = 'headers';
+			return;
+		}
+		await connect();
+		if (run === opening) restoring = null;
+	}
+
+	/** Connect with the header values just typed, then sign in when the password is in. */
+	async function connectWithHeaders() {
+		onsigningin?.();
+		await connect();
+		if (step === 'signin' && probe?.password && username.trim() && password) await signIn();
+	}
 
 	const headerMap = $derived(
 		Object.fromEntries(
@@ -114,7 +175,7 @@
 				? desktop
 					? m.server_unreachable_title_desktop()
 					: m.server_unreachable_title()
-				: reauth
+				: reauth || restoring !== null || restored
 					? m.server_sign_in_again()
 					: m.server_add_title()
 	);
@@ -134,7 +195,7 @@
 		try {
 			return await clientFor(kind).probe(auth());
 		} catch (err) {
-			if (reauth || !(err instanceof ServerHttpError) || err.status !== 404) throw err;
+			if (reauth || restored || !(err instanceof ServerHttpError) || err.status !== 404) throw err;
 			const other: ServerKind = kind === 'jellyfin' ? 'audiobookshelf' : 'jellyfin';
 			try {
 				const found = await clientFor(other).probe(auth());
@@ -178,13 +239,15 @@
 			login,
 			probeStableId: probe?.stableId ?? null,
 			headers: headerMap,
-			replacingId: reauth?.id
+			replacingId: reauth?.id,
+			restored
 		});
 		open = false;
 		onsaved?.(saved);
 	}
 
 	async function signIn() {
+		onsigningin?.();
 		error = null;
 		busy = true;
 		try {
@@ -204,6 +267,7 @@
 	const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 	async function quickConnect() {
+		onsigningin?.();
 		const run = ++qcRun;
 		step = 'quick';
 		error = null;
@@ -244,11 +308,22 @@
 		if (qcCode) await navigator.clipboard?.writeText(qcCode).catch(() => undefined);
 	}
 
+	// On reaching sign-in, focus the first field still to fill: the password
+	// when the username is already in (restored from the account, or signing
+	// in again). Read once, so typing a username doesn't move the focus.
+	const focusWhen = (want: (filled: boolean) => boolean) => (el: HTMLInputElement) => {
+		if (want(untrack(() => !!username.trim()))) el.focus();
+	};
+
 	const webOrigin = typeof location !== 'undefined' ? location.origin : '';
 </script>
 
 <Sheet bind:open {title} onclose={() => qcRun++}>
-	{#if step === 'address'}
+	{#if restoring !== null}
+		<p class="hint restoring" role="status">
+			{restoring ? m.server_restoring({ host: restoring }) : m.hardcover_checking()}
+		</p>
+	{:else if step === 'address'}
 		<form
 			class="form"
 			onsubmit={(e) => {
@@ -256,7 +331,7 @@
 				void connect();
 			}}
 		>
-			{#if !reauth}
+			{#if !reauth && !restored}
 				<div class="types" role="radiogroup" aria-label={m.server_type()}>
 					{#each ['jellyfin', 'audiobookshelf'] as const as k (k)}
 						<button
@@ -275,14 +350,14 @@
 			{/if}
 
 			<div class="field">
-				<label for="server-host">{m.server_address()}</label>
+				<label for="{uid}-host">{m.server_address()}</label>
 				<div class="address">
 					<select bind:value={scheme} aria-label={m.server_connection_type()}>
 						<option value="https">https://</option>
 						<option value="http">http://</option>
 					</select>
 					<input
-						id="server-host"
+						id="{uid}-host"
 						bind:value={host}
 						onblur={onHostBlur}
 						autocomplete="url"
@@ -359,6 +434,70 @@
 				>
 			</div>
 		</form>
+	{:else if step === 'headers'}
+		<form
+			class="form"
+			onsubmit={(e) => {
+				e.preventDefault();
+				void connectWithHeaders();
+			}}
+		>
+			<div class="found">
+				<ServerIcon {kind} size={40} />
+				<span class="stack grow">
+					<strong>{host}</strong>
+					<span class="hint"
+						>{builtUrl} · {kind === 'jellyfin'
+							? m.server_jellyfin()
+							: m.server_audiobookshelf()}</span
+					>
+				</span>
+			</div>
+
+			<div class="field">
+				<span class="label">{m.server_headers()}</span>
+				{#each headers as h, i (i)}
+					{#if askHeaders.has(h.name)}
+						<label class="hint" for="{uid}-header-{i}">{h.name}</label>
+						<input
+							id="{uid}-header-{i}"
+							type="password"
+							bind:value={h.value}
+							placeholder={m.server_header_value()}
+							autocapitalize="off"
+							spellcheck="false"
+							{@attach (el) => {
+								if (untrack(() => headers.findIndex((x) => askHeaders.has(x.name))) === i)
+									el.focus();
+							}}
+						/>
+					{/if}
+				{/each}
+				<p class="hint">{m.server_saved_headers_hint()}</p>
+			</div>
+
+			<div class="field">
+				<label for="{uid}-user">{m.server_username()}</label>
+				<input id="{uid}-user" bind:value={username} autocomplete="username" autocapitalize="off" />
+			</div>
+			<div class="field">
+				<label for="{uid}-pass">{m.server_password()}</label>
+				<input
+					id="{uid}-pass"
+					type="password"
+					bind:value={password}
+					autocomplete="current-password"
+				/>
+			</div>
+
+			{#if error}<p class="error" role="alert">{error}</p>{/if}
+			<button
+				type="submit"
+				class="btn primary wide"
+				disabled={busy || headers.some((h) => askHeaders.has(h.name) && !h.value.trim())}
+				>{busy ? m.hardcover_checking() : m.server_sign_in()}</button
+			>
+		</form>
 	{:else if step === 'signin' && probe}
 		<form
 			class="form"
@@ -382,28 +521,32 @@
 				>
 			</div>
 
+			{#if restored}<p class="hint">{m.server_restored_hint()}</p>{/if}
+
 			<div class="field">
-				<label for="server-name">{m.server_name_label()}</label>
-				<input id="server-name" bind:value={name} />
+				<label for="{uid}-name">{m.server_name_label()}</label>
+				<input id="{uid}-name" bind:value={name} />
 			</div>
 
 			{#if probe.password}
 				<div class="field">
-					<label for="server-user">{m.server_username()}</label>
+					<label for="{uid}-user">{m.server_username()}</label>
 					<input
-						id="server-user"
+						id="{uid}-user"
 						bind:value={username}
 						autocomplete="username"
 						autocapitalize="off"
+						{@attach focusWhen((filled) => !filled)}
 					/>
 				</div>
 				<div class="field">
-					<label for="server-pass">{m.server_password()}</label>
+					<label for="{uid}-pass">{m.server_password()}</label>
 					<input
-						id="server-pass"
+						id="{uid}-pass"
 						type="password"
 						bind:value={password}
 						autocomplete="current-password"
+						{@attach focusWhen((filled) => filled)}
 					/>
 				</div>
 				{#if error}<p class="error" role="alert">{error}</p>{/if}
@@ -561,6 +704,9 @@
 		flex: 0 0 76px;
 		width: 76px;
 		text-align: center;
+	}
+	.restoring {
+		margin: 8px 0 16px;
 	}
 	.hint {
 		color: var(--fg-muted);

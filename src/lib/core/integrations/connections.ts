@@ -40,6 +40,12 @@ export interface Connection {
 }
 
 export interface ServerInfo {
+	/**
+	 * The server's uuid on the account: lowercase v4, made on first connect.
+	 * Every connection under one hostId shares it. Rows saved before uuids get
+	 * one when loaded (`listServers`).
+	 */
+	uuid?: string | null;
 	/** Base URL with a trailing slash. */
 	url: string;
 	username: string | null;

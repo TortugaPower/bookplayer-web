@@ -113,7 +113,9 @@ export type JobType =
 	| 'delete_external_resource'
 	| 'hardcover_auto_match'
 	| 'hardcover_update_status'
-	| 'external_update';
+	| 'external_update'
+	/** Send a media server's details (never its password) to the account, or remove them. */
+	| 'sync_integration';
 
 /** `hardcover` and `servers` run without a BookPlayer account, like on Android. */
 export type QueueKey = 'sync' | 'file' | 'preferences' | 'hardcover' | 'servers';

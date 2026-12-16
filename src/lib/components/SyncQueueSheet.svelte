@@ -48,7 +48,8 @@
 		delete_external_resource: m.job_delete_external_resource,
 		hardcover_auto_match: m.job_hardcover_auto_match,
 		hardcover_update_status: m.job_hardcover_update_status,
-		external_update: m.job_external_update
+		external_update: m.job_external_update,
+		sync_integration: m.job_sync_integration
 	};
 	const queueLabel: Record<QueueKey, () => string> = {
 		sync: m.queue_name_sync,

@@ -9,6 +9,9 @@
  *   any device with that server can play a streamed book.
  * - Removing a server leaves its streamed books; they play again once a
  *   matching server is added.
+ * - Saving or removing one also updates the account's copy, without the
+ *   password (server-sync.ts). One removed from the account on another
+ *   device is removed here too.
  */
 import { getStore } from '../db';
 import { uuid } from '../id';
@@ -38,12 +41,68 @@ export function isServerKind(kind: string): kind is ServerKind {
 }
 
 export async function listServers(kind?: ServerKind): Promise<Connection[]> {
-	const all = kind ? await listConnections(kind) : await listConnections();
-	return all.filter((c) => isServerKind(c.kind) && c.server);
+	const read = async () =>
+		(kind ? await listConnections(kind) : await listConnections()).filter(
+			(c) => isServerKind(c.kind) && c.server
+		);
+	const servers = await read();
+	if (!servers.some((c) => !c.server!.uuid)) return servers;
+	// One migration at a time: readers at the same moment share its uuids.
+	migrating ??= giveUuids().finally(() => (migrating = null));
+	await migrating;
+	return read();
 }
 
+let migrating: Promise<void> | null = null;
+
+const hostKey = (c: Connection) => `${c.kind}|${hostIdFor(c).toLowerCase()}`;
+
+/**
+ * Once, for rows saved before uuids: one per host, shared by every account
+ * on it, saved right away so it never changes.
+ */
+async function giveUuids(): Promise<void> {
+	const servers = (await listConnections()).filter((c) => isServerKind(c.kind) && c.server);
+	const missing = servers.filter((c) => !c.server!.uuid);
+	if (!missing.length) return;
+	const byHost = new Map<string, string>();
+	for (const c of servers) if (c.server!.uuid) byHost.set(hostKey(c), c.server!.uuid);
+	const store = await getStore();
+	for (const c of missing) {
+		const id = byHost.get(hostKey(c)) ?? uuid().toLowerCase();
+		byHost.set(hostKey(c), id);
+		c.server = { ...c.server!, uuid: id };
+		await store.put('connections', c);
+	}
+}
+
+/**
+ * Give every connection under this host the account's uuid for it. Nothing is
+ * sent: the account already has it.
+ */
+export async function setServerUuid(kind: string, hostId: string, id: string): Promise<void> {
+	const host = hostId.toLowerCase();
+	const store = await getStore();
+	for (const c of await listServers())
+		if (c.kind === kind && hostIdFor(c).toLowerCase() === host && c.server!.uuid !== id)
+			await store.put('connections', { ...c, server: { ...c.server!, uuid: id } });
+}
+
+/**
+ * One definition on every app: Jellyfin's own server id (the same over LAN
+ * and Tailscale), Audiobookshelf's cleaned-up address (it has no server id;
+ * rows saved before this may carry its constant "server-settings").
+ */
 export function hostIdFor(c: Connection): string {
-	return c.server?.stableId || canonicalServerKey(c.server?.url ?? '');
+	const key = canonicalServerKey(c.server?.url ?? '');
+	return c.kind === 'audiobookshelf' ? key : c.server?.stableId || key;
+}
+
+/** Send these servers' current state to the account (imported late: server-sync imports this file). */
+function syncToAccount(c: Connection) {
+	void import('./server-sync')
+		.then((s) => s.queueServerSync(hostIdFor(c), c.kind))
+		.catch((err) => console.warn('Could not queue the server for the account', err));
 }
 
 export async function serverHeaders(c: Connection): Promise<Record<string, string>> {
@@ -65,13 +124,22 @@ export async function serverAuth(c: Connection): Promise<ServerAuth> {
 	};
 }
 
+/**
+ * What v0.2.11 and earlier wrote as an Audiobookshelf book's hostId: the
+ * server-settings object's id, the same on every Audiobookshelf server.
+ */
+const LEGACY_ABS_HOST_ID = 'server-settings';
+
 /** The saved server a streamed book points at: stable id first, then the canonical URL. */
 export async function serverForResource(r: ExternalResource): Promise<Connection | null> {
 	if (!r.hostId || !isServerKind(r.providerName)) return null;
 	const candidates = await listServers(r.providerName);
+	// It names no server: the first one, as those versions matched it.
+	if (r.providerName === 'audiobookshelf' && r.hostId === LEGACY_ABS_HOST_ID)
+		return candidates[0] ?? null;
 	const host = r.hostId.toLowerCase();
 	return (
-		candidates.find((c) => c.server?.stableId?.toLowerCase() === host) ??
+		candidates.find((c) => hostIdFor(c).toLowerCase() === host) ??
 		candidates.find((c) => canonicalServerKey(c.server!.url) === r.hostId) ??
 		null
 	);
@@ -89,6 +157,8 @@ export async function saveServer(input: {
 	probeStableId: string | null;
 	headers: Record<string, string>;
 	replacingId?: string;
+	/** The account's entry this sign-in started from: its uuid, when the hostId matches. */
+	restored?: { uuid: string | null; hostId: string } | null;
 }): Promise<Connection> {
 	const store = await getStore();
 	const key = canonicalServerKey(input.url);
@@ -115,7 +185,12 @@ export async function saveServer(input: {
 		server: {
 			url: input.url,
 			username: input.login.username || null,
-			stableId: input.login.stableId ?? input.probeStableId ?? existing?.server?.stableId ?? null,
+			// The server's own id, so every device (and the account) names it the
+			// same: a server restored from the account needs no id of its own.
+			stableId:
+				input.kind === 'audiobookshelf'
+					? null
+					: (input.login.stableId ?? input.probeStableId ?? existing?.server?.stableId ?? null),
 			selectedLibraryId: existing?.server?.selectedLibraryId ?? null,
 			headers,
 			expired: false
@@ -129,9 +204,36 @@ export async function saveServer(input: {
 				.logout(await serverAuth(existing))
 				.catch(() => undefined);
 	}
+	row.server!.uuid = serverUuid(row, existing, servers, input.restored);
 	await store.put('connections', row);
+	// Restored from the account: every connection under its host takes its uuid (iOS).
+	if (row.server!.uuid === input.restored?.uuid?.toLowerCase())
+		await setServerUuid(row.kind, hostIdFor(row), row.server!.uuid);
 	notifyConnections();
+	// Only this hostId: signed in again at another address (an Audiobookshelf
+	// server's hostId), the old one stays on the account for devices still
+	// using it. Only removing a server deletes its account copy.
+	syncToAccount(row);
 	return row;
+}
+
+/**
+ * The saved server's uuid: the account entry's when signing in from it, else
+ * the one already used for this host. Signed in again at another hostId, it's
+ * another entry on the account, so a new one.
+ */
+function serverUuid(
+	row: Connection,
+	existing: Connection | undefined,
+	servers: Connection[],
+	restored: { uuid: string | null; hostId: string } | null | undefined
+): string {
+	const key = hostKey(row);
+	if (restored?.uuid && `${row.kind}|${restored.hostId.toLowerCase()}` === key)
+		return restored.uuid.toLowerCase();
+	if (existing?.server?.uuid && hostKey(existing) === key) return existing.server.uuid;
+	const sibling = servers.find((c) => c.id !== existing?.id && hostKey(c) === key);
+	return sibling?.server?.uuid ?? uuid().toLowerCase();
 }
 
 export async function updateServer(
@@ -163,6 +265,17 @@ export async function removeServer(id: string): Promise<void> {
 			.logout(await serverAuth(c))
 			.catch(() => undefined);
 	await (await getStore()).delete('connections', id);
+	notifyConnections();
+	if (isServerKind(c.kind)) syncToAccount(c);
+}
+
+/**
+ * Remove a server another device removed from the account. Nothing is sent
+ * to the account (it's already gone there), and its token isn't revoked: a
+ * mistaken removal only costs the password.
+ */
+export async function removeServerGoneFromAccount(c: Connection): Promise<void> {
+	await (await getStore()).delete('connections', c.id);
 	notifyConnections();
 }
 
