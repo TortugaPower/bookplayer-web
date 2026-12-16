@@ -692,15 +692,50 @@ describe('the account is the truth', () => {
 		expect(rows.size).toBe(1);
 	});
 
-	it('checks nothing while anything waits in the sync queue', async () => {
+	it('checks past library tasks: only a server change or a paused account holds it', async () => {
 		server();
 		sent('jf-123');
 		queued.push({ jobType: 'update', payload: {}, taskID: 'update:x' });
+		onAccount('jf-123');
+		await refresh();
+		expect(apiCalls()).toEqual(['GET']);
+		requests.length = 0;
+		queued.length = 0;
+		queued.push({
+			jobType: 'update',
+			payload: {},
+			taskID: 'u',
+			pause: 'account',
+			queueKey: 'library'
+		} as never);
+		await refresh();
+		expect(requests).toEqual([]);
+	});
+
+	it('checks nothing while a server change waits to be sent', async () => {
+		server();
+		sent('jf-123');
+		queued.push({ jobType: 'sync_integration', payload: {}, taskID: 'integration:jf-9' });
 		onAccount();
 		await refresh();
 		await refresh();
 		expect(rows.size).toBe(1);
 		expect(requests).toEqual([]);
+	});
+
+	it('counts a host listed under another provider spelling, or with no url, as there', async () => {
+		server();
+		sent('jf-123');
+		for (const entry of [
+			{ hostId: 'JF-123', providerName: 'Jellyfin', url: 'https://jf.example.com' },
+			{ hostId: 'jf-123', providerName: 'jellyfin' }
+		]) {
+			answer = () => ({ status: 200, body: { integrations: [entry] } });
+			await refresh();
+			await refresh();
+		}
+		expect(rows.size).toBe(1);
+		expect(confirmed()).toEqual(['jf-123']);
 	});
 
 	it('takes a 200 that isn’t a list for a failed read', async () => {
@@ -718,7 +753,7 @@ describe('the account is the truth', () => {
 	it('checks past a parked task, and right after the queue empties', async () => {
 		server();
 		sent('jf-123');
-		queued.push({ jobType: 'update', payload: {}, taskID: 'update:x' });
+		queued.push({ jobType: 'sync_integration', payload: {}, taskID: 'integration:jf-9' });
 		onAccount('jf-123');
 		await sync.removeServersGoneFromAccount(clock);
 		expect(requests).toEqual([]);

@@ -32,13 +32,18 @@ interface SavedServerWire {
 	updatedAt?: string | null;
 }
 
+/**
+ * Any entry with a hostId: the account keys servers by it, so one with no url
+ * or provider is still there (never taken for removed). Only complete ones
+ * are offered for sign-in.
+ */
 function decode(w: SavedServerWire): SavedServer | null {
-	if (!w.hostId || !w.providerName || !w.url) return null;
+	if (!w.hostId) return null;
 	return {
 		uuid: w.uuid ? w.uuid.toLowerCase() : null,
 		hostId: w.hostId,
-		providerName: w.providerName,
-		url: w.url,
+		providerName: w.providerName ?? '',
+		url: w.url ?? '',
 		port: typeof w.port === 'number' ? w.port : null,
 		username: w.username ?? null,
 		headers: w.headers ?? {},

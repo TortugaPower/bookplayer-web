@@ -23,8 +23,7 @@ const PARKS_ALONE = new Set<JobType>([
 	'fetch_contents',
 	'sync_identifiers',
 	'fetch_preferences',
-	'upload_preference',
-	'sync_integration'
+	'upload_preference'
 ]);
 
 export function classifyFailure(err: unknown, task: SyncTask): FailureAction {

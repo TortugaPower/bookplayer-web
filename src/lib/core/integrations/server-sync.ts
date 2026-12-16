@@ -26,6 +26,7 @@ import { can } from '../auth/tier';
 import { ACCOUNT_CODES } from '../sync/failure';
 import { ACCOUNTLESS_QUEUES, enqueue, listTasks } from '../sync/outbox';
 import type { SyncTask } from '../types';
+import { confirmedHosts, forgetServersSent, markSent, sentFor, setConfirmed } from './servers-sent';
 import { canonicalServerKey, savedServerUrl } from './address';
 import type { Connection } from './connections';
 import { uuid } from '../id';
@@ -36,6 +37,8 @@ import {
 	serverHeaders,
 	setServerUuid
 } from './servers';
+
+export { forgetConfirmedServers, forgetServersSent } from './servers-sent';
 
 /**
  * What older builds saved as every Audiobookshelf server's hostId (its
@@ -102,7 +105,7 @@ export async function runIntegrationTask(task: SyncTask): Promise<void> {
 		if (err.status === 404 && typeof err.body === 'string') return;
 		// Uncoded answers retry; the account codes go through the account check.
 		if (!err.code || ACCOUNT_CODES.has(err.code)) throw err;
-		// Never succeeds as sent, and a parked task would hold up library sync.
+		// Never succeeds as sent: dropped, as on iOS.
 		console.warn(`The account refused the saved server ${hostId}: ${err.message}`);
 	}
 }
@@ -130,55 +133,6 @@ async function putServer(input: SavedServerInput, kind: string): Promise<SavedSe
 
 // ---------- the account is the truth ----------
 
-/** The account whose servers were all sent since sign-in (or since its plan came back). */
-const SENT_KEY = 'bookplayer.serversSent';
-
-function sentFor(): string | null {
-	try {
-		return localStorage.getItem(SENT_KEY);
-	} catch {
-		return null;
-	}
-}
-
-function markSent(accountId: string | null): void {
-	try {
-		if (accountId) localStorage.setItem(SENT_KEY, accountId);
-		else localStorage.removeItem(SENT_KEY);
-	} catch {
-		// Without storage the servers are sent again next time: harmless.
-	}
-}
-
-/**
- * The lowercased `hostId`s of this device's servers the account was seen to
- * list. Only these can be taken for removed elsewhere. Kept across a lapse
- * (one removed on another device meanwhile mustn't be sent back), cleared on
- * sign-out. Kept with its account: another account's list counts as empty
- * (one deleted, or dropped because its token couldn't be read).
- */
-const CONFIRMED_KEY = 'bookplayer.serversConfirmed';
-
-function confirmedHosts(accountId: string): Set<string> {
-	try {
-		const stored = JSON.parse(localStorage.getItem(CONFIRMED_KEY) ?? 'null') as {
-			accountId?: string;
-			hosts?: string[];
-		} | null;
-		return new Set(stored?.accountId === accountId ? (stored.hosts ?? []) : []);
-	} catch {
-		return new Set();
-	}
-}
-
-function setConfirmed(accountId: string, ids: Iterable<string>): void {
-	try {
-		localStorage.setItem(CONFIRMED_KEY, JSON.stringify({ accountId, hosts: [...new Set(ids)] }));
-	} catch {
-		// Without storage nothing is confirmed: nothing is removed.
-	}
-}
-
 /** Bumped by every server change, so a comparison made across one is dropped. */
 let changes = 0;
 
@@ -190,26 +144,16 @@ let missingOnce = new Set<string>();
 /** Hosts the check sent this launch: one the API refuses isn't sent on every check. */
 const sentByCheck = new Set<string>();
 
-/** On sign-out or a lapse: this device's servers are sent again at the next refresh. */
-export function forgetServersSent(): void {
-	markSent(null);
-}
-
-/** On sign-out only: the next account starts with nothing confirmed. */
-export function forgetConfirmedServers(): void {
-	try {
-		localStorage.removeItem(CONFIRMED_KEY);
-	} catch {
-		// Nothing stored to clear.
-	}
-}
-
-/** A library change waits to reach the account: what it lists may be behind. */
+/**
+ * A server change on its way to the account (what it lists may be behind), or
+ * the account's queues paused for its plan. Library tasks don't change the
+ * list, and a parked server task waits for the next launch, not this check.
+ */
 async function syncQueued(): Promise<boolean> {
-	// A parked task waits for the next launch (or Retry): it isn't on its way,
-	// and holding the check that long would leave removed servers here.
 	return (await listTasks()).some(
-		(t) => !ACCOUNTLESS_QUEUES.includes(t.queueKey) && t.status !== 'FAILED'
+		(t) =>
+			(t.jobType === 'sync_integration' && t.status !== 'FAILED') ||
+			(t.pause === 'account' && !ACCOUNTLESS_QUEUES.includes(t.queueKey))
 	);
 }
 
@@ -265,9 +209,10 @@ export async function removeServersGoneFromAccount(now = Date.now()): Promise<vo
 	cache = { accountId, list };
 
 	const confirmed = confirmedHosts(accountId);
-	const listed = new Set(list.map((s) => hostKey(s.providerName, s.hostId)));
+	// By hostId alone, as the account keys them: any entry under it, whatever its provider.
+	const listed = new Set(list.map((s) => s.hostId.toLowerCase()));
 	const lower = (h: Host) => h.hostId.toLowerCase();
-	const missing = local.filter((h) => !listed.has(hostKey(h.providerName, h.hostId)));
+	const missing = local.filter((h) => !listed.has(lower(h)));
 	const gone = missing.filter((h) => confirmed.has(lower(h)));
 	// Gone twice in a row: a removal, not a passing glitch in what the account answered.
 	const removed = gone.filter((h) => missingOnce.has(lower(h)));
@@ -309,6 +254,7 @@ function forget(hostId: string) {
 /** Entries that name a server this app can sign in to. */
 const offerable = (s: SavedServer) =>
 	(s.providerName === 'jellyfin' || s.providerName === 'audiobookshelf') &&
+	!!s.url &&
 	s.hostId.toLowerCase() !== NO_SERVER_HOST_ID;
 
 /**
