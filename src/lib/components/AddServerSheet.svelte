@@ -239,7 +239,8 @@
 			login,
 			probeStableId: probe?.stableId ?? null,
 			headers: headerMap,
-			replacingId: reauth?.id
+			replacingId: reauth?.id,
+			restored
 		});
 		open = false;
 		onsaved?.(saved);

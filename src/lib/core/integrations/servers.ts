@@ -42,7 +42,41 @@ export function isServerKind(kind: string): kind is ServerKind {
 
 export async function listServers(kind?: ServerKind): Promise<Connection[]> {
 	const all = kind ? await listConnections(kind) : await listConnections();
-	return all.filter((c) => isServerKind(c.kind) && c.server);
+	const servers = all.filter((c) => isServerKind(c.kind) && c.server);
+	await giveUuids(servers);
+	return servers;
+}
+
+const hostKey = (c: Connection) => `${c.kind}|${hostIdFor(c).toLowerCase()}`;
+
+/**
+ * Once, for rows saved before uuids: one per host, shared by every account
+ * on it, saved right away so it never changes.
+ */
+async function giveUuids(servers: Connection[]): Promise<void> {
+	const missing = servers.filter((c) => !c.server!.uuid);
+	if (!missing.length) return;
+	const byHost = new Map<string, string>();
+	for (const c of servers) if (c.server!.uuid) byHost.set(hostKey(c), c.server!.uuid);
+	const store = await getStore();
+	for (const c of missing) {
+		const id = byHost.get(hostKey(c)) ?? uuid().toLowerCase();
+		byHost.set(hostKey(c), id);
+		c.server = { ...c.server!, uuid: id };
+		await store.put('connections', c);
+	}
+}
+
+/**
+ * Give every connection under this host the account's uuid for it. Nothing is
+ * sent: the account already has it.
+ */
+export async function setServerUuid(kind: string, hostId: string, id: string): Promise<void> {
+	const host = hostId.toLowerCase();
+	const store = await getStore();
+	for (const c of await listServers())
+		if (c.kind === kind && hostIdFor(c).toLowerCase() === host && c.server!.uuid !== id)
+			await store.put('connections', { ...c, server: { ...c.server!, uuid: id } });
 }
 
 /**
@@ -114,6 +148,8 @@ export async function saveServer(input: {
 	probeStableId: string | null;
 	headers: Record<string, string>;
 	replacingId?: string;
+	/** The account's entry this sign-in started from: its uuid, when the hostId matches. */
+	restored?: { uuid: string | null; hostId: string } | null;
 }): Promise<Connection> {
 	const store = await getStore();
 	const key = canonicalServerKey(input.url);
@@ -159,6 +195,7 @@ export async function saveServer(input: {
 				.logout(await serverAuth(existing))
 				.catch(() => undefined);
 	}
+	row.server!.uuid = serverUuid(row, existing, servers, input.restored);
 	await store.put('connections', row);
 	notifyConnections();
 	// Only this hostId: signed in again at another address (an Audiobookshelf
@@ -166,6 +203,25 @@ export async function saveServer(input: {
 	// using it. Only removing a server deletes its account copy.
 	syncToAccount(row);
 	return row;
+}
+
+/**
+ * The saved server's uuid: the account entry's when signing in from it, else
+ * the one already used for this host. Signed in again at another hostId, it's
+ * another entry on the account, so a new one.
+ */
+function serverUuid(
+	row: Connection,
+	existing: Connection | undefined,
+	servers: Connection[],
+	restored: { uuid: string | null; hostId: string } | null | undefined
+): string {
+	const key = hostKey(row);
+	if (restored?.uuid && `${row.kind}|${restored.hostId.toLowerCase()}` === key)
+		return restored.uuid.toLowerCase();
+	if (existing?.server?.uuid && hostKey(existing) === key) return existing.server.uuid;
+	const sibling = servers.find((c) => c.id !== existing?.id && hostKey(c) === key);
+	return sibling?.server?.uuid ?? uuid().toLowerCase();
 }
 
 export async function updateServer(

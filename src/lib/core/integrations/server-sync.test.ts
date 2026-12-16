@@ -67,6 +67,9 @@ const servers = await import('./servers');
 const { classifyFailure } = await import('../sync/failure');
 const { ApiError } = await import('../api/client');
 
+const UUID = 'a0000000-0000-4000-8000-000000000001';
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
 function server(over: Partial<Connection> = {}, info: Partial<Connection['server']> = {}) {
 	const c: Connection = {
 		id: 'c1',
@@ -77,6 +80,7 @@ function server(over: Partial<Connection> = {}, info: Partial<Connection['server
 		createdAt: 1,
 		...over,
 		server: {
+			uuid: UUID,
 			url: 'https://jf.example.com/',
 			username: 'reader',
 			stableId: 'jf-123',
@@ -130,6 +134,7 @@ describe('saving a server to the account', () => {
 				method: 'PUT',
 				url: 'https://api.test/v1/user/integrations',
 				body: {
+					uuid: UUID,
 					hostId: 'jf-123',
 					providerName: 'jellyfin',
 					url: 'https://jf.example.com',
@@ -147,6 +152,7 @@ describe('saving a server to the account', () => {
 		server({}, { username: null, headers: null, stableId: 'jf-9' });
 		await sync.runIntegrationTask(task('jf-9'));
 		expect(requests[0].body).toEqual({
+			uuid: UUID,
 			hostId: 'jf-9',
 			providerName: 'jellyfin',
 			url: 'https://jf.example.com',
@@ -159,6 +165,7 @@ describe('saving a server to the account', () => {
 	it('sends the port when given separately', async () => {
 		answer = () => ({ status: 200, body: { integration: { hostId: 'h' } } });
 		await integrationsApi.put({
+			uuid: UUID,
 			hostId: 'h',
 			providerName: 'jellyfin',
 			url: 'https://jf-other.example.com',
@@ -313,6 +320,7 @@ describe('fetching saved servers', () => {
 						updatedAt: '2026-12-11T00:00:00Z'
 					},
 					{
+						uuid: UUID.toUpperCase(),
 						hostId: 'jf-123',
 						providerName: 'jellyfin',
 						url: 'https://jf.example.com',
@@ -326,6 +334,7 @@ describe('fetching saved servers', () => {
 		});
 		expect(await integrationsApi.list()).toEqual([
 			{
+				uuid: null,
 				hostId: 'jf-9',
 				providerName: 'jellyfin',
 				url: 'https://jf-other.example.com',
@@ -335,6 +344,7 @@ describe('fetching saved servers', () => {
 				updatedAt: '2026-12-11T00:00:00Z'
 			},
 			{
+				uuid: UUID,
 				hostId: 'jf-123',
 				providerName: 'jellyfin',
 				url: 'https://jf.example.com',
@@ -699,5 +709,143 @@ describe('the account is the truth', () => {
 		await refresh();
 		expect(storage.has(SENT)).toBe(false);
 		expect(requests).toEqual([]);
+	});
+});
+
+describe('a server’s uuid', () => {
+	const OTHER = 'b0000000-0000-4000-8000-000000000002';
+	const login = { token: 't', userId: 'u1', username: 'reader', name: 'reader', stableId: null };
+	const putAnswers = (...answers: { status: number; body?: unknown }[]) =>
+		(answer = (method) => (method === 'PUT' ? answers.shift()! : { status: 200, body: {} }));
+
+	it('gives rows saved before uuids one each per host, kept from then on', async () => {
+		server({ id: 'c1' }, { uuid: undefined });
+		server({ id: 'c2', accountId: 'u2', createdAt: 2 }, { uuid: undefined });
+		server({ id: 'c3', createdAt: 3 }, { uuid: undefined, stableId: 'jf-9' });
+		await servers.listServers();
+		const [a, b, c] = ['c1', 'c2', 'c3'].map((id) => rows.get(id)!.server!.uuid!);
+		expect(a).toMatch(UUID_RE);
+		expect(b).toBe(a);
+		expect(c).not.toBe(a);
+		await servers.listServers();
+		expect(rows.get('c1')!.server!.uuid).toBe(a);
+	});
+
+	it('is new on first connect, and kept signing in again at the same hostId', async () => {
+		const first = await servers.saveServer({
+			kind: 'jellyfin',
+			url: 'https://jf.example.com/',
+			name: 'Home',
+			login,
+			probeStableId: 'jf-123',
+			headers: {}
+		});
+		expect(first.server!.uuid).toMatch(UUID_RE);
+		const again = await servers.saveServer({
+			kind: 'jellyfin',
+			url: 'https://jf.example.com/',
+			name: 'Home',
+			login: { ...login, token: 't2' },
+			probeStableId: 'jf-123',
+			headers: {},
+			replacingId: first.id
+		});
+		expect(again.server!.uuid).toBe(first.server!.uuid);
+	});
+
+	it('is new when signing in again lands on another hostId', async () => {
+		server({ kind: 'audiobookshelf' }, { url: 'https://abs.example.com/', stableId: null });
+		const moved = await servers.saveServer({
+			kind: 'audiobookshelf',
+			url: 'https://abs.tailnet.example.com/',
+			name: 'Home',
+			login: { ...login, userId: 'u1' },
+			probeStableId: null,
+			headers: {},
+			replacingId: 'c1'
+		});
+		expect(moved.server!.uuid).toMatch(UUID_RE);
+		expect(moved.server!.uuid).not.toBe(UUID);
+	});
+
+	it('takes the account entry’s uuid when restoring the same hostId only', async () => {
+		const restored = await servers.saveServer({
+			kind: 'jellyfin',
+			url: 'https://jf.example.com/',
+			name: 'Home',
+			login,
+			probeStableId: 'jf-123',
+			headers: {},
+			restored: { uuid: OTHER.toUpperCase(), hostId: 'JF-123' }
+		});
+		expect(restored.server!.uuid).toBe(OTHER);
+		const elsewhere = await servers.saveServer({
+			kind: 'jellyfin',
+			url: 'https://jf-new.example.com/',
+			name: 'New',
+			login,
+			probeStableId: 'jf-new',
+			headers: {},
+			restored: { uuid: UUID, hostId: 'jf-old' }
+		});
+		expect(elsewhere.server!.uuid).not.toBe(UUID);
+	});
+
+	it('adopts the uuid the account kept, on every connection under the host, sending nothing', async () => {
+		server({ id: 'c1' });
+		server({ id: 'c2', accountId: 'u2', createdAt: 2 });
+		putAnswers({
+			status: 200,
+			body: {
+				integration: {
+					uuid: OTHER.toUpperCase(),
+					hostId: 'jf-123',
+					providerName: 'jellyfin',
+					url: 'https://jf.example.com'
+				}
+			}
+		});
+		await sync.runIntegrationTask(task('jf-123'));
+		expect(rows.get('c1')!.server!.uuid).toBe(OTHER);
+		expect(rows.get('c2')!.server!.uuid).toBe(OTHER);
+		expect(queued).toEqual([]);
+	});
+
+	it('keeps its uuid when the account answers the same one in another case', async () => {
+		server();
+		putAnswers({
+			status: 200,
+			body: {
+				integration: {
+					uuid: UUID.toUpperCase(),
+					hostId: 'jf-123',
+					providerName: 'jellyfin',
+					url: 'https://jf.example.com'
+				}
+			}
+		});
+		await sync.runIntegrationTask(task('jf-123'));
+		expect(rows.get('c1')!.server!.uuid).toBe(UUID);
+	});
+
+	it('on uuid_conflict, takes a new uuid and sends once more', async () => {
+		server();
+		const conflict = { status: 409, body: { message: 'taken', error: 'uuid_conflict' } };
+		putAnswers(conflict, { status: 200, body: {} });
+		await sync.runIntegrationTask(task('jf-123'));
+		const puts = requests.filter((r) => r.method === 'PUT');
+		expect(puts).toHaveLength(2);
+		const fresh = rows.get('c1')!.server!.uuid!;
+		expect(fresh).toMatch(UUID_RE);
+		expect(fresh).not.toBe(UUID);
+		expect(puts[1].body).toMatchObject({ uuid: fresh });
+	});
+
+	it('drops the task on a second uuid_conflict', async () => {
+		server();
+		const conflict = { status: 409, body: { message: 'taken', error: 'uuid_conflict' } };
+		putAnswers(conflict, conflict);
+		await expect(sync.runIntegrationTask(task('jf-123'))).resolves.toBeUndefined();
+		expect(requests.filter((r) => r.method === 'PUT')).toHaveLength(2);
 	});
 });

@@ -8,6 +8,7 @@ import { expect, test, type Locator, type Page, type Route } from '@playwright/t
 
 const JF = 'https://jf.example.test';
 const HOST_ID = 'server-1';
+const SERVER_UUID = 'c0ffee00-0000-4000-8000-000000000001';
 
 async function expectPlaying(bar: Locator, timeout = 10_000) {
 	await expect(bar.getByRole('status')).toHaveText('', { timeout });
@@ -85,6 +86,7 @@ async function mockApi(page: Page, seen: Seen, saved: Saved = {}) {
 				return send({
 					integrations: [
 						{
+							uuid: SERVER_UUID,
 							hostId: HOST_ID,
 							providerName: 'jellyfin',
 							url: JF,
@@ -253,9 +255,14 @@ test('a server saved on the account needs only the password here', async ({ page
 	await sheet.getByRole('button', { name: 'Sign In' }).click();
 	await expect(page).toHaveURL(/\/servers\//);
 
-	// Saved under the account's hostId, so the account keeps one copy.
+	// Saved under the account's uuid and hostId, so the account keeps one copy.
 	await expect.poll(() => seen.puts.length, { timeout: 15_000 }).toBeGreaterThan(0);
-	expect(seen.puts.at(-1)).toMatchObject({ hostId: HOST_ID, providerName: 'jellyfin', url: JF });
+	expect(seen.puts.at(-1)).toMatchObject({
+		uuid: SERVER_UUID,
+		hostId: HOST_ID,
+		providerName: 'jellyfin',
+		url: JF
+	});
 	await page.goto('/integrations');
 	await expect(page.getByRole('link', { name: /Test Jellyfin/ })).toBeVisible();
 	await expect(page.getByText('Needs password')).toHaveCount(0);

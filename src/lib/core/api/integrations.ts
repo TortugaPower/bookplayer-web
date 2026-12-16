@@ -6,6 +6,8 @@ import { http } from './client';
  * or token: those stay on the device.
  */
 export interface SavedServer {
+	/** The account's uuid for this server. An older API may not send one. */
+	uuid: string | null;
 	/** The `hostId` the server's external resources carry. */
 	hostId: string;
 	providerName: string;
@@ -20,6 +22,7 @@ export interface SavedServer {
 export type SavedServerInput = Omit<SavedServer, 'updatedAt'>;
 
 interface SavedServerWire {
+	uuid?: string | null;
 	hostId?: string;
 	providerName?: string;
 	url?: string;
@@ -32,6 +35,7 @@ interface SavedServerWire {
 function decode(w: SavedServerWire): SavedServer | null {
 	if (!w.hostId || !w.providerName || !w.url) return null;
 	return {
+		uuid: w.uuid ? w.uuid.toLowerCase() : null,
 		hostId: w.hostId,
 		providerName: w.providerName,
 		url: w.url,

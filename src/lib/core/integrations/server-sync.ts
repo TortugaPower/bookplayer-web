@@ -28,7 +28,14 @@ import { ACCOUNTLESS_QUEUES, enqueue, listTasks } from '../sync/outbox';
 import type { SyncTask } from '../types';
 import { canonicalServerKey, savedServerUrl } from './address';
 import type { Connection } from './connections';
-import { hostIdFor, listServers, removeServerGoneFromAccount, serverHeaders } from './servers';
+import { uuid } from '../id';
+import {
+	hostIdFor,
+	listServers,
+	removeServerGoneFromAccount,
+	serverHeaders,
+	setServerUuid
+} from './servers';
 
 /**
  * What older builds saved as every Audiobookshelf server's hostId (its
@@ -62,6 +69,7 @@ async function localServer(hostId: string, providerName?: string): Promise<Conne
 
 async function toInput(c: Connection, hostId: string): Promise<SavedServerInput> {
 	return {
+		uuid: c.server!.uuid ?? null,
 		hostId,
 		providerName: c.kind,
 		// The port, when not the default, is already part of it.
@@ -81,7 +89,7 @@ export async function runIntegrationTask(task: SyncTask): Promise<void> {
 	try {
 		const local = await localServer(hostId, providerName);
 		if (local) {
-			const saved = await integrationsApi.put(await toInput(local, hostId));
+			const saved = await putServer(await toInput(local, hostId), local.kind);
 			changes++;
 			if (saved) remember(saved);
 		} else {
@@ -97,6 +105,27 @@ export async function runIntegrationTask(task: SyncTask): Promise<void> {
 		// Never succeeds as sent, and a parked task would hold up library sync.
 		console.warn(`The account refused the saved server ${hostId}: ${err.message}`);
 	}
+}
+
+/**
+ * PUT, then take the account's uuid when it kept another (two devices
+ * connected the server on their own). A uuid already naming another of the
+ * account's servers gets a new one, sent once more; a second conflict drops.
+ */
+async function putServer(input: SavedServerInput, kind: string): Promise<SavedServer | null> {
+	let sent = input;
+	let saved: SavedServer | null;
+	try {
+		saved = await integrationsApi.put(sent);
+	} catch (err) {
+		if (!(err instanceof ApiError && err.status === 409 && err.code === 'uuid_conflict')) throw err;
+		sent = { ...input, uuid: uuid().toLowerCase() };
+		await setServerUuid(kind, input.hostId, sent.uuid!);
+		saved = await integrationsApi.put(sent);
+	}
+	if (saved?.uuid && saved.uuid !== sent.uuid?.toLowerCase())
+		await setServerUuid(kind, input.hostId, saved.uuid);
+	return saved;
 }
 
 // ---------- the account is the truth ----------
