@@ -50,13 +50,20 @@
 	// A missing server the account has saved: sign in to it right here, with
 	// only the password, instead of going through Media Servers.
 	let savedForProblem = $state<SavedServer | null>(null);
+	// Keyed on the missing server only: the player state changes several times
+	// a second while another book plays, and each lookup reads the account.
+	const missingHost = $derived(
+		s.problem?.reason === 'server_missing' && s.problem.hostId
+			? `${problemKind}|${s.problem.hostId}`
+			: null
+	);
 	$effect(() => {
-		const p = s.problem;
-		const kind = problemKind;
+		const key = missingHost;
 		savedForProblem = null;
-		if (p?.reason !== 'server_missing' || !p.hostId) return;
+		if (!key) return;
+		const bar = key.indexOf('|');
 		let live = true;
-		void savedServerFor(p.hostId, kind).then((x) => {
+		void savedServerFor(key.slice(bar + 1), key.slice(0, bar)).then((x) => {
 			if (live) savedForProblem = x;
 		});
 		return () => {
