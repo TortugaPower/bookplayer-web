@@ -549,7 +549,8 @@ describe('the account is the truth', () => {
 	let clock = 0;
 	/** A root refresh, past the 5-minute wait since the last. */
 	const refresh = () => sync.removeServersGoneFromAccount((clock += 6 * 60_000));
-	const confirmed = () => JSON.parse(storage.get(CONFIRMED) ?? '[]') as string[];
+	const confirmed = () =>
+		(JSON.parse(storage.get(CONFIRMED) ?? '{}') as { hosts?: string[] }).hosts ?? [];
 
 	const onAccount = (...hostIds: string[]) =>
 		(answer = (method) =>
@@ -571,8 +572,20 @@ describe('the account is the truth', () => {
 	/** Signed in, this device's servers sent, and these seen on the account. */
 	function sent(...confirmedHosts: string[]) {
 		storage.set(SENT, 'acct');
-		storage.set(CONFIRMED, JSON.stringify(confirmedHosts));
+		storage.set(CONFIRMED, JSON.stringify({ accountId: 'acct', hosts: confirmedHosts }));
 	}
+
+	it('ignores servers confirmed under another account: sends them, removes nothing', async () => {
+		server();
+		storage.set(CONFIRMED, JSON.stringify({ accountId: 'deleted', hosts: ['jf-123'] }));
+		onAccount();
+		await refresh();
+		expect(queued.map((q) => q.taskID)).toEqual(['integration:jf-123']);
+		queued.length = 0;
+		await refresh();
+		await refresh();
+		expect(rows.size).toBe(1);
+	});
 
 	const apiCalls = () =>
 		requests.filter((r) => r.url.includes('/user/integrations')).map((r) => r.method);
@@ -779,6 +792,18 @@ describe('a server’s uuid', () => {
 			restored: { uuid: OTHER.toUpperCase(), hostId: 'JF-123' }
 		});
 		expect(restored.server!.uuid).toBe(OTHER);
+		// Another account here on the same server takes it too.
+		server({ id: 'c9', accountId: 'u9' }, { uuid: UUID });
+		await servers.saveServer({
+			kind: 'jellyfin',
+			url: 'https://jf.example.com/',
+			name: 'Home',
+			login: { ...login, userId: 'u2', username: 'other' },
+			probeStableId: 'jf-123',
+			headers: {},
+			restored: { uuid: OTHER, hostId: 'jf-123' }
+		});
+		expect(rows.get('c9')!.server!.uuid).toBe(OTHER);
 		const elsewhere = await servers.saveServer({
 			kind: 'jellyfin',
 			url: 'https://jf-new.example.com/',

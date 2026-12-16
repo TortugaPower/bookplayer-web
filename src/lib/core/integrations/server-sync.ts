@@ -154,21 +154,26 @@ function markSent(accountId: string | null): void {
  * The lowercased `hostId`s of this device's servers the account was seen to
  * list. Only these can be taken for removed elsewhere. Kept across a lapse
  * (one removed on another device meanwhile mustn't be sent back), cleared on
- * sign-out.
+ * sign-out. Kept with its account: another account's list counts as empty
+ * (one deleted, or dropped because its token couldn't be read).
  */
 const CONFIRMED_KEY = 'bookplayer.serversConfirmed';
 
-function confirmedHosts(): Set<string> {
+function confirmedHosts(accountId: string): Set<string> {
 	try {
-		return new Set(JSON.parse(localStorage.getItem(CONFIRMED_KEY) ?? '[]') as string[]);
+		const stored = JSON.parse(localStorage.getItem(CONFIRMED_KEY) ?? 'null') as {
+			accountId?: string;
+			hosts?: string[];
+		} | null;
+		return new Set(stored?.accountId === accountId ? (stored.hosts ?? []) : []);
 	} catch {
 		return new Set();
 	}
 }
 
-function setConfirmed(ids: Iterable<string>): void {
+function setConfirmed(accountId: string, ids: Iterable<string>): void {
 	try {
-		localStorage.setItem(CONFIRMED_KEY, JSON.stringify([...new Set(ids)]));
+		localStorage.setItem(CONFIRMED_KEY, JSON.stringify({ accountId, hosts: [...new Set(ids)] }));
 	} catch {
 		// Without storage nothing is confirmed: nothing is removed.
 	}
@@ -234,7 +239,7 @@ export async function removeServersGoneFromAccount(now = Date.now()): Promise<vo
 	}
 	const local = await localHosts();
 	if (sentFor() !== accountId) {
-		const confirmed = confirmedHosts();
+		const confirmed = confirmedHosts(accountId);
 		for (const h of local)
 			if (!confirmed.has(h.hostId.toLowerCase())) await queueServerSync(h.hostId, h.providerName);
 		markSent(accountId);
@@ -254,7 +259,7 @@ export async function removeServersGoneFromAccount(now = Date.now()): Promise<vo
 	if (changes !== before || (await syncedAccount()) !== accountId || (await syncQueued())) return;
 	cache = { accountId, list };
 
-	const confirmed = confirmedHosts();
+	const confirmed = confirmedHosts(accountId);
 	const listed = new Set(list.map((s) => hostKey(s.providerName, s.hostId)));
 	const lower = (h: Host) => h.hostId.toLowerCase();
 	const missing = local.filter((h) => !listed.has(hostKey(h.providerName, h.hostId)));
@@ -270,7 +275,7 @@ export async function removeServersGoneFromAccount(now = Date.now()): Promise<vo
 	for (const h of missing) held.delete(lower(h));
 	for (const h of gone) held.add(lower(h));
 	for (const h of removed) held.delete(lower(h));
-	setConfirmed(held);
+	setConfirmed(accountId, held);
 
 	for (const h of unsent) await queueServerSync(h.hostId, h.providerName);
 	if (!removed.length) return;

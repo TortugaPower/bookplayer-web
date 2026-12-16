@@ -197,6 +197,9 @@ export async function saveServer(input: {
 	}
 	row.server!.uuid = serverUuid(row, existing, servers, input.restored);
 	await store.put('connections', row);
+	// Restored from the account: every connection under its host takes its uuid (iOS).
+	if (row.server!.uuid === input.restored?.uuid?.toLowerCase())
+		await setServerUuid(row.kind, hostIdFor(row), row.server!.uuid);
 	notifyConnections();
 	// Only this hostId: signed in again at another address (an Audiobookshelf
 	// server's hostId), the old one stays on the account for devices still
