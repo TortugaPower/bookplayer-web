@@ -715,6 +715,18 @@ describe('the account is the truth', () => {
 		expect(queued).toEqual([]);
 	});
 
+	it('checks past a parked task, and right after the queue empties', async () => {
+		server();
+		sent('jf-123');
+		queued.push({ jobType: 'update', payload: {}, taskID: 'update:x' });
+		onAccount('jf-123');
+		await sync.removeServersGoneFromAccount(clock);
+		expect(requests).toEqual([]);
+		(queued[0] as { status?: string }).status = 'FAILED';
+		await sync.removeServersGoneFromAccount(clock + 1000);
+		expect(apiCalls()).toEqual(['GET']);
+	});
+
 	it('changes nothing when the list can’t be read, or the API lacks the route', async () => {
 		server();
 		sent('jf-123');

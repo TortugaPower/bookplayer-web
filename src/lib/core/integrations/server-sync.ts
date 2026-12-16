@@ -206,7 +206,11 @@ export function forgetConfirmedServers(): void {
 
 /** A library change waits to reach the account: what it lists may be behind. */
 async function syncQueued(): Promise<boolean> {
-	return (await listTasks()).some((t) => !ACCOUNTLESS_QUEUES.includes(t.queueKey));
+	// A parked task waits for the next launch (or Retry): it isn't on its way,
+	// and holding the check that long would leave removed servers here.
+	return (await listTasks()).some(
+		(t) => !ACCOUNTLESS_QUEUES.includes(t.queueKey) && t.status !== 'FAILED'
+	);
 }
 
 interface Host {
@@ -245,8 +249,9 @@ export async function removeServersGoneFromAccount(now = Date.now()): Promise<vo
 		markSent(accountId);
 	}
 	if (lastCheck !== null && now - lastCheck < CHECK_INTERVAL_MS) return;
-	lastCheck = now;
 	if (!local.length || (await syncQueued())) return;
+	// Claimed only by a read: a busy queue doesn't cost a 5-minute wait.
+	lastCheck = now;
 	const before = changes;
 	let list: SavedServer[];
 	try {
