@@ -27,7 +27,7 @@
 	let addKind = $state<ServerKind>('jellyfin');
 	let showAddServer = $state(false);
 	let reauth = $state<Connection | null>(null);
-	let restoreHostId = $state<string | null>(null);
+	let restoreServer = $state<SavedServer | null>(null);
 	let detailsFor = $state<Connection | null>(null);
 	let showDetails = $state(false);
 	let editing = $state<Connection | null>(null);
@@ -81,10 +81,10 @@
 		showAccount = true;
 	}
 
-	function addServer(kind: ServerKind, hostId: string | null = null) {
+	function addServer(kind: ServerKind, saved: SavedServer | null = null) {
 		addMenu = false;
 		reauth = null;
-		restoreHostId = hostId;
+		restoreServer = saved;
 		addKind = kind;
 		showAddServer = true;
 	}
@@ -93,10 +93,8 @@
 	$effect(() => {
 		const add = integrationsIntent.add;
 		if (!add) return;
-		const hostId = integrationsIntent.hostId;
 		integrationsIntent.add = null;
-		integrationsIntent.hostId = null;
-		addServer(add, hostId);
+		addServer(add);
 	});
 
 	const host = (url: string) => {
@@ -165,7 +163,7 @@
 				<button
 					type="button"
 					class="row link conn"
-					onclick={() => addServer(s.providerName as ServerKind, s.hostId)}
+					onclick={() => addServer(s.providerName as ServerKind, s)}
 				>
 					<ServerIcon kind={s.providerName} size={40} />
 					<span class="account">
@@ -255,7 +253,7 @@
 	bind:open={showAddServer}
 	kind={addKind}
 	{reauth}
-	{restoreHostId}
+	{restoreServer}
 	onsaved={(c) => goto(resolve('/servers/[id]', { id: c.id }))}
 />
 <ServerDetailsSheet
@@ -263,7 +261,7 @@
 	connection={detailsFor}
 	onreauth={(c) => {
 		reauth = c;
-		restoreHostId = null;
+		restoreServer = null;
 		addKind = c.kind as ServerKind;
 		showAddServer = true;
 	}}

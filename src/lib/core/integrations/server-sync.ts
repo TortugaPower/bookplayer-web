@@ -1,36 +1,41 @@
 /**
  * Media servers saved on the BookPlayer account (/v1/user/integrations), so a
  * new device can connect to a streamed book's server with only its password.
+ * Behaves as iOS does (TortugaPower/BookPlayer#1730); every client matches it.
  *
  * - Connecting, signing in again or removing a server queues one task per
- *   `hostId`. The task carries only the id. When it runs, it sends what this
- *   device has under that id then: the server's details (PUT), or a DELETE
- *   when none is left. Several
- *   accounts on one server share its `hostId`, and removing one keeps the
- *   server saved for the others.
+ *   `hostId`. The task carries only the id and provider. When it runs, it
+ *   sends what this device has under that id then: the server's details
+ *   (PUT), or a DELETE when none is left. Only removing a server by hand
+ *   deletes it from the account, for every device.
  * - The password or token is never sent, nor custom headers' values: only
  *   their names, so another device asks for the values with the password.
- * - Removing the last connection here for a `hostId` deletes the account copy
- *   for every device, as the API contract has it (remove → DELETE).
- * - The account is the truth, as for the library (iOS): at each root refresh,
- *   once this device's servers were sent and none is waiting to be, a server
- *   here that is no longer on the account is removed here, without sending
- *   anything. A failed read, or an API without the route, removes nothing.
- *   Servers saved while signed out or on Free are sent once per sign-in (and
- *   after a lapse) before any comparison, so they aren't taken for removed.
- * - A body the API refuses (422) is dropped, as is a 404 from an API that
- *   doesn't have the route yet. A 5xx or a network failure retries. Nothing
- *   here ever removes a server from this device.
+ * - The account is the truth, as for the library: at a root refresh (at most
+ *   every 5 minutes), a server here the account was seen to list and no
+ *   longer lists, two checks in a row, was removed on another device and is
+ *   removed here, without sending anything or signing out of it. One the
+ *   account never listed is sent instead (once per launch). A failed read, or
+ *   an API without the route, changes nothing.
+ * - Servers saved while signed out or on Free are sent once per sign-in (and
+ *   after a lapse), except those the account was already seen to list.
  */
 import { ApiError } from '../api/client';
 import { integrationsApi, type SavedServer, type SavedServerInput } from '../api/integrations';
 import { loadAccount } from '../auth/session';
 import { can } from '../auth/tier';
-import { enqueue, listTasks } from '../sync/outbox';
+import { ACCOUNT_CODES } from '../sync/failure';
+import { ACCOUNTLESS_QUEUES, enqueue, listTasks } from '../sync/outbox';
 import type { SyncTask } from '../types';
-import { canonicalServerKey } from './address';
+import { canonicalServerKey, savedServerUrl } from './address';
 import type { Connection } from './connections';
 import { hostIdFor, listServers, removeServerGoneFromAccount, serverHeaders } from './servers';
+
+/**
+ * What older builds saved as every Audiobookshelf server's hostId (its
+ * `serverSettings.id`, the same on all of them): an entry under it names no
+ * server, so it's never offered.
+ */
+const NO_SERVER_HOST_ID = 'server-settings';
 
 async function syncedAccount(): Promise<string | null> {
 	const account = await loadAccount();
@@ -38,63 +43,59 @@ async function syncedAccount(): Promise<string | null> {
 }
 
 /** Queue sending this server's current state to the account. Needs Lite or Pro. */
-export async function queueServerSync(hostId: string): Promise<void> {
+export async function queueServerSync(hostId: string, providerName: string): Promise<void> {
 	changes++;
 	if (!hostId || !(await syncedAccount())) return;
 	// Removed here: stop offering it as saved before the DELETE has run.
-	if (!(await localServer(hostId))) forget(hostId);
-	await enqueue('sync_integration', { hostId }, `integration:${hostId}`);
+	if (!(await localServer(hostId, providerName))) forget(hostId);
+	await enqueue('sync_integration', { hostId, providerName }, `integration:${hostId}`);
 }
 
 /** The server this device has under `hostId`: the newest account added, when several. */
-async function localServer(hostId: string): Promise<Connection | null> {
-	return (await listServers()).filter((c) => hostIdFor(c) === hostId).at(-1) ?? null;
+async function localServer(hostId: string, providerName?: string): Promise<Connection | null> {
+	return (
+		(await listServers())
+			.filter((c) => hostIdFor(c) === hostId && (!providerName || c.kind === providerName))
+			.at(-1) ?? null
+	);
 }
 
 async function toInput(c: Connection, hostId: string): Promise<SavedServerInput> {
 	return {
 		hostId,
 		providerName: c.kind,
-		// Cleaned up as the hostId is (no trailing /). The port, when not the
-		// default, is already part of it.
-		url: canonicalServerKey(c.server!.url),
+		// The port, when not the default, is already part of it.
+		url: savedServerUrl(c.server!.url),
 		port: null,
 		username: c.server!.username || null,
 		// Names only: the values are often a proxy's credentials, so another
-		// device asks for them along with the password (as iOS sends them today).
+		// device asks for them along with the password.
 		headers: Object.fromEntries(Object.keys(await serverHeaders(c)).map((n) => [n, '']))
 	};
 }
 
 export async function runIntegrationTask(task: SyncTask): Promise<void> {
 	const hostId = String(task.payload.hostId ?? '');
+	const providerName = task.payload.providerName ? String(task.payload.providerName) : undefined;
 	if (!hostId) return;
 	try {
-		const local = await localServer(hostId);
+		const local = await localServer(hostId, providerName);
 		if (local) {
 			const saved = await integrationsApi.put(await toInput(local, hostId));
 			changes++;
-			markOnAccount(hostId);
 			if (saved) remember(saved);
 		} else {
 			await integrationsApi.remove(hostId);
 			forget(hostId);
 		}
 	} catch (err) {
-		if (err instanceof ApiError && err.status === 422) {
-			// Never succeeds as sent: retrying would only hold the queue.
-			console.warn(`The account refused the saved server ${hostId}: ${err.message}`);
-			return;
-		}
-		// The API doesn't have saved servers yet: nothing to sync. Sent again once
-		// it has them, before any comparison: else its first (empty) list would
-		// remove every server here.
-		if (err instanceof ApiError && err.status === 404) {
-			forgetServersSent();
-			routeMissing = true;
-			return;
-		}
-		throw err;
+		if (!(err instanceof ApiError) || err.status < 400 || err.status >= 500) throw err;
+		// An API without the route answers Express's HTML 404: nothing to sync.
+		if (err.status === 404 && typeof err.body === 'string') return;
+		// Uncoded answers retry; the account codes go through the account check.
+		if (!err.code || ACCOUNT_CODES.has(err.code)) throw err;
+		// Never succeeds as sent, and a parked task would hold up library sync.
+		console.warn(`The account refused the saved server ${hostId}: ${err.message}`);
 	}
 }
 
@@ -121,98 +122,132 @@ function markSent(accountId: string | null): void {
 }
 
 /**
- * The `hostId`s this device knows the account has: sent with success, or in
- * the last list read. Only these can be taken for removed elsewhere; a server
- * the account never got (refused, or its task dismissed) is never removed.
+ * The lowercased `hostId`s of this device's servers the account was seen to
+ * list. Only these can be taken for removed elsewhere. Kept across a lapse
+ * (one removed on another device meanwhile mustn't be sent back), cleared on
+ * sign-out.
  */
-const ON_ACCOUNT_KEY = 'bookplayer.serversOnAccount';
+const CONFIRMED_KEY = 'bookplayer.serversConfirmed';
 
-function onAccount(): Set<string> {
+function confirmedHosts(): Set<string> {
 	try {
-		return new Set(JSON.parse(localStorage.getItem(ON_ACCOUNT_KEY) ?? '[]') as string[]);
+		return new Set(JSON.parse(localStorage.getItem(CONFIRMED_KEY) ?? '[]') as string[]);
 	} catch {
 		return new Set();
 	}
 }
 
-function setOnAccount(ids: Iterable<string>): void {
+function setConfirmed(ids: Iterable<string>): void {
 	try {
-		localStorage.setItem(ON_ACCOUNT_KEY, JSON.stringify([...new Set(ids)]));
+		localStorage.setItem(CONFIRMED_KEY, JSON.stringify([...new Set(ids)]));
 	} catch {
-		// Without storage nothing is known to be on the account: nothing is removed.
+		// Without storage nothing is confirmed: nothing is removed.
 	}
-}
-
-function markOnAccount(hostId: string): void {
-	setOnAccount([...onAccount(), hostId.toLowerCase()]);
 }
 
 /** Bumped by every server change, so a comparison made across one is dropped. */
 let changes = 0;
 
-/** A PUT got 404 this session: nothing is sent again until the route answers. */
-let routeMissing = false;
+/** At most one account check every 5 minutes: a list shown again and again reads it once. */
+const CHECK_INTERVAL_MS = 5 * 60_000;
+let lastCheck: number | null = null;
+/** Hosts the last check found gone: removed only when the next one does too. */
+let missingOnce = new Set<string>();
+/** Hosts the check sent this launch: one the API refuses isn't sent on every check. */
+const sentByCheck = new Set<string>();
 
-/** On sign-out or a lapse: servers saved from now on are sent again before any comparison. */
+/** On sign-out or a lapse: this device's servers are sent again at the next refresh. */
 export function forgetServersSent(): void {
 	markSent(null);
+}
+
+/** On sign-out only: the next account starts with nothing confirmed. */
+export function forgetConfirmedServers(): void {
 	try {
-		localStorage.removeItem(ON_ACCOUNT_KEY);
+		localStorage.removeItem(CONFIRMED_KEY);
 	} catch {
 		// Nothing stored to clear.
 	}
 }
 
-async function serverTaskQueued(): Promise<boolean> {
-	return (await listTasks()).some((t) => t.jobType === 'sync_integration');
+/** A library change waits to reach the account: what it lists may be behind. */
+async function syncQueued(): Promise<boolean> {
+	return (await listTasks()).some((t) => !ACCOUNTLESS_QUEUES.includes(t.queueKey));
+}
+
+interface Host {
+	hostId: string;
+	providerName: string;
+}
+
+const hostKey = (providerName: string, hostId: string) => `${providerName}|${hostId.toLowerCase()}`;
+
+/** This device's servers, one per provider and host. */
+async function localHosts(): Promise<Host[]> {
+	const hosts = new Map<string, Host>();
+	for (const c of await listServers()) {
+		const hostId = hostIdFor(c);
+		hosts.set(hostKey(c.kind, hostId), { hostId, providerName: c.kind });
+	}
+	return [...hosts.values()];
 }
 
 /**
  * At each root refresh. Sends this device's servers once per sign-in, then
- * removes those another device removed from the account: only a server the
- * account was known to have, and only while no server change waits to be
- * sent or happened during the read.
+ * compares them with the account's: removes those another device removed,
+ * and sends those the account never got.
  */
-export async function removeServersGoneFromAccount(): Promise<void> {
+export async function removeServersGoneFromAccount(now = Date.now()): Promise<void> {
 	const accountId = await syncedAccount();
 	if (!accountId) {
 		forgetServersSent();
 		return;
 	}
-	const local = await listServers();
-	if (sentFor() !== accountId && routeMissing) {
-		try {
-			await integrationsApi.list();
-			routeMissing = false;
-		} catch {
-			return;
-		}
-	}
+	const local = await localHosts();
 	if (sentFor() !== accountId) {
-		for (const h of new Set(local.map(hostIdFor))) await queueServerSync(h);
+		const confirmed = confirmedHosts();
+		for (const h of local)
+			if (!confirmed.has(h.hostId.toLowerCase())) await queueServerSync(h.hostId, h.providerName);
 		markSent(accountId);
-		return;
 	}
-	if (!local.length || (await serverTaskQueued())) return;
+	if (lastCheck !== null && now - lastCheck < CHECK_INTERVAL_MS) return;
+	lastCheck = now;
+	if (!local.length || (await syncQueued())) return;
 	const before = changes;
 	let list: SavedServer[];
 	try {
 		list = await integrationsApi.list();
 	} catch {
-		// Offline, or an API without the route: nothing is taken for removed.
+		// Offline, or an API without the route: nothing changes.
 		return;
 	}
 	// A change made while the list was read is the newer one.
-	if (changes !== before || (await syncedAccount()) !== accountId || (await serverTaskQueued()))
-		return;
+	if (changes !== before || (await syncedAccount()) !== accountId || (await syncQueued())) return;
 	cache = { accountId, list };
-	const known = onAccount();
-	setOnAccount(list.map((s) => s.hostId.toLowerCase()));
-	const kept = new Set(list.map((s) => `${s.providerName} ${s.hostId.toLowerCase()}`));
-	for (const c of local) {
-		const id = hostIdFor(c).toLowerCase();
-		if (known.has(id) && !kept.has(`${c.kind} ${id}`)) await removeServerGoneFromAccount(c);
-	}
+
+	const confirmed = confirmedHosts();
+	const listed = new Set(list.map((s) => hostKey(s.providerName, s.hostId)));
+	const lower = (h: Host) => h.hostId.toLowerCase();
+	const missing = local.filter((h) => !listed.has(hostKey(h.providerName, h.hostId)));
+	const gone = missing.filter((h) => confirmed.has(lower(h)));
+	// Gone twice in a row: a removal, not a passing glitch in what the account answered.
+	const removed = gone.filter((h) => missingOnce.has(lower(h)));
+	missingOnce = new Set(gone.map(lower));
+	const unsent = missing.filter((h) => !confirmed.has(lower(h)) && !sentByCheck.has(lower(h)));
+	for (const h of unsent) sentByCheck.add(lower(h));
+
+	// What the account holds of this device's servers, plus those gone only once so far.
+	const held = new Set(local.map(lower));
+	for (const h of missing) held.delete(lower(h));
+	for (const h of gone) held.add(lower(h));
+	for (const h of removed) held.delete(lower(h));
+	setConfirmed(held);
+
+	for (const h of unsent) await queueServerSync(h.hostId, h.providerName);
+	if (!removed.length) return;
+	const drop = new Set(removed.map((h) => hostKey(h.providerName, h.hostId)));
+	for (const c of await listServers())
+		if (drop.has(hostKey(c.kind, hostIdFor(c)))) await removeServerGoneFromAccount(c);
 }
 
 // ---------- restoring on another device ----------
@@ -231,6 +266,11 @@ function forget(hostId: string) {
 	const id = hostId.toLowerCase();
 	if (cache) cache.list = cache.list.filter((x) => x.hostId.toLowerCase() !== id);
 }
+
+/** Entries that name a server this app can sign in to. */
+const offerable = (s: SavedServer) =>
+	(s.providerName === 'jellyfin' || s.providerName === 'audiobookshelf') &&
+	s.hostId.toLowerCase() !== NO_SERVER_HOST_ID;
 
 /**
  * Fetch the account's saved servers into the cache. Throws when the fetch
@@ -260,7 +300,7 @@ async function fetchSaved(accountId: string): Promise<SavedServer[]> {
 	return fetching.list;
 }
 
-/** After sign-in: have the saved servers at hand for the first streamed book. */
+/** After sign-in: have the saved servers at hand for Media Servers. */
 export async function prefetchSavedServers(): Promise<void> {
 	const accountId = await syncedAccount();
 	if (!accountId) return;
@@ -269,11 +309,15 @@ export async function prefetchSavedServers(): Promise<void> {
 	);
 }
 
+/** How long a streamed book's prompt waits for the account's list. */
+const LOOKUP_TIMEOUT_MS = 5_000;
+
 /**
- * The saved server with this `hostId`, to fill in the connect form: from the
- * cache, else fetched again (another device may have saved it since). Null
- * when there is none, or when it can't be fetched now: the form then starts
- * empty, as without saved servers.
+ * The saved server a streamed book with no server here comes from, to offer
+ * signing in to it: the entry with that `hostId`, else one at that address
+ * (a book imported before its Jellyfin server reported an id). Read fresh
+ * every time (another device may have saved it since). Null when there is
+ * none, or when it can't be read now: the usual add-a-server prompt then.
  */
 export async function savedServerFor(
 	hostId: string,
@@ -281,26 +325,28 @@ export async function savedServerFor(
 ): Promise<SavedServer | null> {
 	const accountId = await syncedAccount();
 	if (!accountId || !hostId) return null;
-	const host = hostId.toLowerCase();
-	const find = (list: SavedServer[]) =>
-		list.find((s) => s.hostId.toLowerCase() === host && s.providerName === providerName) ?? null;
-	if (cache?.accountId === accountId) {
-		const hit = find(cache.list);
-		if (hit) return hit;
-	}
+	let list: SavedServer[];
 	try {
-		return find(await fetchSaved(accountId));
+		list = await integrationsApi.list(AbortSignal.timeout(LOOKUP_TIMEOUT_MS));
 	} catch (err) {
 		console.warn('Could not fetch the saved media servers', err);
 		return null;
 	}
+	const host = hostId.toLowerCase();
+	const candidates = list.filter((s) => s.providerName === providerName && offerable(s));
+	return (
+		candidates.find((s) => s.hostId.toLowerCase() === host) ??
+		candidates.find((s) => canonicalServerKey(s.url) === host) ??
+		null
+	);
 }
 
 /**
  * The account's saved servers that have no server on this device, to offer
  * signing in to them with only the password. `fresh` fetches again (another
  * device may have saved one since); a failed fetch falls back to the last
- * list, never to "none saved".
+ * list, never to "none saved". Empty while sync is off, so removing one
+ * always reaches the account.
  */
 export async function savedServersNotHere(fresh = false): Promise<SavedServer[]> {
 	const accountId = await syncedAccount();
@@ -315,15 +361,12 @@ export async function savedServersNotHere(fresh = false): Promise<SavedServer[]>
 	}
 	if (!list) return [];
 	// Here under its hostId, or at its address (another device may have saved
-	// it under another id, as serverForResource also matches).
+	// it under another id).
 	const local = await listServers();
 	const ids = new Set(local.map((c) => hostIdFor(c).toLowerCase()));
-	const urls = new Set(local.map((c) => `${c.kind} ${canonicalServerKey(c.server!.url)}`));
+	const urls = new Set(local.map((c) => canonicalServerKey(c.server!.url)));
 	return list.filter(
-		(s) =>
-			(s.providerName === 'jellyfin' || s.providerName === 'audiobookshelf') &&
-			!ids.has(s.hostId.toLowerCase()) &&
-			!urls.has(`${s.providerName} ${canonicalServerKey(s.url)}`)
+		(s) => offerable(s) && !ids.has(s.hostId.toLowerCase()) && !urls.has(canonicalServerKey(s.url))
 	);
 }
 
@@ -331,5 +374,7 @@ export async function savedServersNotHere(fresh = false): Promise<SavedServer[]>
 export function resetSavedServersCache(): void {
 	cache = null;
 	fetching = null;
-	routeMissing = false;
+	lastCheck = null;
+	missingOnce = new Set();
+	sentByCheck.clear();
 }

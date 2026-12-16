@@ -21,7 +21,6 @@
 		type ServerProbe
 	} from '$lib/core/integrations/media-servers';
 	import { saveServer, serverHeaders } from '$lib/core/integrations/servers';
-	import { savedServerFor } from '$lib/core/integrations/server-sync';
 	import type { SavedServer } from '$lib/core/api/integrations';
 	import type { Connection } from '$lib/core/integrations/connections';
 	import { m } from '$lib/paraglide/messages';
@@ -31,7 +30,7 @@
 		open = $bindable(false),
 		kind: initialKind = 'jellyfin',
 		reauth = null,
-		restoreHostId = null,
+		restoreServer = null,
 		onsigningin,
 		onsaved
 	}: {
@@ -40,10 +39,10 @@
 		/** Sign in again to this server, prefilled. */
 		reauth?: Connection | null;
 		/**
-		 * A streamed book's server that isn't on this device: filled in from the
-		 * account's saved copy when there is one, asking only for the password.
+		 * A server saved on the account that isn't on this device: filled in from
+		 * it, asking only for the password (and its headers' values).
 		 */
-		restoreHostId?: string | null;
+		restoreServer?: SavedServer | null;
 		/** Inside the click that starts signing in (password or Quick Connect). */
 		onsigningin?: () => void;
 		onsaved?: (c: Connection) => void;
@@ -125,22 +124,15 @@
 			headers = [];
 			headersOpen = false;
 			restored = null;
-			if (restoreHostId) void restore(restoreHostId, initialKind);
+			// Untracked: what connecting reads mustn't reopen the sheet.
+			const saved = restoreServer;
+			if (saved) untrack(() => void restore(saved));
 		}
 	});
 
-	/** Fill in the account's saved server and go on to sign-in; else leave the form empty. */
-	async function restore(hostId: string, k: ServerKind) {
+	/** Fill in the account's saved server and go on to sign-in. */
+	async function restore(saved: SavedServer) {
 		const run = ++opening;
-		busy = true;
-		restoring = '';
-		const saved = await savedServerFor(hostId, k);
-		if (run !== opening || !open) return;
-		busy = false;
-		if (!saved) {
-			restoring = null;
-			return;
-		}
 		restored = saved;
 		restoring = fieldsFromUrl(saved.url).host;
 		const f = fieldsFromUrl(saved.url);

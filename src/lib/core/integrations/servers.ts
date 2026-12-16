@@ -56,11 +56,9 @@ export function hostIdFor(c: Connection): string {
 }
 
 /** Send these servers' current state to the account (imported late: server-sync imports this file). */
-function syncToAccount(...hostIds: string[]) {
+function syncToAccount(c: Connection) {
 	void import('./server-sync')
-		.then(async (s) => {
-			for (const h of new Set(hostIds)) await s.queueServerSync(h);
-		})
+		.then((s) => s.queueServerSync(hostIdFor(c), c.kind))
 		.catch((err) => console.warn('Could not queue the server for the account', err));
 }
 
@@ -166,7 +164,7 @@ export async function saveServer(input: {
 	// Only this hostId: signed in again at another address (an Audiobookshelf
 	// server's hostId), the old one stays on the account for devices still
 	// using it. Only removing a server deletes its account copy.
-	syncToAccount(hostIdFor(row));
+	syncToAccount(row);
 	return row;
 }
 
@@ -200,19 +198,15 @@ export async function removeServer(id: string): Promise<void> {
 			.catch(() => undefined);
 	await (await getStore()).delete('connections', id);
 	notifyConnections();
-	if (isServerKind(c.kind)) syncToAccount(hostIdFor(c));
+	if (isServerKind(c.kind)) syncToAccount(c);
 }
 
 /**
  * Remove a server another device removed from the account. Nothing is sent
- * to the account (it's already gone there). Audiobookshelf's token is still
- * revoked, as on iOS; Jellyfin's is left, as when replacing one.
+ * to the account (it's already gone there), and its token isn't revoked: a
+ * mistaken removal only costs the password.
  */
 export async function removeServerGoneFromAccount(c: Connection): Promise<void> {
-	if (c.kind === 'audiobookshelf')
-		void clientFor(c.kind)
-			.logout(await serverAuth(c))
-			.catch(() => undefined);
 	await (await getStore()).delete('connections', c.id);
 	notifyConnections();
 }

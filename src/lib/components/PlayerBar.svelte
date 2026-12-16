@@ -64,14 +64,17 @@
 		};
 	});
 	let signInOpen = $state(false);
-	let signInHostId = $state<string | null>(null);
+	let signInServer = $state<SavedServer | null>(null);
 	let signInKind = $state<ServerKind>('jellyfin');
 	let signInItem: LibraryItem | null = null;
+	/** What was loaded when the sign-in started: the book plays only if nothing replaced it. */
+	let loadedAtSignIn: string | null = null;
 
 	function signInToSaved(saved: SavedServer) {
-		signInHostId = saved.hostId;
+		signInServer = saved;
 		signInKind = problemKind;
 		signInItem = s.problem?.item ?? null;
+		loadedAtSignIn = s.item?.uuid ?? null;
 		player.clearProblem();
 		signInOpen = true;
 	}
@@ -377,8 +380,7 @@
 					href={resolve('/integrations')}
 					onclick={() => {
 						showIntegrations(
-							s.problem?.detail === 'audiobookshelf' ? 'audiobookshelf' : 'jellyfin',
-							s.problem?.hostId ?? null
+							s.problem?.detail === 'audiobookshelf' ? 'audiobookshelf' : 'jellyfin'
 						);
 						player.clearProblem();
 					}}>{m.player_problem_connect()}</a
@@ -407,12 +409,13 @@
 <AddServerSheet
 	bind:open={signInOpen}
 	kind={signInKind}
-	restoreHostId={signInHostId}
+	restoreServer={signInServer}
 	onsigningin={() => player.allowPlayLater()}
 	onsaved={() => {
 		const item = signInItem;
 		signInItem = null;
-		if (item) void player.load(item, { autoplay: true });
+		if (item && (s.item?.uuid ?? null) === loadedAtSignIn)
+			void player.load(item, { autoplay: true });
 	}}
 />
 

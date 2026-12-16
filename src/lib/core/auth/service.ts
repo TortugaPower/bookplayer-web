@@ -20,9 +20,14 @@ import { clearOutbox, clearQueues, wakeQueues } from '../sync/outbox';
 import { cancelUploads } from '../sync/multipart';
 import { requestIdentifiersSync, requestPreferences } from '../sync/engine';
 
-/** Media servers saved from now on are sent again before the account's list is compared. */
-async function forgetServersSent(): Promise<void> {
-	(await import('../integrations/server-sync')).forgetServersSent();
+/**
+ * This device's media servers are sent again at the next refresh. On sign-out
+ * the servers the account was seen to list are forgotten too.
+ */
+async function forgetServersSent(signedOut = false): Promise<void> {
+	const s = await import('../integrations/server-sync');
+	s.forgetServersSent();
+	if (signedOut) s.forgetConfirmedServers();
 }
 
 /**
@@ -158,7 +163,7 @@ export const auth = {
 		clearToken();
 		await clearAccount();
 		await clearOutbox();
-		await forgetServersSent();
+		await forgetServersSent(true);
 		// Signing out must finish even if the SDK can't be closed.
 		await resetPurchases().catch((err) => console.warn('RevenueCat reset failed', err));
 		notify(null);

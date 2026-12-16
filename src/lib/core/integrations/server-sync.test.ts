@@ -38,7 +38,7 @@ vi.mock('../sync/outbox', () => ({
 }));
 
 // Every request to the API, and the answer each route gives.
-const requests: { method: string; url: string; body: unknown }[] = [];
+const requests: { method: string; url: string; body: unknown; signal?: AbortSignal | null }[] = [];
 let answer: (method: string) => { status: number; body?: unknown } = () => ({
 	status: 200,
 	body: {}
@@ -47,9 +47,17 @@ vi.mock('../net', () => ({
 	resolveApiBase: (u: string) => u,
 	appFetch: async (url: string, init: RequestInit) => {
 		const method = init.method ?? 'GET';
-		requests.push({ method, url, body: init.body ? JSON.parse(String(init.body)) : undefined });
+		requests.push({
+			method,
+			url,
+			body: init.body ? JSON.parse(String(init.body)) : undefined,
+			signal: init.signal
+		});
 		const a = answer(method);
-		return new Response(a.body === undefined ? '' : JSON.stringify(a.body), { status: a.status });
+		// A string is sent as is: Express's HTML error pages.
+		const body =
+			a.body === undefined ? '' : typeof a.body === 'string' ? a.body : JSON.stringify(a.body);
+		return new Response(body, { status: a.status });
 	}
 }));
 
@@ -81,14 +89,20 @@ function server(over: Partial<Connection> = {}, info: Partial<Connection['server
 	return c;
 }
 
-const task = (hostId: string) =>
+const task = (hostId: string, providerName = 'jellyfin') =>
 	({
 		id: 't1',
 		taskID: `integration:${hostId}`,
 		queueKey: 'preferences',
 		jobType: 'sync_integration',
-		payload: { hostId }
+		payload: { hostId, providerName }
 	}) as unknown as SyncTask;
+
+/** Express's answer for a route it doesn't have. */
+const NO_ROUTE = {
+	status: 404,
+	body: '<!DOCTYPE html><pre>Cannot PUT /v1/user/integrations</pre>'
+};
 
 const storage = new Map<string, string>();
 vi.stubGlobal('localStorage', {
@@ -180,7 +194,7 @@ describe('saving a server to the account', () => {
 		]);
 	});
 
-	it('queues only the hostId, so headers never sit in the queue', async () => {
+	it('queues only the hostId and provider, so headers never sit in the queue', async () => {
 		await servers.saveServer({
 			kind: 'jellyfin',
 			url: 'https://jf.example.com/',
@@ -192,15 +206,30 @@ describe('saving a server to the account', () => {
 		await vi.waitFor(() => expect(queued).toHaveLength(1));
 		expect(queued[0]).toEqual({
 			jobType: 'sync_integration',
-			payload: { hostId: 'jf-123' },
+			payload: { hostId: 'jf-123', providerName: 'jellyfin' },
 			taskID: 'integration:jf-123'
 		});
 	});
 
 	it('queues nothing without Lite or Pro', async () => {
 		tier = Tier.FREE;
-		await sync.queueServerSync('jf-123');
+		await sync.queueServerSync('jf-123', 'jellyfin');
 		expect(queued).toEqual([]);
+	});
+
+	it('sends the address without user, password, query, fragment or trailing slash', async () => {
+		server({}, { url: 'https://me:pw@JF.example.com:8920/Jellyfin/?a=1#top' });
+		await sync.runIntegrationTask(task('jf-123'));
+		expect(requests[0].body).toMatchObject({
+			url: 'https://jf.example.com:8920/Jellyfin',
+			port: null
+		});
+	});
+
+	it('reads what is saved under the host for that provider only', async () => {
+		server({ kind: 'audiobookshelf' }, { url: 'https://jf.example.com/', stableId: null });
+		await sync.runIntegrationTask(task('https://jf.example.com', 'jellyfin'));
+		expect(requests.map((r) => r.method)).toEqual(['DELETE']);
 	});
 	it('signed in again at a new address, sends that one and deletes nothing', async () => {
 		server({ kind: 'audiobookshelf' }, { url: 'https://abs.example.com/', stableId: null });
@@ -219,16 +248,37 @@ describe('saving a server to the account', () => {
 });
 
 describe('failures', () => {
-	it('drops a body the API refuses (422) instead of retrying', async () => {
+	it('drops any coded 4xx the API answers instead of parking it', async () => {
 		server();
-		answer = () => ({ status: 422, body: { message: 'bad url', error: 'invalid_request' } });
+		for (const [status, error] of [
+			[422, 'invalid_request'],
+			[400, 'bad_request'],
+			[409, 'conflict'],
+			[404, 'not_found']
+		] as const) {
+			answer = () => ({ status, body: { message: 'no', error } });
+			await expect(sync.runIntegrationTask(task('jf-123'))).resolves.toBeUndefined();
+		}
+	});
+
+	it('counts the task done on an API without the route (Express’s HTML 404)', async () => {
+		server();
+		answer = () => NO_ROUTE;
 		await expect(sync.runIntegrationTask(task('jf-123'))).resolves.toBeUndefined();
 	});
 
-	it('ignores an API without the route (404)', async () => {
+	it('retries an uncoded 4xx', async () => {
 		server();
 		answer = () => ({ status: 404, body: { message: 'Not Found' } });
-		await expect(sync.runIntegrationTask(task('jf-123'))).resolves.toBeUndefined();
+		const err = await sync.runIntegrationTask(task('jf-123')).catch((e) => e);
+		expect(classifyFailure(err, task('jf-123'))).toBe('retry');
+	});
+
+	it('hands the account codes to the account check', async () => {
+		server();
+		answer = () => ({ status: 403, body: { message: 'no', error: 'tier_required' } });
+		const err = await sync.runIntegrationTask(task('jf-123')).catch((e) => e);
+		expect(classifyFailure(err, task('jf-123'))).toBe('account');
 	});
 
 	it('retries a 500 and leaves the servers here alone', async () => {
@@ -318,7 +368,7 @@ describe('fetching saved servers', () => {
 		expect(await sync.savedServerFor('jf-123', 'jellyfin')).toBeNull();
 	});
 
-	it('uses what was fetched at sign-in, and fetches again for a server not in it', async () => {
+	it('reads the account every time, waiting at most 5 seconds', async () => {
 		answer = () => ({
 			status: 200,
 			body: {
@@ -329,9 +379,38 @@ describe('fetching saved servers', () => {
 		});
 		await sync.prefetchSavedServers();
 		expect(await sync.savedServerFor('JF-9', 'jellyfin')).toMatchObject({ hostId: 'jf-9' });
-		expect(requests).toHaveLength(1);
-		await sync.savedServerFor('jf-123', 'jellyfin');
-		expect(requests).toHaveLength(2);
+		expect(await sync.savedServerFor('JF-9', 'jellyfin')).toMatchObject({ hostId: 'jf-9' });
+		expect(requests).toHaveLength(3);
+		expect(requests.at(-1)?.signal).toBeInstanceOf(AbortSignal);
+	});
+
+	it('finds a book imported before its server reported an id, by address', async () => {
+		answer = () => ({
+			status: 200,
+			body: {
+				integrations: [{ hostId: 'jf-9', providerName: 'jellyfin', url: 'https://JF.example.com/' }]
+			}
+		});
+		expect(await sync.savedServerFor('https://jf.example.com', 'jellyfin')).toMatchObject({
+			hostId: 'jf-9'
+		});
+	});
+
+	it('never offers an entry saved as "server-settings"', async () => {
+		answer = () => ({
+			status: 200,
+			body: {
+				integrations: [
+					{
+						hostId: 'server-settings',
+						providerName: 'audiobookshelf',
+						url: 'https://abs.example.com'
+					}
+				]
+			}
+		});
+		expect(await sync.savedServerFor('server-settings', 'audiobookshelf')).toBeNull();
+		expect(await sync.savedServersNotHere(true)).toEqual([]);
 	});
 });
 
@@ -430,7 +509,7 @@ describe('an Audiobookshelf server’s hostId', () => {
 		});
 		expect(c.server?.stableId).toBeNull();
 		expect(servers.hostIdFor(c)).toBe('https://abs.example.com:8443');
-		await sync.runIntegrationTask(task('https://abs.example.com:8443'));
+		await sync.runIntegrationTask(task('https://abs.example.com:8443', 'audiobookshelf'));
 		expect(requests.at(-1)?.body).toMatchObject({
 			hostId: 'https://abs.example.com:8443',
 			url: 'https://abs.example.com:8443'
@@ -454,7 +533,14 @@ describe('an Audiobookshelf server’s hostId', () => {
 	});
 });
 
-describe('servers another device removed from the account', () => {
+describe('the account is the truth', () => {
+	const SENT = 'bookplayer.serversSent';
+	const CONFIRMED = 'bookplayer.serversConfirmed';
+	let clock = 0;
+	/** A root refresh, past the 5-minute wait since the last. */
+	const refresh = () => sync.removeServersGoneFromAccount((clock += 6 * 60_000));
+	const confirmed = () => JSON.parse(storage.get(CONFIRMED) ?? '[]') as string[];
+
 	const onAccount = (...hostIds: string[]) =>
 		(answer = (method) =>
 			method === 'GET'
@@ -472,110 +558,146 @@ describe('servers another device removed from the account', () => {
 					}
 				: { status: 200, body: {} });
 
-	/** Signed in, this device's servers sent, and these seen on the account since. */
-	async function sent(...hostIds: string[]) {
-		await sync.removeServersGoneFromAccount();
-		queued.length = 0;
-		onAccount(...hostIds);
-		await sync.removeServersGoneFromAccount();
-		requests.length = 0;
+	/** Signed in, this device's servers sent, and these seen on the account. */
+	function sent(...confirmedHosts: string[]) {
+		storage.set(SENT, 'acct');
+		storage.set(CONFIRMED, JSON.stringify(confirmedHosts));
 	}
+
+	const apiCalls = () =>
+		requests.filter((r) => r.url.includes('/user/integrations')).map((r) => r.method);
 
 	it('first sends this device’s servers, and removes nothing', async () => {
 		server();
 		onAccount();
-		await sync.removeServersGoneFromAccount();
+		await refresh();
 		expect(queued.map((q) => q.taskID)).toEqual(['integration:jf-123']);
 		expect(requests).toEqual([]);
 		expect(rows.size).toBe(1);
 	});
 
-	it('removes one no longer on the account, without sending anything', async () => {
+	it('sends again after a lapse, except the servers the account was seen to list', async () => {
 		server();
-		server({ id: 'c2' }, { stableId: 'abs-456', url: 'https://other.example.com/' });
-		await sent('jf-123', 'abs-456');
-		onAccount('JF-123');
-		await sync.removeServersGoneFromAccount();
-		expect([...rows.keys()]).toEqual(['c1']);
-		expect(queued).toEqual([]);
-		expect(
-			requests.filter((r) => r.url.includes('/user/integrations')).map((r) => r.method)
-		).toEqual(['GET']);
+		server({ id: 'c2' }, { stableId: 'jf-456', url: 'https://other.example.com/' });
+		sent('jf-123');
+		sync.forgetServersSent();
+		await refresh();
+		expect(queued.map((q) => q.taskID)).toEqual(['integration:jf-456']);
+		expect(confirmed()).toEqual(['jf-123']);
 	});
 
-	it('never removes a server the account never got (refused, or its task dismissed)', async () => {
+	it('forgets the confirmed servers on sign-out only', () => {
+		sent('jf-123');
+		sync.forgetServersSent();
+		expect(confirmed()).toEqual(['jf-123']);
+		sync.forgetConfirmedServers();
+		expect(confirmed()).toEqual([]);
+	});
+
+	it('confirms the servers the account lists', async () => {
 		server();
-		await sent('jf-123');
-		server({ id: 'c2' }, { stableId: 'jf-456', url: 'https://other.example.com/' });
-		answer = () => ({ status: 422, body: { message: 'bad url', error: 'invalid_request' } });
-		await sync.runIntegrationTask(task('jf-456'));
+		sent();
+		onAccount('JF-123');
+		await refresh();
+		expect(confirmed()).toEqual(['jf-123']);
+		expect(queued).toEqual([]);
+	});
+
+	it('removes a confirmed one gone two checks in a row, sending nothing and not signing out', async () => {
+		server({ kind: 'audiobookshelf' }, { url: 'https://abs.example.com/', stableId: null });
+		sent('https://abs.example.com');
+		onAccount();
+		await refresh();
+		expect(rows.size).toBe(1);
+		expect(confirmed()).toEqual(['https://abs.example.com']);
+		await refresh();
+		expect(rows.size).toBe(0);
+		expect(confirmed()).toEqual([]);
+		expect(queued).toEqual([]);
+		expect(apiCalls()).toEqual(['GET', 'GET']);
+		// No logout sent to the server itself.
+		expect(requests.filter((r) => r.url.includes('abs.example.com'))).toEqual([]);
+	});
+
+	it('keeps one gone once, then listed again', async () => {
+		server();
+		sent('jf-123');
+		onAccount();
+		await refresh();
 		onAccount('jf-123');
-		await sync.removeServersGoneFromAccount();
-		expect([...rows.keys()].sort()).toEqual(['c1', 'c2']);
+		await refresh();
+		onAccount();
+		await refresh();
+		expect(rows.size).toBe(1);
+	});
+
+	it('sends one the account never listed, once per launch', async () => {
+		server();
+		sent();
+		answer = (method) =>
+			method === 'GET'
+				? { status: 200, body: { integrations: [] } }
+				: { status: 422, body: { message: 'bad url', error: 'invalid_request' } };
+		await refresh();
+		expect(queued.map((q) => q.taskID)).toEqual(['integration:jf-123']);
+		queued.length = 0;
+		await refresh();
+		expect(queued).toEqual([]);
+		expect(rows.size).toBe(1);
+	});
+
+	it('checks at most every 5 minutes', async () => {
+		server();
+		sent('jf-123');
+		onAccount('jf-123');
+		await sync.removeServersGoneFromAccount(clock);
+		await sync.removeServersGoneFromAccount(clock + 60_000);
+		expect(apiCalls()).toEqual(['GET']);
 	});
 
 	it('removes nothing when a server changes while the list is read', async () => {
 		server();
-		await sent('jf-123');
+		sent('jf-123');
 		onAccount();
+		await refresh();
 		const read = answer;
 		answer = (method) => {
-			void sync.queueServerSync('jf-999');
+			void sync.queueServerSync('jf-999', 'jellyfin');
 			return read(method);
 		};
-		await sync.removeServersGoneFromAccount();
+		await refresh();
 		expect(rows.size).toBe(1);
 	});
 
-	it('removes nothing while a server change waits to be sent', async () => {
+	it('checks nothing while anything waits in the sync queue', async () => {
 		server();
-		await sent('jf-123');
-		await sync.queueServerSync('jf-123');
+		sent('jf-123');
+		queued.push({ jobType: 'update', payload: {}, taskID: 'update:x' });
 		onAccount();
-		await sync.removeServersGoneFromAccount();
+		await refresh();
+		await refresh();
 		expect(rows.size).toBe(1);
 		expect(requests).toEqual([]);
 	});
 
-	it('removes nothing when the list can’t be read, or the API lacks the route', async () => {
+	it('changes nothing when the list can’t be read, or the API lacks the route', async () => {
 		server();
-		await sent('jf-123');
-		for (const status of [500, 404]) {
-			answer = () => ({ status });
-			await sync.removeServersGoneFromAccount();
+		sent('jf-123');
+		for (const a of [{ status: 500 }, NO_ROUTE, { status: 500 }]) {
+			answer = () => a;
+			await refresh();
 		}
 		expect(rows.size).toBe(1);
-	});
-
-	it('sends the servers again once the API has the route, before comparing', async () => {
-		server();
-		await sent('jf-123');
-		answer = () => ({ status: 404 });
-		await sync.runIntegrationTask(task('jf-123'));
-		// The route ships: its first list is empty.
-		onAccount();
-		await sync.removeServersGoneFromAccount();
-		expect(rows.size).toBe(1);
-		expect(queued.map((q) => q.taskID)).toEqual(['integration:jf-123']);
-	});
-
-	it('sends nothing more while the API still lacks the route', async () => {
-		server();
-		await sent('jf-123');
-		answer = () => ({ status: 404 });
-		await sync.runIntegrationTask(task('jf-123'));
-		queued.length = 0;
-		await sync.removeServersGoneFromAccount();
 		expect(queued).toEqual([]);
+		expect(confirmed()).toEqual(['jf-123']);
 	});
 
-	it('sends the servers again after signing out, before comparing', async () => {
+	it('does nothing without Lite or Pro, and sends again once back', async () => {
 		server();
-		await sent('jf-123');
-		sync.forgetServersSent();
-		onAccount();
-		await sync.removeServersGoneFromAccount();
-		expect(rows.size).toBe(1);
-		expect(queued.map((q) => q.taskID)).toEqual(['integration:jf-123']);
+		sent('jf-123');
+		tier = Tier.FREE;
+		await refresh();
+		expect(storage.has(SENT)).toBe(false);
+		expect(requests).toEqual([]);
 	});
 });

@@ -43,9 +43,9 @@ function decode(w: SavedServerWire): SavedServer | null {
 }
 
 export const integrationsApi = {
-	list: () =>
+	list: (signal?: AbortSignal) =>
 		http
-			.get<{ integrations?: SavedServerWire[] }>('/user/integrations')
+			.get<{ integrations?: SavedServerWire[] }>('/user/integrations', { signal })
 			.then((r) => (r.integrations ?? []).map(decode).filter((s): s is SavedServer => s !== null)),
 
 	/** Creates or replaces the server with this `hostId`. Safe to send again. */
