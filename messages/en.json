@@ -623,6 +623,8 @@
 	"player_problem_server_sign_in": "This book streams from your {server} server at {host}. Sign in with your password to play it.",
 	"player_problem_sign_in": "Sign in",
 	"server_status_saved": "Needs password",
+	"server_saved_remove": "Remove {host} from your account",
+	"server_saved_remove_confirm": "Remove {host} from your BookPlayer account? It's removed from your other devices too.",
 	"server_saved_hint": "Servers saved on your BookPlayer account show \"Needs password\". Sign in with your password to use them on this device.",
 	"server_restoring": "Connecting to {host}…"
 }

@@ -55,6 +55,7 @@ interface Saved {
 /** What the fake API and server saw. */
 interface Seen {
 	puts: Record<string, unknown>[];
+	deletes: Record<string, unknown>[];
 	proxyKey: string[];
 }
 
@@ -82,6 +83,10 @@ async function mockApi(page: Page, seen: Seen, saved: Saved = {}) {
 					const body = req.postDataJSON() as Record<string, unknown>;
 					seen.puts.push(body);
 					return send({ integration: body });
+				}
+				if (req.method() === 'DELETE') {
+					seen.deletes.push(req.postDataJSON() as Record<string, unknown>);
+					return send({ success: true });
 				}
 				return send({
 					integrations: [
@@ -235,13 +240,13 @@ async function signInOnLite(page: Page) {
 }
 
 test('a server saved on the account needs only the password here', async ({ page }) => {
-	const seen: Seen = { puts: [], proxyKey: [] };
+	const seen: Seen = { puts: [], deletes: [], proxyKey: [] };
 	await mockApi(page, seen);
 	await mockJellyfin(page, seen);
 	await signInOnLite(page);
 
 	await page.goto('/integrations');
-	const row = page.getByRole('button', { name: /jf\.example\.test/ });
+	const row = page.getByRole('button', { name: /^jf\.example\.test/ });
 	await expect(row).toContainText('Needs password');
 	await expect(row).toContainText('pedro · Jellyfin');
 	await row.click();
@@ -269,7 +274,7 @@ test('a server saved on the account needs only the password here', async ({ page
 });
 
 test('a streamed book asks for the password of its saved server, then plays', async ({ page }) => {
-	const seen: Seen = { puts: [], proxyKey: [] };
+	const seen: Seen = { puts: [], deletes: [], proxyKey: [] };
 	await mockApi(page, seen);
 	await mockJellyfin(page, seen);
 	await signInOnLite(page);
@@ -292,13 +297,13 @@ test('a streamed book asks for the password of its saved server, then plays', as
 });
 
 test('a saved server behind a proxy asks for its header values first', async ({ page }) => {
-	const seen: Seen = { puts: [], proxyKey: [] };
+	const seen: Seen = { puts: [], deletes: [], proxyKey: [] };
 	await mockApi(page, seen, { headers: { 'X-Proxy-Key': '' } });
 	await mockJellyfin(page, seen, 'opensesame');
 	await signInOnLite(page);
 
 	await page.goto('/integrations');
-	await page.getByRole('button', { name: /jf\.example\.test/ }).click();
+	await page.getByRole('button', { name: /^jf\.example\.test/ }).click();
 	const sheet = page.getByRole('dialog', { name: 'Sign in again' });
 	await expect(sheet.getByText(/These header values aren't saved/)).toBeVisible();
 	const value = sheet.getByLabel('X-Proxy-Key');
@@ -316,4 +321,18 @@ test('a saved server behind a proxy asks for its header values first', async ({ 
 	await expect.poll(() => seen.puts.length, { timeout: 15_000 }).toBeGreaterThan(0);
 	expect(seen.puts.at(-1)).toMatchObject({ headers: { 'X-Proxy-Key': '' } });
 	expect(JSON.stringify(seen.puts)).not.toContain('opensesame');
+});
+
+test('a saved server can be removed from the account, as iOS’s swipe does', async ({ page }) => {
+	const seen: Seen = { puts: [], deletes: [], proxyKey: [] };
+	await mockApi(page, seen);
+	await mockJellyfin(page, seen);
+	await signInOnLite(page);
+
+	await page.goto('/integrations');
+	await page.getByRole('button', { name: 'Remove jf.example.test from your account' }).click();
+	await expect(page.getByText(/It's removed from your other devices too/)).toBeVisible();
+	await page.getByRole('button', { name: 'Remove server' }).click();
+	await expect(page.getByText('Needs password')).toHaveCount(0);
+	await expect.poll(() => seen.deletes, { timeout: 15_000 }).toEqual([{ hostId: HOST_ID }]);
 });

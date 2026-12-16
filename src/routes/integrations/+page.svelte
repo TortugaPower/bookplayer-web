@@ -5,7 +5,7 @@
 	import ServerDetailsSheet from '$lib/components/ServerDetailsSheet.svelte';
 	import ServerIcon from '$lib/components/ServerIcon.svelte';
 	import { checkServer, listServers, type ServerHealth } from '$lib/core/integrations/servers';
-	import { savedServersNotHere } from '$lib/core/integrations/server-sync';
+	import { queueServerSync, savedServersNotHere } from '$lib/core/integrations/server-sync';
 	import type { SavedServer } from '$lib/core/api/integrations';
 	import type { ServerKind } from '$lib/core/integrations/media-servers';
 	import {
@@ -66,6 +66,15 @@
 		saved = await savedServersNotHere(fresh);
 	}
 
+	/** The saved server whose removal from the account is being confirmed. */
+	let removingSaved = $state<string | null>(null);
+
+	async function removeSaved(s: SavedServer) {
+		removingSaved = null;
+		saved = saved.filter((x) => x.hostId !== s.hostId);
+		await queueServerSync(s.hostId, s.providerName);
+	}
+
 	$effect(() => {
 		void loadConnections();
 		void loadSaved(true);
@@ -97,6 +106,11 @@
 		addServer(add);
 	});
 
+	// Names two servers share: those rows show their address to tell them apart.
+	const clashing = $derived(
+		servers.map((c) => c.name).filter((n, i, all) => all.indexOf(n) !== all.lastIndexOf(n))
+	);
+
 	const host = (url: string) => {
 		try {
 			return new URL(url).host;
@@ -125,7 +139,8 @@
 						<span class="account">
 							<span>{c.name}</span>
 							<span class="sub"
-								>{c.server?.username ?? m.server_anonymous()} · {c.kind === 'jellyfin'
+								>{#if clashing.includes(c.name)}{host(c.server?.url ?? '')} ·
+								{/if}{c.server?.username ?? m.server_anonymous()} · {c.kind === 'jellyfin'
 									? m.server_jellyfin()
 									: m.server_audiobookshelf()}</span
 							>
@@ -160,23 +175,45 @@
 				</div>
 			{/each}
 			{#each saved as s (s.hostId)}
-				<button
-					type="button"
-					class="row link conn"
-					onclick={() => addServer(s.providerName as ServerKind, s)}
-				>
-					<ServerIcon kind={s.providerName} size={40} />
-					<span class="account">
-						<span>{host(s.url)}</span>
-						<span class="sub"
-							>{s.username ?? m.server_anonymous()} · {s.providerName === 'jellyfin'
-								? m.server_jellyfin()
-								: m.server_audiobookshelf()}</span
+				{#if removingSaved === s.hostId}
+					<div class="row conn confirm-row">
+						<p class="muted">{m.server_saved_remove_confirm({ host: host(s.url) })}</p>
+						<div class="actions">
+							<button type="button" class="btn" onclick={() => (removingSaved = null)}
+								>{m.common_cancel()}</button
+							>
+							<button type="button" class="btn danger" onclick={() => removeSaved(s)}
+								>{m.server_remove()}</button
+							>
+						</div>
+					</div>
+				{:else}
+					<div class="row conn server-row">
+						<button
+							type="button"
+							class="conn-link"
+							onclick={() => addServer(s.providerName as ServerKind, s)}
 						>
-					</span>
-					<span class="status saved">{m.server_status_saved()}</span>
-					<Icon name="chevron" size={16} />
-				</button>
+							<ServerIcon kind={s.providerName} size={40} />
+							<span class="account">
+								<span>{host(s.url)}</span>
+								<span class="sub"
+									>{s.username ?? m.server_anonymous()} · {s.providerName === 'jellyfin'
+										? m.server_jellyfin()
+										: m.server_audiobookshelf()}</span
+								>
+							</span>
+							<span class="status saved">{m.server_status_saved()}</span>
+						</button>
+						<!-- As iOS's swipe: no connection here holds it, so its task deletes it. -->
+						<button
+							type="button"
+							class="gear"
+							aria-label={m.server_saved_remove({ host: host(s.url) })}
+							onclick={() => (removingSaved = s.hostId)}><Icon name="close" size={18} /></button
+						>
+					</div>
+				{/if}
 			{/each}
 		</div>
 		{#if saved.length}<p class="hint">{m.server_saved_hint()}</p>{/if}
@@ -474,6 +511,23 @@
 		to {
 			opacity: 1;
 		}
+	}
+	button.conn-link {
+		background: none;
+		border: 0;
+		font: inherit;
+		text-align: start;
+		cursor: pointer;
+	}
+	.confirm-row {
+		flex-direction: column;
+		align-items: stretch;
+		gap: 12px;
+	}
+	.confirm-row .actions {
+		display: flex;
+		gap: 8px;
+		justify-content: flex-end;
 	}
 	.conn-chev {
 		align-self: stretch;
