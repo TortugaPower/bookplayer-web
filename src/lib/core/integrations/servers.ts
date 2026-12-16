@@ -41,11 +41,19 @@ export function isServerKind(kind: string): kind is ServerKind {
 }
 
 export async function listServers(kind?: ServerKind): Promise<Connection[]> {
-	const all = kind ? await listConnections(kind) : await listConnections();
-	const servers = all.filter((c) => isServerKind(c.kind) && c.server);
-	await giveUuids(servers);
-	return servers;
+	const read = async () =>
+		(kind ? await listConnections(kind) : await listConnections()).filter(
+			(c) => isServerKind(c.kind) && c.server
+		);
+	const servers = await read();
+	if (!servers.some((c) => !c.server!.uuid)) return servers;
+	// One migration at a time: readers at the same moment share its uuids.
+	migrating ??= giveUuids().finally(() => (migrating = null));
+	await migrating;
+	return read();
 }
+
+let migrating: Promise<void> | null = null;
 
 const hostKey = (c: Connection) => `${c.kind}|${hostIdFor(c).toLowerCase()}`;
 
@@ -53,7 +61,8 @@ const hostKey = (c: Connection) => `${c.kind}|${hostIdFor(c).toLowerCase()}`;
  * Once, for rows saved before uuids: one per host, shared by every account
  * on it, saved right away so it never changes.
  */
-async function giveUuids(servers: Connection[]): Promise<void> {
+async function giveUuids(): Promise<void> {
+	const servers = (await listConnections()).filter((c) => isServerKind(c.kind) && c.server);
 	const missing = servers.filter((c) => !c.server!.uuid);
 	if (!missing.length) return;
 	const byHost = new Map<string, string>();

@@ -703,6 +703,18 @@ describe('the account is the truth', () => {
 		expect(requests).toEqual([]);
 	});
 
+	it('takes a 200 that isn’t a list for a failed read', async () => {
+		server();
+		sent('jf-123');
+		for (const body of ['<html>Sign in to the Wi-Fi</html>', {}, { integrations: null }]) {
+			answer = () => ({ status: 200, body });
+			await refresh();
+		}
+		expect(rows.size).toBe(1);
+		expect(confirmed()).toEqual(['jf-123']);
+		expect(queued).toEqual([]);
+	});
+
 	it('changes nothing when the list can’t be read, or the API lacks the route', async () => {
 		server();
 		sent('jf-123');
@@ -730,6 +742,15 @@ describe('a server’s uuid', () => {
 	const login = { token: 't', userId: 'u1', username: 'reader', name: 'reader', stableId: null };
 	const putAnswers = (...answers: { status: number; body?: unknown }[]) =>
 		(answer = (method) => (method === 'PUT' ? answers.shift()! : { status: 200, body: {} }));
+
+	it('gives one set of uuids to readers at the same moment', async () => {
+		server({ id: 'c1' }, { uuid: undefined });
+		server({ id: 'c2', accountId: 'u2', createdAt: 2 }, { uuid: undefined });
+		const [a, b] = await Promise.all([servers.listServers(), servers.listServers()]);
+		const stored = rows.get('c1')!.server!.uuid;
+		expect(a.map((c) => c.server!.uuid)).toEqual([stored, stored]);
+		expect(b.map((c) => c.server!.uuid)).toEqual([stored, stored]);
+	});
 
 	it('gives rows saved before uuids one each per host, kept from then on', async () => {
 		server({ id: 'c1' }, { uuid: undefined });

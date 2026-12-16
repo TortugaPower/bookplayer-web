@@ -49,8 +49,14 @@ function decode(w: SavedServerWire): SavedServer | null {
 export const integrationsApi = {
 	list: (signal?: AbortSignal) =>
 		http
-			.get<{ integrations?: SavedServerWire[] }>('/user/integrations', { signal })
-			.then((r) => (r.integrations ?? []).map(decode).filter((s): s is SavedServer => s !== null)),
+			.get<{ integrations?: SavedServerWire[] } | string | null>('/user/integrations', { signal })
+			.then((r) => {
+				// Anything but a list (a captive portal's page, a changed API) is a
+				// failed read, never "no servers saved".
+				if (!r || typeof r !== 'object' || !Array.isArray(r.integrations))
+					throw new Error('Unexpected answer from /user/integrations');
+				return r.integrations.map(decode).filter((s): s is SavedServer => s !== null);
+			}),
 
 	/** Creates or replaces the server with this `hostId`. Safe to send again. */
 	put: (body: SavedServerInput) =>
