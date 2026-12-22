@@ -159,6 +159,8 @@ export class PlayerEngine {
 	/** Pause pressed since the last hand-over: a book put back stays paused. */
 	private pausedSinceHandover = false;
 	private siblings: LibraryItem[] = [];
+	/** The list the book of the open problem was loaded with, for playing it again after a fix. */
+	private problemSiblings: LibraryItem[] = [];
 	private seekingTo: number | null = null;
 
 	constructor() {
@@ -374,6 +376,17 @@ export class PlayerEngine {
 				);
 				return;
 			}
+			if (server.kind === 'refused' && !hasCloudCopy) {
+				await this.reportAndSkip(
+					'refused',
+					item,
+					f,
+					opts.autoplay ?? false,
+					snapshot,
+					String(server.status)
+				);
+				return;
+			}
 			if (server.kind === 'url' || hasCloudCopy) {
 				if (can.streamCloud(tier)) continue;
 				this.restore(snapshot);
@@ -505,18 +518,20 @@ export class PlayerEngine {
 		const current = this.currentFile();
 		const file = current?.item ?? this.state.item;
 		const position = this.state.position;
+		const wasPlaying = this.state.playing;
 		this.stopTicks();
+		const resume = async (url: string) => {
+			const a = this.ensureAudio();
+			a.src = url;
+			a.load();
+			await this.seekElement(Math.max(0, position - (current?.start ?? 0)));
+			if (wasPlaying) await a.play();
+		};
 		if (this.remoteSource && file && this.resignedFor !== file.uuid) {
 			this.resignedFor = file.uuid;
 			this.resignedAt = position;
-			const wasPlaying = this.state.playing;
 			try {
-				const url = await this.sourceFor(file, true);
-				const a = this.ensureAudio();
-				a.src = url;
-				a.load();
-				await this.seekElement(Math.max(0, position - (current?.start ?? 0)));
-				if (wasPlaying) await a.play();
+				await resume(await this.sourceFor(file, true));
 				return;
 			} catch {
 				/* fall through to diagnosis */
@@ -535,6 +550,13 @@ export class PlayerEngine {
 			if (reason === 'refused' && (detail === '404' || detail === '401') && file) {
 				try {
 					const server = await streamSourceFor(file);
+					// A new link since the refused one (its token was refreshed): play that.
+					if (detail === '401' && server.kind === 'url' && server.url !== this.remoteSource) {
+						this.remoteSource = server.url;
+						this.resignedAt = position;
+						await resume(server.url);
+						return;
+					}
 					const refusedHere = detail === '401' && server.kind === 'url';
 					if (server.kind === 'expired' || refusedHere) {
 						reason = 'server_expired';
@@ -986,6 +1008,8 @@ export class PlayerEngine {
 		serverId?: string
 	): Promise<void> {
 		if (!item) return;
+		// Before a restore below puts back the previous book's list.
+		this.problemSiblings = this.siblings;
 		const playable = this.siblings.filter((s) => s.type !== ItemType.FOLDER);
 		const i = playable.findIndex((s) => s.uuid === item.uuid);
 		const next = i === -1 || !this.advanceOnFailure ? null : (playable[i + 1] ?? null);
@@ -1048,8 +1072,9 @@ export class PlayerEngine {
 	 * from its saved spot, and plays, as a play you asked for.
 	 */
 	async retryAfterSignIn(item: LibraryItem): Promise<void> {
+		const siblings = this.problemSiblings;
 		this.clearProblem();
-		await this.load(item, { autoplay: true });
+		await this.load(item, { autoplay: true, siblings });
 	}
 
 	/** Close the problem without moving on, e.g. to fix it or to go elsewhere. */

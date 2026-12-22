@@ -188,6 +188,18 @@ describe('a book whose server refused its sign-in', () => {
 		expect(markExpired).toHaveBeenCalledWith('s1');
 	});
 
+	it('a 403 is this account not being allowed to open it: refused, and the sign-in stands', async () => {
+		const single = (await streamBooks(server, [book('j9', 'Dune')])).added[0];
+		markExpired.mockClear();
+		streamFiles.mockRejectedValueOnce(Object.assign(new SessionExpiredError(), { status: 403 }));
+		expect(await streamSourceFor(single)).toEqual({
+			kind: 'refused',
+			provider: 'audiobookshelf',
+			status: 403
+		});
+		expect(markExpired).not.toHaveBeenCalled();
+	});
+
 	it('a server not saved here is still missing', async () => {
 		const single = (await streamBooks(server, [book('j8', 'Dune')])).added[0];
 		serverForResource.mockResolvedValueOnce(null);

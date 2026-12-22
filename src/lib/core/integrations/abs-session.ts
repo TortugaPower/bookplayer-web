@@ -36,6 +36,15 @@ export function tokenExpiry(token: string): number | null {
 	}
 }
 
+/**
+ * When each connection last refreshed here. A token just refreshed isn't
+ * refreshed ahead of time again for a minute, even if it already looks about to
+ * expire (a clock running ahead, a server handing out tokens of a few
+ * minutes): that would refresh on every call. The 401 path still covers it.
+ */
+const refreshedAt = new Map<string, number>();
+const REFRESH_AGAIN_AFTER_MS = 60_000;
+
 export function aboutToExpire(token: string, now = Date.now()): boolean {
 	const exp = tokenExpiry(token);
 	return exp !== null && exp - now < REFRESH_MARGIN_MS;
@@ -51,6 +60,7 @@ export async function absAccessToken(
 ): Promise<string | null> {
 	const token = await openSecret(c.token);
 	if (!token || !c.refreshToken || !aboutToExpire(token)) return token;
+	if (Date.now() - (refreshedAt.get(c.id) ?? 0) < REFRESH_AGAIN_AFTER_MS) return token;
 	try {
 		return (await refreshOnce(c.id, token, headers)) ?? token;
 	} catch {
@@ -126,6 +136,7 @@ async function refresh(
 		token: await sealSecret(next.accessToken),
 		refreshToken: await sealSecret(next.refreshToken ?? refreshToken)
 	} satisfies Connection);
+	refreshedAt.set(id, Date.now());
 	notifyConnections();
 	return next.accessToken;
 }

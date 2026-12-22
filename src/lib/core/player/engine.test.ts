@@ -402,6 +402,48 @@ describe('a book whose server refused its sign-in', () => {
 		expect(engine.state.problem).toMatchObject({ reason: 'server_expired', serverId: 's1' });
 	});
 
+	it("plays the new link when the refused one's token has been refreshed since", async () => {
+		const engine = idle();
+		const audio = {
+			src: '',
+			readyState: 1,
+			currentTime: 0,
+			duration: 5000,
+			load: vi.fn(),
+			play: vi.fn(async () => {}),
+			addEventListener: vi.fn(),
+			removeEventListener: vi.fn()
+		};
+		const internals = engine as unknown as {
+			audio: unknown;
+			remoteSource: string | null;
+			resignedFor: string | null;
+			onMediaError(): Promise<void>;
+		};
+		internals.audio = audio;
+		internals.remoteSource = 'https://abs.test/api/items/i1/file/7?token=old';
+		internals.resignedFor = streamed.uuid;
+		engine.state = { ...engine.state, position: 50 };
+		appFetch.mockResolvedValueOnce(new Response(null, { status: 401 }));
+		const fresh = 'https://abs.test/api/items/i1/file/7?token=new';
+		streamSourceFor.mockResolvedValueOnce({ kind: 'url', url: fresh, serverId: 's1' } as never);
+		await internals.onMediaError();
+		expect(audio.src).toBe(fresh);
+		expect(audio.currentTime).toBe(50);
+		expect(engine.state.problem).toBeNull();
+	});
+
+	it('a book this account may not open (403) is refused, not a sign-in to ask for', async () => {
+		streamSourceFor.mockResolvedValueOnce({
+			kind: 'refused',
+			provider: 'audiobookshelf',
+			status: 403
+		} as never);
+		const engine = idle(true);
+		await engine.load(streamed);
+		expect(engine.state.problem).toMatchObject({ reason: 'refused', detail: '403' });
+	});
+
 	it('signed in again, loads the book again from its saved spot, to play', async () => {
 		const engine = idle();
 		const load = vi.spyOn(engine, 'load').mockResolvedValue(undefined);
@@ -416,9 +458,12 @@ describe('a book whose server refused its sign-in', () => {
 				skipped: false
 			}
 		};
+		const folder = [saved, { ...book, uuid: 'b7' }];
+		(engine as unknown as { problemSiblings: LibraryItem[] }).problemSiblings = folder;
 		await engine.retryAfterSignIn(saved);
 		expect(engine.state.problem).toBeNull();
-		expect(load).toHaveBeenCalledWith(saved, { autoplay: true });
+		// In the list it was loaded with, not the one put back after it failed.
+		expect(load).toHaveBeenCalledWith(saved, { autoplay: true, siblings: folder });
 	});
 });
 
