@@ -489,9 +489,15 @@ export class PlayerEngine {
 		return chapters;
 	}
 
-	private async sourceFor(file: LibraryItem, forceResign = false): Promise<string> {
+	/** `loadToken`: the load asking; a load since owns the player, and nothing here is changed for it. */
+	private async sourceFor(
+		file: LibraryItem,
+		forceResign = false,
+		loadToken = this.loadToken
+	): Promise<string> {
 		const files = await getFiles();
 		const local = await audioUrl(file);
+		if (loadToken !== this.loadToken) throw new StaleLoadError();
 		if (local) {
 			if (this.objectUrl) files.releaseUrl(this.objectUrl);
 			this.objectUrl = local;
@@ -501,6 +507,7 @@ export class PlayerEngine {
 		// A connected media server comes first; BookPlayer's cloud copy is the fallback.
 		const server = await streamSourceFor(file);
 		const url = server.kind === 'url' ? server.url : await freshRemoteURL(file, forceResign);
+		if (loadToken !== this.loadToken) throw new StaleLoadError();
 		if (!url) throw new Error('No playable URL');
 		this.remoteSource = url;
 		return url;
@@ -519,6 +526,9 @@ export class PlayerEngine {
 		const file = current?.item ?? this.state.item;
 		const position = this.state.position;
 		const wasPlaying = this.state.playing;
+		// Another book chosen while this one is looked into owns the player then.
+		const loadToken = this.loadToken;
+		const stale = () => loadToken !== this.loadToken;
 		this.stopTicks();
 		const resume = async (url: string) => {
 			const a = this.ensureAudio();
@@ -531,9 +541,10 @@ export class PlayerEngine {
 			this.resignedFor = file.uuid;
 			this.resignedAt = position;
 			try {
-				await resume(await this.sourceFor(file, true));
+				await resume(await this.sourceFor(file, true, loadToken));
 				return;
 			} catch {
+				if (stale()) return;
 				/* fall through to diagnosis */
 			}
 		}
@@ -542,6 +553,7 @@ export class PlayerEngine {
 		let serverId: string | undefined;
 		if (this.remoteSource) {
 			const diag = await diagnoseRemote(this.remoteSource);
+			if (stale()) return;
 			reason = diag.reason;
 			detail = diag.detail;
 			// A 404 from the cloud: a book streamed from a media server on another
@@ -550,6 +562,7 @@ export class PlayerEngine {
 			if (reason === 'refused' && (detail === '404' || detail === '401') && file) {
 				try {
 					const server = await streamSourceFor(file);
+					if (stale()) return;
 					// A new link since the refused one (its token was refreshed): play that.
 					if (detail === '401' && server.kind === 'url' && server.url !== this.remoteSource) {
 						this.remoteSource = server.url;
@@ -588,8 +601,13 @@ export class PlayerEngine {
 		const a = this.ensureAudio();
 		let early: Promise<void> | null = null;
 		if (idx !== this.fileIndex) {
-			const src = await this.sourceFor(file.item);
-			if (token !== this.loadToken) return;
+			let src: string;
+			try {
+				src = await this.sourceFor(file.item, false, token);
+			} catch (err) {
+				if (err instanceof StaleLoadError) return;
+				throw err;
+			}
 			this.fileIndex = idx;
 			a.src = src;
 			a.load();
@@ -1399,6 +1417,13 @@ export class PlayerEngine {
 			loading: false,
 			error: null
 		});
+	}
+}
+
+/** A load asked for something, and another load has taken the player since. */
+class StaleLoadError extends Error {
+	constructor() {
+		super('STALE_LOAD');
 	}
 }
 

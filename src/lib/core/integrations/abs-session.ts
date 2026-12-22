@@ -44,6 +44,15 @@ export function tokenExpiry(token: string): number | null {
  */
 const refreshedAt = new Map<string, number>();
 const REFRESH_AGAIN_AFTER_MS = 60_000;
+/**
+ * When a refresh ahead of a call last failed (an unreachable server). Not
+ * tried again for a while, so a book of many files away from home doesn't
+ * wait on it for each one; a 401 still tries, since the server answered.
+ */
+const failedAt = new Map<string, number>();
+const RETRY_FAILED_AFTER_MS = 30_000;
+
+const within = (at: number | undefined, ms: number) => Date.now() - (at ?? 0) < ms;
 
 export function aboutToExpire(token: string, now = Date.now()): boolean {
 	const exp = tokenExpiry(token);
@@ -60,11 +69,20 @@ export async function absAccessToken(
 ): Promise<string | null> {
 	const token = await openSecret(c.token);
 	if (!token || !c.refreshToken || !aboutToExpire(token)) return token;
-	if (Date.now() - (refreshedAt.get(c.id) ?? 0) < REFRESH_AGAIN_AFTER_MS) return token;
+	// Held off: the stored token, not the one in the caller's copy (a download
+	// batch keeps its copy for hours, and a refresh since replaced it).
+	if (
+		within(refreshedAt.get(c.id), REFRESH_AGAIN_AFTER_MS) ||
+		within(failedAt.get(c.id), RETRY_FAILED_AFTER_MS)
+	) {
+		const now = await getConnection(c.id);
+		return (now && (await openSecret(now.token))) ?? token;
+	}
 	try {
 		return (await refreshOnce(c.id, token, headers)) ?? token;
 	} catch {
 		// Couldn't refresh now: the call goes out with this one, and answers for itself.
+		failedAt.set(c.id, Date.now());
 		return token;
 	}
 }
@@ -137,6 +155,7 @@ async function refresh(
 		refreshToken: await sealSecret(next.refreshToken ?? refreshToken)
 	} satisfies Connection);
 	refreshedAt.set(id, Date.now());
+	failedAt.delete(id);
 	notifyConnections();
 	return next.accessToken;
 }

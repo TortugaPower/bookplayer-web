@@ -433,6 +433,34 @@ describe('a book whose server refused its sign-in', () => {
 		expect(engine.state.problem).toBeNull();
 	});
 
+	it('leaves a book chosen while it looked into the failure alone', async () => {
+		const engine = idle();
+		const audio = { src: 'https://new.book/file', load: vi.fn() };
+		const internals = engine as unknown as {
+			audio: unknown;
+			remoteSource: string | null;
+			resignedFor: string | null;
+			loadToken: number;
+			onMediaError(): Promise<void>;
+		};
+		internals.audio = audio;
+		internals.remoteSource = 'https://abs.test/api/items/i1/file/7?token=old';
+		internals.resignedFor = streamed.uuid;
+		appFetch.mockResolvedValueOnce(new Response(null, { status: 401 }));
+		let answer: (s: unknown) => void = () => undefined;
+		streamSourceFor.mockClear();
+		streamSourceFor.mockReturnValueOnce(new Promise((r) => (answer = r)) as never);
+		const failing = internals.onMediaError();
+		await vi.waitFor(() => expect(streamSourceFor).toHaveBeenCalled());
+		// Another book loads meanwhile.
+		internals.loadToken++;
+		answer({ kind: 'url', url: 'https://abs.test/api/items/i1/file/7?token=new', serverId: 's1' });
+		await failing;
+		expect(audio.src).toBe('https://new.book/file');
+		expect(audio.load).not.toHaveBeenCalled();
+		expect(engine.state.problem).toBeNull();
+	});
+
 	it('a book this account may not open (403) is refused, not a sign-in to ask for', async () => {
 		streamSourceFor.mockResolvedValueOnce({
 			kind: 'refused',
