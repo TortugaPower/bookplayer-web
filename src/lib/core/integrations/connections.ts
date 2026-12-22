@@ -33,6 +33,12 @@ export interface Connection {
 	accountId: string | null;
 	/** Sealed with `sealSecret`. */
 	token: string;
+	/**
+	 * Audiobookshelf's refresh token (2.26.0+), sealed like `token`. Renews
+	 * `token`, which then lasts an hour (abs-session.ts). Kept on this device
+	 * only: never sent to the account.
+	 */
+	refreshToken?: string | null;
 	createdAt: number;
 	hardcover?: HardcoverOptions;
 	/** Jellyfin and Audiobookshelf only. */

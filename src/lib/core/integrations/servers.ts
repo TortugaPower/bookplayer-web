@@ -15,6 +15,7 @@ import { uuid } from '../id';
 import { openSecret, sealSecret } from '../auth/session';
 import type { ExternalResource } from '../types';
 import { canonicalServerKey } from './address';
+import { absAccessToken, absTokenAfterRejecting } from './abs-session';
 import {
 	connectionToken,
 	listConnections,
@@ -56,12 +57,31 @@ export async function serverHeaders(c: Connection): Promise<Record<string, strin
 	}
 }
 
-/** URL, token and headers for calls to this server. Null token when it can't be read back. */
+/**
+ * URL, token and headers for calls to this server, asked for right before
+ * they're made: an Audiobookshelf token is refreshed first when about to
+ * expire, and again after a 401. Null token when it can't be read back.
+ */
 export async function serverAuth(c: Connection): Promise<ServerAuth> {
+	const headers = await serverHeaders(c);
+	if (c.kind !== 'audiobookshelf' || !c.refreshToken)
+		return { url: c.server?.url ?? '', token: await connectionToken(c), headers };
 	return {
 		url: c.server?.url ?? '',
-		token: await connectionToken(c),
-		headers: await serverHeaders(c)
+		token: await absAccessToken(c, headers),
+		headers,
+		renew: (rejected) => absTokenAfterRejecting(c.id, rejected, headers)
+	};
+}
+
+/** What signing out needs: a current token, and the refresh token that ends the session. */
+async function logoutAuth(c: Connection): Promise<ServerAuth> {
+	const auth = await serverAuth(c);
+	// Read after: a refresh just now rotated it.
+	const now = c.refreshToken ? await getConnection(c.id) : undefined;
+	return {
+		...auth,
+		refreshToken: now?.refreshToken ? await openSecret(now.refreshToken) : null
 	};
 }
 
@@ -111,6 +131,7 @@ export async function saveServer(input: {
 		name: input.name,
 		accountId: input.login.userId,
 		token: await sealSecret(input.login.token),
+		refreshToken: input.login.refreshToken ? await sealSecret(input.login.refreshToken) : null,
 		createdAt: existing?.createdAt ?? Date.now(),
 		server: {
 			url: input.url,
@@ -121,12 +142,12 @@ export async function saveServer(input: {
 			expired: false
 		}
 	};
-	// Audiobookshelf tokens are revoked when replaced; Jellyfin's are not (Android).
+	// Audiobookshelf tokens are revoked when replaced, with their session; Jellyfin's are not (Android).
 	if (existing && input.kind === 'audiobookshelf') {
 		const old = await connectionToken(existing);
 		if (old && old !== input.login.token)
 			void clientFor(input.kind)
-				.logout(await serverAuth(existing))
+				.logout(await logoutAuth(existing))
 				.catch(() => undefined);
 	}
 	await store.put('connections', row);
@@ -154,13 +175,13 @@ export async function markExpired(id: string): Promise<void> {
 	if (c?.server && !c.server.expired) await updateServer(id, { server: { expired: true } });
 }
 
-/** Remove a server and revoke its token. Streamed books stay. */
+/** Remove a server and revoke its token and session. Streamed books stay. */
 export async function removeServer(id: string): Promise<void> {
 	const c = await getConnection(id);
 	if (!c) return;
 	if (isServerKind(c.kind))
 		void clientFor(c.kind)
-			.logout(await serverAuth(c))
+			.logout(await logoutAuth(c))
 			.catch(() => undefined);
 	await (await getStore()).delete('connections', id);
 	notifyConnections();

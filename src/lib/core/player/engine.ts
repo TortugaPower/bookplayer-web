@@ -231,6 +231,9 @@ export class PlayerEngine {
 		a.addEventListener('waiting', () => this.emit({ loading: true }));
 		a.addEventListener('playing', () => {
 			this.playedThisLoad = true;
+			// Playing again after a re-signed link: the next failure gets its own retry
+			// (a media server's token, good for an hour, can lapse again in a long book).
+			this.resignedFor = null;
 			this.emit(settled());
 		});
 		a.addEventListener('error', () => void this.onMediaError());
@@ -485,8 +488,10 @@ export class PlayerEngine {
 
 	/**
 	 * A failed remote stream is usually a stale or refused link, which the
-	 * browser reports as a format error. Re-sign it once and resume at the
-	 * same position; if that fails too, find out why before reporting.
+	 * browser reports as a format error: a cloud link past its signature, or a
+	 * media server's token past its hour (a seek or a rebuffer asks again).
+	 * Build it again once (with a current token) and resume at the same
+	 * position; if that fails too, find out why before reporting.
 	 */
 	private async onMediaError(): Promise<void> {
 		const code = this.audio?.error?.code;

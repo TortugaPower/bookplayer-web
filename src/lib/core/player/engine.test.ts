@@ -11,6 +11,12 @@ const streamSourceFor = vi.fn(
 vi.mock('../integrations/media-sync', () => ({ streamSourceFor }));
 const appFetch = vi.fn(async () => new Response(null, { status: 404 }));
 vi.mock('../net', async (original) => ({ ...(await original<object>()), appFetch }));
+// Nothing stored here: every book streams.
+vi.mock('../library/audio', () => ({
+	audioUrl: async () => null,
+	audioOpen: async () => null,
+	audioExists: async () => false
+}));
 
 const { PlayerEngine } = await import('./engine');
 
@@ -252,6 +258,54 @@ describe('a cloud file that is not there (HTTP 404)', () => {
 		await (engine as unknown as Failing).onMediaError();
 		expect(engine.state.problem?.reason).toBe('refused');
 		expect(engine.state.problem?.detail).toBe('404');
+	});
+});
+
+describe('a stream whose link stopped working (a media server token past its hour)', () => {
+	type Retrying = {
+		audio: unknown;
+		remoteSource: string | null;
+		onMediaError(): Promise<void>;
+	};
+	const streamed = { uuid: 'b5', type: ItemType.BOOK, title: 'Hyperion' } as LibraryItem;
+	const old = 'https://abs.test/api/items/i1/file/7?token=old';
+	const fresh = 'https://abs.test/api/items/i1/file/7?token=new';
+
+	function failMidway() {
+		const engine = new PlayerEngine();
+		engine.state = { ...engine.state, item: streamed, position: 1234, playing: false };
+		const audio = {
+			src: old,
+			readyState: 1,
+			currentTime: 0,
+			duration: 5000,
+			error: { code: 2 },
+			load: vi.fn(),
+			play: vi.fn(async () => {}),
+			pause: vi.fn(),
+			removeAttribute: vi.fn(),
+			addEventListener: vi.fn(),
+			removeEventListener: vi.fn()
+		};
+		const internals = engine as unknown as Retrying;
+		internals.audio = audio;
+		internals.remoteSource = old;
+		return { engine, audio, internals };
+	}
+
+	it('builds the link again with a current token and goes back to where it was, once', async () => {
+		const { engine, audio, internals } = failMidway();
+		streamSourceFor.mockResolvedValueOnce({ kind: 'url', url: fresh } as never);
+		await internals.onMediaError();
+		expect(audio.src).toBe(fresh);
+		expect(audio.load).toHaveBeenCalledTimes(1);
+		expect(audio.currentTime).toBe(1234);
+		expect(engine.state.problem).toBeNull();
+
+		// Failing again right away: shown, not retried.
+		await internals.onMediaError();
+		expect(audio.load).toHaveBeenCalledTimes(1);
+		expect(engine.state.problem?.reason).toBe('refused');
 	});
 });
 
