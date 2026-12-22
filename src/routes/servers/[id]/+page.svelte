@@ -103,7 +103,11 @@
 	});
 
 	function fail(err: unknown) {
-		if (err instanceof SessionExpiredError) {
+		// A 403 is this user's permissions, not the sign-in: an ordinary error.
+		if (err instanceof SessionExpiredError && err.status === 403) {
+			problem = 'error';
+			errorText = 'HTTP 403';
+		} else if (err instanceof SessionExpiredError) {
 			problem = 'expired';
 			if (server) void markExpired(server.id);
 		} else if (err instanceof UnreachableError) problem = 'unreachable';

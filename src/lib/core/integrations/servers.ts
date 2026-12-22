@@ -221,6 +221,9 @@ export async function checkServer(c: Connection): Promise<ServerHealth> {
 		if (c.server.expired) await updateServer(c.id, { server: { expired: false } });
 		return { state: 'online' };
 	} catch (err) {
+		// A 403 is this user's permissions: signing in again won't help.
+		if (err instanceof SessionExpiredError && err.status === 403)
+			return { state: 'error', detail: 'HTTP 403' };
 		if (err instanceof SessionExpiredError) {
 			await markExpired(c.id);
 			return { state: 'expired' };

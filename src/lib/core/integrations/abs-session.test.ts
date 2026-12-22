@@ -140,6 +140,15 @@ describe('the token for a call', () => {
 		warn.mockRestore();
 	});
 
+	it("uses the token a renewal saved, not the caller's older copy", async () => {
+		const copy = save(jwt(30, 'refused'));
+		// A 401 elsewhere renewed it since.
+		const renewed = jwt(60, 'renewed');
+		save(renewed, 'r2');
+		expect(await absAccessToken(copy, headers)).toBe(renewed);
+		expect(appFetch).not.toHaveBeenCalled();
+	});
+
 	it('two calls at once make one refresh', async () => {
 		const fresh = jwt(60, 'fresh');
 		appFetch.mockResolvedValue(reply({ user: { accessToken: fresh, refreshToken: 'r2' } }));
