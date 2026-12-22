@@ -266,7 +266,7 @@ async function downloadToStore(req: {
 	} catch {
 		throw new UnreachableError(req.url);
 	}
-	if (res.status === 401 || res.status === 403) throw new SessionExpiredError();
+	if (res.status === 401 || res.status === 403) throw new SessionExpiredError(res.status);
 	if (!res.ok) throw new ServerHttpError(res.status, `HTTP ${res.status}`);
 	if (!res.body || /zip/i.test(res.headers.get('content-type') ?? '')) {
 		await res.body?.cancel().catch(() => {});
@@ -310,7 +310,7 @@ async function downloadNatively(
 		if (message.startsWith('io: ')) throw new Error(message.slice(4), { cause: err });
 		throw new UnreachableError(req.url, message);
 	}
-	if (r.status === 401 || r.status === 403) throw new SessionExpiredError();
+	if (r.status === 401 || r.status === 403) throw new SessionExpiredError(r.status);
 	if (r.status < 200 || r.status >= 300) throw new ServerHttpError(r.status, `HTTP ${r.status}`);
 	if (/zip/i.test(r.contentType ?? '')) throw new MultiFileError();
 	if (r.written === 0 || isZip(r.head)) {
@@ -450,7 +450,9 @@ async function download(
 				result.skipped += imported.duplicates.length;
 			}
 		} catch (err) {
-			if (err instanceof SessionExpiredError) {
+			// Signed out: the rest would fail too. A 403 is this book (no download
+			// permission for this user): it fails alone, and the sign-in stands.
+			if (err instanceof SessionExpiredError && err.status !== 403) {
 				await markExpired(c.id);
 				throw err;
 			}
@@ -670,7 +672,9 @@ export async function runServerTask(task: SyncTask): Promise<void> {
 	} catch (err) {
 		// Unreachable retries; anything the server refuses is final, like Android.
 		if (err instanceof UnreachableError) throw err;
-		if (err instanceof SessionExpiredError) await markExpired(server.id);
-		else if (err instanceof ServerHttpError && ![400, 404].includes(err.status)) throw err;
+		if (err instanceof SessionExpiredError) {
+			// A 403: this user can't update that item. Dropped, the sign-in stands.
+			if (err.status !== 403) await markExpired(server.id);
+		} else if (err instanceof ServerHttpError && ![400, 404].includes(err.status)) throw err;
 	}
 }

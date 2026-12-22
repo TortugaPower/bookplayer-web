@@ -534,8 +534,15 @@ export class PlayerEngine {
 			const a = this.ensureAudio();
 			a.src = url;
 			a.load();
+			// load() puts the rate back to 1.
+			a.playbackRate = this.state.speed;
 			await this.seekElement(Math.max(0, position - (current?.start ?? 0)));
-			if (wasPlaying) await a.play();
+			if (stale()) return;
+			// Paused meanwhile: it stays paused. Playing: the ticks (sleep countdown) go on.
+			if (wasPlaying && this.state.playing) {
+				await a.play();
+				this.startTicks();
+			}
 		};
 		if (this.remoteSource && file && this.resignedFor !== file.uuid) {
 			this.resignedFor = file.uuid;
@@ -580,6 +587,7 @@ export class PlayerEngine {
 						detail = server.provider;
 					}
 				} catch (err) {
+					if (stale()) return;
 					// Only a better message: the refusal is still reported.
 					console.warn('Could not check the server a book streams from', err);
 				}

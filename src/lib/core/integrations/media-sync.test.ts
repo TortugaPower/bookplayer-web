@@ -89,7 +89,11 @@ const FILES = [
 ];
 const streamFiles = vi.fn(async () => FILES);
 vi.mock('./media-servers', () => ({
-	SessionExpiredError: class extends Error {},
+	SessionExpiredError: class extends Error {
+		constructor(readonly status = 401) {
+			super('SESSION_EXPIRED');
+		}
+	},
 	ServerHttpError: class extends Error {},
 	UnreachableError: class extends Error {},
 	clientFor: () => ({
@@ -224,6 +228,28 @@ describe("the server a book's cover names", () => {
 });
 
 describe('downloading a server book', () => {
+	it('a book this user may not download (403) fails alone, and the sign-in stands', async () => {
+		markExpired.mockClear();
+		appFetch
+			.mockResolvedValueOnce(new Response(null, { status: 403 }))
+			.mockResolvedValueOnce(audio());
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const r = await downloadBooks(server, [book('j1', 'Dune'), book('j2', 'Emma')]);
+		expect(r.failed).toEqual(['Dune']);
+		expect(r.added).toHaveLength(1);
+		expect(markExpired).not.toHaveBeenCalled();
+		warn.mockRestore();
+	});
+
+	it('signed out (401) stops the batch and marks the server expired', async () => {
+		markExpired.mockClear();
+		appFetch.mockResolvedValue(new Response(null, { status: 401 }));
+		await expect(downloadBooks(server, [book('j1', 'Dune')])).rejects.toMatchObject({
+			status: 401
+		});
+		expect(markExpired).toHaveBeenCalledWith('s1');
+	});
+
 	it('downloads each file of a multi-file book and imports them into one volume', async () => {
 		appFetch.mockImplementation(async () => audio());
 		const r = await downloadBooks(server, [book('abs1', 'Dune')]);

@@ -315,6 +315,34 @@ describe('a stream whose link stopped working (a media server token past its hou
 		expect(engine.state.problem?.reason).toBe('refused');
 	});
 
+	it('goes on at the same speed, and with the sleep countdown running', async () => {
+		const timers = { setInterval: vi.fn(() => 1), clearInterval: vi.fn() };
+		vi.stubGlobal('window', timers);
+		const { engine, audio, internals } = failMidway();
+		engine.state = { ...engine.state, playing: true, speed: 1.5 };
+		streamSourceFor.mockResolvedValueOnce({ kind: 'url', url: fresh } as never);
+		await internals.onMediaError();
+		expect((audio as unknown as { playbackRate: number }).playbackRate).toBe(1.5);
+		expect(audio.play).toHaveBeenCalledTimes(1);
+		expect(timers.setInterval).toHaveBeenCalled();
+		vi.unstubAllGlobals();
+	});
+
+	it('stays paused when paused while the link was being rebuilt', async () => {
+		const { engine, audio, internals } = failMidway();
+		engine.state = { ...engine.state, playing: true };
+		let answer: (s: unknown) => void = () => undefined;
+		streamSourceFor.mockClear();
+		streamSourceFor.mockReturnValueOnce(new Promise((r) => (answer = r)) as never);
+		const failing = internals.onMediaError();
+		await vi.waitFor(() => expect(streamSourceFor).toHaveBeenCalled());
+		engine.state = { ...engine.state, playing: false };
+		answer({ kind: 'url', url: fresh });
+		await failing;
+		expect(audio.src).toBe(fresh);
+		expect(audio.play).not.toHaveBeenCalled();
+	});
+
 	it('retries again once it has played well past the failure, not when it resumes at the same spot', async () => {
 		const { engine, audio, internals } = failMidway();
 		const playing = internals as unknown as {
