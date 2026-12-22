@@ -67,17 +67,16 @@ export async function absAccessToken(
 	c: Connection,
 	headers: Record<string, string>
 ): Promise<string | null> {
-	const token = await openSecret(c.token);
-	if (!token || !c.refreshToken || !aboutToExpire(token)) return token;
-	// Held off: the stored token, not the one in the caller's copy (a download
-	// batch keeps its copy for hours, and a refresh since replaced it).
+	// The stored row, not the caller's copy: a download batch keeps its copy for
+	// hours, and a refresh or a renewal after a 401 has replaced its token since.
+	const row = (await getConnection(c.id)) ?? c;
+	const token = await openSecret(row.token);
+	if (!token || !row.refreshToken || !aboutToExpire(token)) return token;
 	if (
 		within(refreshedAt.get(c.id), REFRESH_AGAIN_AFTER_MS) ||
 		within(failedAt.get(c.id), RETRY_FAILED_AFTER_MS)
-	) {
-		const now = await getConnection(c.id);
-		return (now && (await openSecret(now.token))) ?? token;
-	}
+	)
+		return token;
 	try {
 		return (await refreshOnce(c.id, token, headers)) ?? token;
 	} catch {

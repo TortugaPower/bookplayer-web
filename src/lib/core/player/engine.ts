@@ -489,15 +489,15 @@ export class PlayerEngine {
 		return chapters;
 	}
 
-	/** `loadToken`: the load asking; a load since owns the player, and nothing here is changed for it. */
+	/** `stale`: true once something since (another book, another file) owns the player; nothing here is changed for it. */
 	private async sourceFor(
 		file: LibraryItem,
 		forceResign = false,
-		loadToken = this.loadToken
+		stale: () => boolean = () => false
 	): Promise<string> {
 		const files = await getFiles();
 		const local = await audioUrl(file);
-		if (loadToken !== this.loadToken) throw new StaleLoadError();
+		if (stale()) throw new StaleLoadError();
 		if (local) {
 			if (this.objectUrl) files.releaseUrl(this.objectUrl);
 			this.objectUrl = local;
@@ -507,7 +507,7 @@ export class PlayerEngine {
 		// A connected media server comes first; BookPlayer's cloud copy is the fallback.
 		const server = await streamSourceFor(file);
 		const url = server.kind === 'url' ? server.url : await freshRemoteURL(file, forceResign);
-		if (loadToken !== this.loadToken) throw new StaleLoadError();
+		if (stale()) throw new StaleLoadError();
 		if (!url) throw new Error('No playable URL');
 		this.remoteSource = url;
 		return url;
@@ -526,17 +526,21 @@ export class PlayerEngine {
 		const file = current?.item ?? this.state.item;
 		const position = this.state.position;
 		const wasPlaying = this.state.playing;
-		// Another book chosen while this one is looked into owns the player then.
+		// Another book, or another file of this one (a seek), chosen while this one
+		// is looked into owns the player then.
 		const loadToken = this.loadToken;
-		const stale = () => loadToken !== this.loadToken;
+		const fileIndex = this.fileIndex;
+		const stale = () => loadToken !== this.loadToken || fileIndex !== this.fileIndex;
 		this.stopTicks();
 		const resume = async (url: string) => {
+			if (stale()) return;
 			const a = this.ensureAudio();
 			a.src = url;
 			a.load();
 			// load() puts the rate back to 1.
 			a.playbackRate = this.state.speed;
-			await this.seekElement(Math.max(0, position - (current?.start ?? 0)));
+			// Where it is now: a seek in this file meanwhile counts.
+			await this.seekElement(Math.max(0, this.state.position - (current?.start ?? 0)));
 			if (stale()) return;
 			// Paused meanwhile: it stays paused. Playing: the ticks (sleep countdown) go on.
 			if (wasPlaying && this.state.playing) {
@@ -548,7 +552,7 @@ export class PlayerEngine {
 			this.resignedFor = file.uuid;
 			this.resignedAt = position;
 			try {
-				await resume(await this.sourceFor(file, true, loadToken));
+				await resume(await this.sourceFor(file, true, stale));
 				return;
 			} catch {
 				if (stale()) return;
@@ -611,7 +615,7 @@ export class PlayerEngine {
 		if (idx !== this.fileIndex) {
 			let src: string;
 			try {
-				src = await this.sourceFor(file.item, false, token);
+				src = await this.sourceFor(file.item, false, () => token !== this.loadToken);
 			} catch (err) {
 				if (err instanceof StaleLoadError) return;
 				throw err;

@@ -328,6 +328,24 @@ describe('a stream whose link stopped working (a media server token past its hou
 		vi.unstubAllGlobals();
 	});
 
+	it('leaves a seek into another file, made while the link was being rebuilt, alone', async () => {
+		const { audio, internals } = failMidway();
+		const files = internals as unknown as { fileIndex: number };
+		files.fileIndex = 0;
+		let answer: (s: unknown) => void = () => undefined;
+		streamSourceFor.mockClear();
+		streamSourceFor.mockReturnValueOnce(new Promise((r) => (answer = r)) as never);
+		const failing = internals.onMediaError();
+		await vi.waitFor(() => expect(streamSourceFor).toHaveBeenCalled());
+		// A seek loads another file of the book meanwhile.
+		files.fileIndex = 1;
+		audio.src = 'https://abs.test/api/items/i1/file/8?token=new';
+		answer({ kind: 'url', url: fresh });
+		await failing;
+		expect(audio.src).toBe('https://abs.test/api/items/i1/file/8?token=new');
+		expect(audio.load).not.toHaveBeenCalled();
+	});
+
 	it('stays paused when paused while the link was being rebuilt', async () => {
 		const { engine, audio, internals } = failMidway();
 		engine.state = { ...engine.state, playing: true };

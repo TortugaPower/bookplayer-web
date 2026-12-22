@@ -391,15 +391,18 @@
 {/if}
 
 <!-- Signing in again to the server the problem above names: then the book plays. -->
-<AddServerSheet
-	bind:open={reauthOpen}
-	reauth={reauthServer}
-	onsaved={() => {
-		const item = reauthItem;
-		reauthItem = null;
-		if (item) void player.retryAfterSignIn(item);
-	}}
-/>
+<!-- Only while it's open: the pages showing servers have a sheet of their own, with the same field ids. -->
+{#if reauthOpen && reauthServer}
+	<AddServerSheet
+		bind:open={reauthOpen}
+		reauth={reauthServer}
+		onsaved={() => {
+			const item = reauthItem;
+			reauthItem = null;
+			if (item) void player.retryAfterSignIn(item);
+		}}
+	/>
+{/if}
 
 <style>
 	.bar {
