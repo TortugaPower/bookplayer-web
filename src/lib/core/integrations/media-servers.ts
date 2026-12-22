@@ -166,6 +166,7 @@ async function call(
 		authorization?: string | null | ((token: string | null) => string | null);
 		authed?: boolean;
 		headers?: Record<string, string>;
+		signal?: AbortSignal;
 	} = {}
 ): Promise<Response> {
 	const send = async (token: string | null) => {
@@ -182,7 +183,8 @@ async function call(
 			return await appFetch(auth.url + path, {
 				method: init.method ?? 'GET',
 				headers,
-				body: init.body !== undefined ? JSON.stringify(init.body) : undefined
+				body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+				signal: init.signal
 			});
 		} catch (err) {
 			console.warn(`[media server] ${init.method ?? 'GET'} ${auth.url + path} failed`, err);
@@ -530,8 +532,15 @@ export function absSignInTokens(user: {
 }
 
 /**
+ * A refresh sits in front of playback's fall-through to the cloud copy and of
+ * every call: an unreachable server must not hold them up.
+ */
+export const ABS_REFRESH_TIMEOUT_MS = 5_000;
+
+/**
  * `POST /auth/refresh` with the refresh token: a new pair (the refresh token
- * rotates). Throws `ServerHttpError` 401 when the server ended the session.
+ * rotates). Throws `ServerHttpError` 401 when the server ended the session,
+ * `UnreachableError` when it didn't answer in time.
  */
 export async function absRefresh(
 	auth: Pick<ServerAuth, 'url' | 'headers'>,
@@ -540,7 +549,8 @@ export async function absRefresh(
 	const r = await json<{ user?: Record<string, unknown> }>(
 		await call({ ...auth, token: null }, 'auth/refresh', {
 			method: 'POST',
-			headers: { 'x-refresh-token': refreshToken }
+			headers: { 'x-refresh-token': refreshToken },
+			signal: AbortSignal.timeout(ABS_REFRESH_TIMEOUT_MS)
 		})
 	);
 	const tokens = r.user ? absSignInTokens(r.user) : null;

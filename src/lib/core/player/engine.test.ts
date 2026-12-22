@@ -314,6 +314,35 @@ describe('a stream whose link stopped working (a media server token past its hou
 		expect(audio.load).toHaveBeenCalledTimes(1);
 		expect(engine.state.problem?.reason).toBe('refused');
 	});
+
+	it('retries again once it has played well past the failure, not when it resumes at the same spot', async () => {
+		const { engine, audio, internals } = failMidway();
+		const playing = internals as unknown as {
+			fileIndex: number;
+			onTimeUpdate(): void;
+		};
+		engine.state = {
+			...engine.state,
+			timeline: { files: [{ start: 0, duration: 5000 }], chapters: [] } as never
+		};
+		playing.fileIndex = 0;
+		streamSourceFor.mockResolvedValue({ kind: 'url', url: fresh } as never);
+		await internals.onMediaError();
+		expect(audio.load).toHaveBeenCalledTimes(1);
+
+		// Resumed, a few seconds on: still the same trouble.
+		audio.currentTime = 1240;
+		playing.onTimeUpdate();
+		// An hour later, far past it: the token lapsed again.
+		audio.currentTime = 1234 + 31;
+		playing.onTimeUpdate();
+		engine.state = { ...engine.state, position: 4800 };
+		await internals.onMediaError();
+		expect(audio.load).toHaveBeenCalledTimes(2);
+		expect(engine.state.problem).toBeNull();
+		streamSourceFor.mockReset();
+		streamSourceFor.mockResolvedValue({ kind: 'none' });
+	});
 });
 
 describe('a book whose server refused its sign-in', () => {

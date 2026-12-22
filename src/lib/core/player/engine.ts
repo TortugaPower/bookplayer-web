@@ -94,6 +94,8 @@ export interface PlayerState {
 type Listener = (s: PlayerState) => void;
 
 const SAVE_INTERVAL_MS = 10_000;
+/** Seconds played past a re-signed link's failure before another failure gets its own retry. */
+const RETRY_AGAIN_AFTER_S = 30;
 
 export class PlayerEngine {
 	state: PlayerState = {
@@ -135,6 +137,8 @@ export class PlayerEngine {
 	private remoteSource: string | null = null;
 	/** The remote file already re-signed once after a failure in this load. */
 	private resignedFor: string | null = null;
+	/** Whole-book seconds where the re-signed link failed: playing well past it allows another retry. */
+	private resignedAt: number | null = null;
 	private lastSaveAt = 0;
 	/**
 	 * What a play waits for first (the sync engine's waitForPlay, set by the app):
@@ -235,9 +239,6 @@ export class PlayerEngine {
 		a.addEventListener('waiting', () => this.emit({ loading: true }));
 		a.addEventListener('playing', () => {
 			this.playedThisLoad = true;
-			// Playing again after a re-signed link: the next failure gets its own retry
-			// (a media server's token, good for an hour, can lapse again in a long book).
-			this.resignedFor = null;
 			this.emit(settled());
 		});
 		a.addEventListener('error', () => void this.onMediaError());
@@ -311,6 +312,7 @@ export class PlayerEngine {
 		this.pendingSkip = null;
 		const token = ++this.loadToken;
 		this.resignedFor = null;
+		this.resignedAt = null;
 		if (!opts.adopting) await this.saveBeforeLeaving();
 		this.clearSleepIfChapterArmed(item);
 		this.emit({
@@ -506,6 +508,7 @@ export class PlayerEngine {
 		this.stopTicks();
 		if (this.remoteSource && file && this.resignedFor !== file.uuid) {
 			this.resignedFor = file.uuid;
+			this.resignedAt = position;
 			const wasPlaying = this.state.playing;
 			try {
 				const url = await this.sourceFor(file, true);
@@ -535,7 +538,7 @@ export class PlayerEngine {
 					const refusedHere = detail === '401' && server.kind === 'url';
 					if (server.kind === 'expired' || refusedHere) {
 						reason = 'server_expired';
-						detail = server.kind === 'expired' ? server.provider : undefined;
+						detail = server.provider;
 						serverId = server.serverId;
 					} else if (server.kind === 'missing' && detail === '404') {
 						reason = 'server_missing';
@@ -1134,6 +1137,13 @@ export class PlayerEngine {
 		const file = this.state.timeline.files[this.fileIndex];
 		const position = file.start + this.audio.currentTime;
 		const chapterIndex = chapterIndexAt(this.state.timeline, position);
+		// Played well past the spot whose link was re-signed: a later failure gets
+		// its own retry (a media server's token, good for an hour, lapses again in a
+		// long book). Failing again at the same spot is shown, not retried forever.
+		if (this.resignedAt !== null && position > this.resignedAt + RETRY_AGAIN_AFTER_S) {
+			this.resignedFor = null;
+			this.resignedAt = null;
+		}
 		this.emit({ position, chapterIndex });
 		this.checkChapterSleep();
 		if (this.state.playing && Date.now() - this.lastSaveAt > SAVE_INTERVAL_MS)

@@ -163,20 +163,28 @@
 	/**
 	 * Covers carry the token in their link, and an Audiobookshelf token lasts an
 	 * hour: checked every minute (refreshed when about to expire), so a cover
-	 * scrolled into view later still loads.
+	 * scrolled into view later still loads, and as soon as the connection
+	 * changes (signed in again).
 	 */
 	let coverAuth = $state<ServerAuth | null>(null);
 	$effect(() => {
 		const current = id;
+		let live = true;
 		const renew = async () => {
 			const c = await getConnection(current);
 			if (!c || !isServerKind(c.kind)) return;
 			const next = await serverAuth(c);
-			if (next.token !== coverAuth?.token) coverAuth = next;
+			// Not a late answer for the server this page showed before.
+			if (live && next.token !== coverAuth?.token) coverAuth = next;
 		};
 		void renew();
 		const timer = setInterval(() => void renew(), 60_000);
-		return () => clearInterval(timer);
+		const off = onConnectionsChange(() => void renew());
+		return () => {
+			live = false;
+			off();
+			clearInterval(timer);
+		};
 	});
 	const coverOf = (b: ServerBook) =>
 		server && coverAuth && isServerKind(server.kind)

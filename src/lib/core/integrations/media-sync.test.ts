@@ -168,6 +168,7 @@ describe('streaming a server book', () => {
 		expect(await streamSourceFor(second)).toEqual({
 			kind: 'url',
 			url: 'https://abs/api/items/abs1/file/12?token=t',
+			provider: 'audiobookshelf',
 			serverId: 's1'
 		});
 		// The volume itself has no file to play.
