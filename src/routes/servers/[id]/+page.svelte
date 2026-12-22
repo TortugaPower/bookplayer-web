@@ -28,6 +28,7 @@
 		SessionExpiredError,
 		UnreachableError,
 		clientFor,
+		type ServerAuth,
 		type ServerBook,
 		type ServerLibrary
 	} from '$lib/core/integrations/media-servers';
@@ -159,6 +160,29 @@
 		await loadMore();
 	}
 
+	/**
+	 * Covers carry the token in their link, and an Audiobookshelf token lasts an
+	 * hour: checked every minute (refreshed when about to expire), so a cover
+	 * scrolled into view later still loads.
+	 */
+	let coverAuth = $state<ServerAuth | null>(null);
+	$effect(() => {
+		const current = id;
+		const renew = async () => {
+			const c = await getConnection(current);
+			if (!c || !isServerKind(c.kind)) return;
+			const next = await serverAuth(c);
+			if (next.token !== coverAuth?.token) coverAuth = next;
+		};
+		void renew();
+		const timer = setInterval(() => void renew(), 60_000);
+		return () => clearInterval(timer);
+	});
+	const coverOf = (b: ServerBook) =>
+		server && coverAuth && isServerKind(server.kind)
+			? clientFor(server.kind).coverUrl(coverAuth, b)
+			: b.coverUrl;
+
 	const done = $derived(books.length > 0 && books.length >= total);
 
 	async function loadMore() {
@@ -228,7 +252,7 @@
 			percentCompleted: 0,
 			relativePath: b.fileName ?? b.title,
 			remoteURL: null,
-			artworkURL: b.coverUrl,
+			artworkURL: coverOf(b),
 			originalFileName: b.fileName,
 			orderRank: 0,
 			isFinished: false,
@@ -567,7 +591,7 @@
 
 <ServerBookSheet
 	bind:open={showDetail}
-	book={detail}
+	book={detail && { ...detail, coverUrl: coverOf(detail) }}
 	{server}
 	inLibrary={detail ? inLibrary(detail) : false}
 	busy={!!working}

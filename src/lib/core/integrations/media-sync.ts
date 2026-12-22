@@ -66,10 +66,13 @@ function safeFileName(name: string): string {
 }
 
 async function fetchCover(c: Connection, book: ServerBook): Promise<Blob | null> {
-	if (!book.coverUrl) return null;
+	if (!book.coverUrl || !isServerKind(c.kind)) return null;
 	try {
+		// Not the link the list was loaded with: its token may have expired since.
 		const auth = await serverAuth(c);
-		const res = await appFetch(book.coverUrl, { headers: auth.headers });
+		const url = clientFor(c.kind).coverUrl(auth, book);
+		if (!url) return null;
+		const res = await appFetch(url, { headers: auth.headers });
 		if (!res.ok) return null;
 		const blob = await res.blob();
 		return blob.type.startsWith('image/') ? blob : null;
@@ -392,7 +395,9 @@ async function download(
 		const keys: string[] = [];
 		try {
 			if (parts.length > 1) {
-				for (const f of parts) keys.push(await downloadToStore(client.fileRequest(auth, f.path)));
+				// A token per file, current when it starts: a long download outlives it.
+				for (const f of parts)
+					keys.push(await downloadToStore(client.fileRequest(await serverAuth(c), f.path)));
 				const { volume } = await buildVolume(b, parts);
 				await repo.putItem(volume);
 				// Parent first: the server files the books under the volume's path.
@@ -426,9 +431,10 @@ async function download(
 				result.added.push((await repo.getItem(volume.uuid)) ?? volume);
 			} else {
 				// Audiobookshelf's item download is a zip for a book stored in a folder: ask for its file.
+				const now = await serverAuth(c);
 				const req = parts[0]
-					? client.fileRequest(auth, parts[0].path)
-					: client.downloadRequest(auth, b.id);
+					? client.fileRequest(now, parts[0].path)
+					: client.downloadRequest(now, b.id);
 				keys.push(await downloadToStore(req));
 				const imported = await importStored([{ key: keys[0], name }], null, { kind: 'here' });
 				for (const item of imported.imported) {
