@@ -471,12 +471,14 @@ async function download(
 /**
  * Where a book streams from: a server link; `missing`, a server this device
  * hasn't connected (or no file on it); `expired`, a connected server that
- * refused its sign-in, to sign in again; `none`, not a server book.
+ * refused its sign-in, to sign in again; `refused`, signed in but not allowed
+ * to open it (a 403); `none`, not a server book.
  */
 export type StreamSource =
 	| { kind: 'url'; url: string; provider: string; serverId: string }
 	| { kind: 'missing'; provider: string }
 	| { kind: 'expired'; provider: string; serverId: string }
+	| { kind: 'refused'; provider: string; status: number }
 	| { kind: 'none' };
 
 const streams = (r: ExternalResource) =>
@@ -573,6 +575,9 @@ export async function streamSourceFor(item: LibraryItem): Promise<StreamSource> 
 	try {
 		files = await lookUpFiles(server, auth, link.providerId);
 	} catch (err) {
+		// A 403 is this user's permissions, not the sign-in: signing in again won't help.
+		if (err instanceof SessionExpiredError && err.status === 403)
+			return { kind: 'refused', provider: link.providerName, status: 403 };
 		if (err instanceof SessionExpiredError) return expired();
 		console.warn('Could not look up the files of', link.providerId, err);
 		return { kind: 'missing', provider: link.providerName };

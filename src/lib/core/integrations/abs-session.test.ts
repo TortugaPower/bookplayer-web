@@ -58,9 +58,13 @@ function save(token: string, refreshToken: string | null = 'r1'): Connection {
 	return c;
 }
 
+// Only the clock: each test starts past the minute a refresh holds off another.
+vi.useFakeTimers({ toFake: ['Date'] });
+
 beforeEach(() => {
 	rows.clear();
 	appFetch.mockReset();
+	vi.setSystemTime(Date.now() + 2 * 60_000);
 });
 
 describe('reading when a token expires', () => {
@@ -104,6 +108,15 @@ describe('the token for a call', () => {
 		appFetch.mockResolvedValueOnce(reply({ user: { accessToken: jwt(60) } }));
 		await absAccessToken(save(jwt(1)), headers);
 		expect(rows.get('s1')?.refreshToken).toBe('r1');
+	});
+
+	it("doesn't refresh again within a minute, even a new token that looks about to expire", async () => {
+		// A clock running ahead, or a server handing out tokens of a few minutes.
+		const short = jwt(2, 'short');
+		appFetch.mockResolvedValue(reply({ user: { accessToken: short, refreshToken: 'r2' } }));
+		expect(await absAccessToken(save(jwt(1)), headers)).toBe(short);
+		expect(await absAccessToken(rows.get('s1')!, headers)).toBe(short);
+		expect(appFetch).toHaveBeenCalledTimes(1);
 	});
 
 	it('two calls at once make one refresh', async () => {

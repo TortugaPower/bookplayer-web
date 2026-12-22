@@ -79,7 +79,10 @@ export const PAGE_SIZE = 50;
 
 /** The token was refused on an authenticated call: sign in again. */
 export class SessionExpiredError extends Error {
-	constructor() {
+	constructor(
+		/** 401: signed out. 403: signed in, but this user can't open that item. */
+		readonly status = 401
+	) {
 		super('SESSION_EXPIRED');
 	}
 }
@@ -201,7 +204,8 @@ async function call(
 		}
 	}
 	// 403: this user can't open that item.
-	if (init.authed && (res.status === 401 || res.status === 403)) throw new SessionExpiredError();
+	if (init.authed && (res.status === 401 || res.status === 403))
+		throw new SessionExpiredError(res.status);
 	if (!res.ok) throw await httpError(res);
 	return res;
 }
