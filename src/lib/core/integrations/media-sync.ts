@@ -468,8 +468,16 @@ async function download(
 
 // ---------- playback ----------
 
+/**
+ * Where a book streams from: a server link; `missing`, a server this device
+ * hasn't connected (or no file on it); `expired`, a connected server that
+ * refused its sign-in, to sign in again; `none`, not a server book.
+ */
 export type StreamSource =
-	{ kind: 'url'; url: string } | { kind: 'missing'; provider: string } | { kind: 'none' };
+	| { kind: 'url'; url: string; serverId: string }
+	| { kind: 'missing'; provider: string }
+	| { kind: 'expired'; provider: string; serverId: string }
+	| { kind: 'none' };
 
 const streams = (r: ExternalResource) =>
 	isServerKind(r.providerName) && (r.syncStatus === 'stream' || r.syncStatus === 'downloaded');
@@ -553,21 +561,26 @@ export async function streamSourceFor(item: LibraryItem): Promise<StreamSource> 
 	const server = await serverForResource(link);
 	if (!server || !isServerKind(server.kind))
 		return { kind: 'missing', provider: link.providerName };
+	const expired = async (): Promise<StreamSource> => {
+		await markExpired(server.id);
+		return { kind: 'expired', provider: link.providerName, serverId: server.id };
+	};
 	const auth = await serverAuth(server);
-	if (!auth.token) return { kind: 'missing', provider: link.providerName };
+	// Unreadable (browser data reset): signing in again is the way back, as checkServer says.
+	if (!auth.token) return expired();
 	const client = clientFor(server.kind);
 	let files: StreamFile[] | null;
 	try {
 		files = await lookUpFiles(server, auth, link.providerId);
 	} catch (err) {
-		if (err instanceof SessionExpiredError) await markExpired(server.id);
-		else console.warn('Could not look up the files of', link.providerId, err);
+		if (err instanceof SessionExpiredError) return expired();
+		console.warn('Could not look up the files of', link.providerId, err);
 		return { kind: 'missing', provider: link.providerName };
 	}
 	// One URL per item (Jellyfin): only an item's own link names it.
 	if (files === null) {
 		return owner.item.uuid === item.uuid
-			? { kind: 'url', url: client.mediaUrl(auth, link.providerId) }
+			? { kind: 'url', url: client.mediaUrl(auth, link.providerId), serverId: server.id }
 			: { kind: 'missing', provider: link.providerName };
 	}
 	// A book plays one file; a volume's book plays its own.
@@ -578,7 +591,7 @@ export async function streamSourceFor(item: LibraryItem): Promise<StreamSource> 
 				: null
 			: await fileForChild(item, owner.item, files);
 	return file
-		? { kind: 'url', url: client.fileUrl(auth, file.path) }
+		? { kind: 'url', url: client.fileUrl(auth, file.path), serverId: server.id }
 		: { kind: 'missing', provider: link.providerName };
 }
 

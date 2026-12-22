@@ -44,7 +44,9 @@ export type ProblemReason =
 	| 'refused'
 	| 'unreachable'
 	/** A server book whose Jellyfin or Audiobookshelf server isn't connected here. */
-	| 'server_missing';
+	| 'server_missing'
+	/** A server book whose server is connected here but refused its sign-in. */
+	| 'server_expired';
 
 export interface PlaybackProblem {
 	/** The book that was being loaded. */
@@ -52,8 +54,10 @@ export interface PlaybackProblem {
 	/** The file that failed (differs from `item` inside a bound book). */
 	file: LibraryItem;
 	reason: ProblemReason;
-	/** HTTP status for `refused`, host for `unreachable`, provider for `server_missing`. */
+	/** HTTP status for `refused`, host for `unreachable`, provider for `server_missing` and `server_expired`. */
 	detail?: string;
+	/** The connection to sign in to again, for `server_expired`. */
+	serverId?: string;
 	/** True when playback moved on to the next book. */
 	skipped: boolean;
 }
@@ -356,14 +360,15 @@ export class PlayerEngine {
 			if (f.hasLocalFile) await repo.putItem({ ...f, hasLocalFile: false });
 			const server = await streamSourceFor(f);
 			if (token !== this.loadToken) return;
-			if (server.kind === 'missing' && !hasCloudCopy) {
+			if ((server.kind === 'missing' || server.kind === 'expired') && !hasCloudCopy) {
 				await this.reportAndSkip(
-					'server_missing',
+					server.kind === 'expired' ? 'server_expired' : 'server_missing',
 					item,
 					f,
 					opts.autoplay ?? false,
 					snapshot,
-					server.provider
+					server.provider,
+					server.kind === 'expired' ? server.serverId : undefined
 				);
 				return;
 			}
@@ -516,27 +521,34 @@ export class PlayerEngine {
 		}
 		let reason: ProblemReason = code === 4 ? 'unsupported' : 'playback';
 		let detail: string | undefined;
+		let serverId: string | undefined;
 		if (this.remoteSource) {
 			const diag = await diagnoseRemote(this.remoteSource);
 			reason = diag.reason;
 			detail = diag.detail;
-			// A book streamed from a media server on another device was never
-			// uploaded: the cloud has no file for it. Point at the server to connect.
-			if (reason === 'refused' && detail === '404' && file) {
+			// A 404 from the cloud: a book streamed from a media server on another
+			// device was never uploaded. Point at the server to connect. A 401: the
+			// server refused the sign-in, even after a refresh. Point at signing in.
+			if (reason === 'refused' && (detail === '404' || detail === '401') && file) {
 				try {
 					const server = await streamSourceFor(file);
-					if (server.kind === 'missing') {
+					const refusedHere = detail === '401' && server.kind === 'url';
+					if (server.kind === 'expired' || refusedHere) {
+						reason = 'server_expired';
+						detail = server.kind === 'expired' ? server.provider : undefined;
+						serverId = server.serverId;
+					} else if (server.kind === 'missing' && detail === '404') {
 						reason = 'server_missing';
 						detail = server.provider;
 					}
 				} catch (err) {
-					// Only a better message: the 404 is still reported.
+					// Only a better message: the refusal is still reported.
 					console.warn('Could not check the server a book streams from', err);
 				}
 			}
 		}
 		if (this.state.playing) this.advanceOnFailure = true;
-		await this.reportAndSkip(reason, this.state.item, file, undefined, undefined, detail);
+		await this.reportAndSkip(reason, this.state.item, file, undefined, undefined, detail, serverId);
 	}
 
 	private async loadFileAt(
@@ -967,14 +979,15 @@ export class PlayerEngine {
 		file: LibraryItem | null,
 		autoplay = this.state.playing,
 		snapshot?: ReturnType<PlayerEngine['snapshot']>,
-		detail?: string
+		detail?: string,
+		serverId?: string
 	): Promise<void> {
 		if (!item) return;
 		const playable = this.siblings.filter((s) => s.type !== ItemType.FOLDER);
 		const i = playable.findIndex((s) => s.uuid === item.uuid);
 		const next = i === -1 || !this.advanceOnFailure ? null : (playable[i + 1] ?? null);
 		this.emit({
-			problem: { item, file: file ?? item, reason, detail, skipped: !!next },
+			problem: { item, file: file ?? item, reason, detail, serverId, skipped: !!next },
 			loading: false,
 			pendingPlay: false,
 			error: null
@@ -1014,6 +1027,26 @@ export class PlayerEngine {
 			chapterIndex: -1,
 			playing: false
 		});
+	}
+
+	/**
+	 * Call from a click whose play comes only later (signing in to a server
+	 * first). WebKit refuses play() once the click no longer counts, unless the
+	 * element was loaded during one: this does that, so the later play starts.
+	 */
+	allowPlayLater(): void {
+		const a = this.ensureAudio();
+		if (!a.getAttribute('src')) a.load();
+		if (this.ctx?.state === 'suspended') void this.ctx.resume();
+	}
+
+	/**
+	 * Signed in again from a `server_expired` problem: the book loads again,
+	 * from its saved spot, and plays, as a play you asked for.
+	 */
+	async retryAfterSignIn(item: LibraryItem): Promise<void> {
+		this.clearProblem();
+		await this.load(item, { autoplay: true });
 	}
 
 	/** Close the problem without moving on, e.g. to fix it or to go elsewhere. */

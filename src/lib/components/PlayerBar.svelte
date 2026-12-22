@@ -12,6 +12,7 @@
 	import PlayerControls from './PlayerControls.svelte';
 	import LoadingWave from './LoadingWave.svelte';
 	import PlayerSettings from './PlayerSettings.svelte';
+	import AddServerSheet from './AddServerSheet.svelte';
 	import { player, playerView } from '$lib/state/player.svelte';
 	import { settings } from '$lib/state/settings.svelte';
 	import { video } from '$lib/state/video.svelte';
@@ -22,6 +23,8 @@
 	import { m } from '$lib/paraglide/messages';
 	import { nowPlaying, nowPlayingClick } from '$lib/state/now-playing.svelte';
 	import { showIntegrations } from '$lib/state/integrations.svelte';
+	import { getConnection, type Connection } from '$lib/core/integrations/connections';
+	import type { LibraryItem } from '$lib/core/types';
 	import { MediaQuery } from 'svelte/reactivity';
 
 	const s = $derived(playerView.s);
@@ -39,6 +42,38 @@
 	let relinkInput = $state<HTMLInputElement>();
 	let relinking = $state(false);
 
+	// A connected server that refused its sign-in: sign in again right here.
+	const expiredId = $derived(
+		s.problem?.reason === 'server_expired' ? (s.problem.serverId ?? null) : null
+	);
+	let expiredServer = $state<Connection | null>(null);
+	$effect(() => {
+		const id = expiredId;
+		expiredServer = null;
+		if (!id) return;
+		let live = true;
+		void getConnection(id).then((c) => {
+			if (live) expiredServer = c ?? null;
+		});
+		return () => {
+			live = false;
+		};
+	});
+	let reauthOpen = $state(false);
+	let reauthServer = $state<Connection | null>(null);
+	let reauthItem: LibraryItem | null = null;
+
+	// Over the problem, which stays: cancelling goes back to it.
+	function signInAgain(c: Connection) {
+		reauthServer = c;
+		reauthItem = s.problem?.item ?? null;
+		// The play comes after the password: let it start then.
+		player.allowPlayLater();
+		reauthOpen = true;
+	}
+
+	const providerLabel = (p?: string) => (p === 'audiobookshelf' ? 'Audiobookshelf' : 'Jellyfin');
+
 	const problemText = $derived.by(() => {
 		const p = s.problem;
 		if (!p) return '';
@@ -46,8 +81,10 @@
 			case 'missing':
 				return m.player_problem_missing();
 			case 'server_missing':
-				return m.player_problem_server_missing({
-					server: p.detail === 'audiobookshelf' ? 'Audiobookshelf' : 'Jellyfin'
+				return m.player_problem_server_missing({ server: providerLabel(p.detail) });
+			case 'server_expired':
+				return m.player_problem_server_expired({
+					server: expiredServer?.name ?? providerLabel(p.detail)
 				});
 			case 'refused':
 				return m.player_problem_refused({ status: p.detail ?? '?' });
@@ -305,7 +342,7 @@
 			{problemText}
 			{#if s.problem.skipped}{m.player_problem_skipped()}{/if}
 		</p>
-		{#if s.problem.reason !== 'unsupported' && s.problem.reason !== 'server_missing'}
+		{#if !['unsupported', 'server_missing', 'server_expired'].includes(s.problem.reason)}
 			<p class="muted">
 				{m.player_problem_add_hint({
 					name: s.problem.file.originalFileName ?? s.problem.file.title
@@ -316,7 +353,14 @@
 			<button type="button" class="btn" onclick={() => void player.dismissProblem()}
 				>{m.common_dismiss()}</button
 			>
-			{#if s.problem.reason === 'server_missing'}
+			{#if s.problem.reason === 'server_expired'}
+				{#if expiredServer}
+					{@const c = expiredServer}
+					<button type="button" class="btn primary" onclick={() => signInAgain(c)}
+						>{m.server_sign_in()}</button
+					>
+				{/if}
+			{:else if s.problem.reason === 'server_missing'}
 				<a
 					class="btn primary"
 					href={resolve('/integrations')}
@@ -345,6 +389,17 @@
 		</div>
 	</Sheet>
 {/if}
+
+<!-- Signing in again to the server the problem above names: then the book plays. -->
+<AddServerSheet
+	bind:open={reauthOpen}
+	reauth={reauthServer}
+	onsaved={() => {
+		const item = reauthItem;
+		reauthItem = null;
+		if (item) void player.retryAfterSignIn(item);
+	}}
+/>
 
 <style>
 	.bar {
