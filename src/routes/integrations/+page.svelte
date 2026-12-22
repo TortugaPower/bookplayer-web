@@ -37,9 +37,13 @@
 
 	function checkAll(list: Connection[]) {
 		for (const c of list) {
-			const key = `${c.id}:${c.server?.url}:${c.token}`;
+			// Not the token: an Audiobookshelf one changes with every refresh, which a
+			// check can make. Signing in again clears `expired`, and that's checked.
+			const key = `${c.id}:${c.server?.url}:${c.server?.expired ? 'expired' : ''}`;
 			if (checked.has(key)) continue;
 			checked.add(key);
+			// Marked expired by the check that just ran: nothing new to ask.
+			if (c.server?.expired && statuses[c.id]?.state === 'expired') continue;
 			delete statuses[c.id];
 			void checkServer(c).then((h) => (statuses[c.id] = h));
 		}
