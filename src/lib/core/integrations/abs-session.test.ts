@@ -119,6 +119,27 @@ describe('the token for a call', () => {
 		expect(appFetch).toHaveBeenCalledTimes(1);
 	});
 
+	it('within that minute, hands out the stored token, not the stale one a caller kept', async () => {
+		const stale = save(jwt(1));
+		const fresh = jwt(60, 'fresh');
+		appFetch.mockResolvedValue(reply({ user: { accessToken: fresh, refreshToken: 'r2' } }));
+		// A download batch keeps its copy of the connection for every file.
+		expect(await absAccessToken(stale, headers)).toBe(fresh);
+		expect(await absAccessToken(stale, headers)).toBe(fresh);
+		expect(appFetch).toHaveBeenCalledTimes(1);
+	});
+
+	it("doesn't wait on an unreachable server again for a while", async () => {
+		const old = jwt(1);
+		const c = save(old);
+		appFetch.mockRejectedValue(new TypeError('Failed to fetch'));
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		expect(await absAccessToken(c, headers)).toBe(old);
+		expect(await absAccessToken(c, headers)).toBe(old);
+		expect(appFetch).toHaveBeenCalledTimes(1);
+		warn.mockRestore();
+	});
+
 	it('two calls at once make one refresh', async () => {
 		const fresh = jwt(60, 'fresh');
 		appFetch.mockResolvedValue(reply({ user: { accessToken: fresh, refreshToken: 'r2' } }));
