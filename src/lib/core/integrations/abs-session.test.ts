@@ -161,6 +161,18 @@ describe('after a 401', () => {
 		expect(await absTokenAfterRejecting('s1', rejected, headers)).toBe(fresh);
 	});
 
+	it("throws when it couldn't refresh now: the session may be fine", async () => {
+		save(jwt(1));
+		appFetch.mockResolvedValueOnce(reply({}, 502));
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		await expect(absTokenAfterRejecting('s1', jwt(1), headers)).rejects.toMatchObject({
+			status: 502
+		});
+		expect(rows.get('s1')?.refreshToken).toBe('r1');
+		expect(rows.get('s1')?.server?.expired).toBeUndefined();
+		warn.mockRestore();
+	});
+
 	it('nothing to retry with without a session', async () => {
 		save('legacy', null);
 		expect(await absTokenAfterRejecting('s1', 'legacy', headers)).toBeNull();

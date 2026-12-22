@@ -8,7 +8,8 @@
  *   more minutes only. So one refresh per connection at a time, across tabs
  *   and windows (a Web Lock), and callers in this tab share it.
  * - A refused refresh (401) ends the session: the server shows as expired, to
- *   sign in again. Any other failure keeps it, for the next request to try.
+ *   sign in again. Any other failure (unreachable, a 5xx, no answer in 5 s)
+ *   keeps it, for the next request to try.
  * - A connection signed in on a server older than 2.26.0 has no refresh token:
  *   its token never expires.
  */
@@ -50,12 +51,19 @@ export async function absAccessToken(
 ): Promise<string | null> {
 	const token = await openSecret(c.token);
 	if (!token || !c.refreshToken || !aboutToExpire(token)) return token;
-	return (await refreshOnce(c.id, token, headers)) ?? token;
+	try {
+		return (await refreshOnce(c.id, token, headers)) ?? token;
+	} catch {
+		// Couldn't refresh now: the call goes out with this one, and answers for itself.
+		return token;
+	}
 }
 
 /**
  * After the server refused `rejected` (a 401): a new token, or null when
  * there's no session or it ended. Another caller's refresh since counts.
+ * Throws when it couldn't refresh now (unreachable, a 5xx): the session may
+ * be fine, so that's not a sign-in to ask for again.
  */
 export async function absTokenAfterRejecting(
 	id: string,
@@ -83,7 +91,7 @@ function refreshOnce(
 	return p;
 }
 
-/** Inside the lock: the token to use now. */
+/** Inside the lock: the token to use now. Throws when the refresh failed but the session stands. */
 async function refresh(
 	id: string,
 	stale: string,
@@ -105,7 +113,7 @@ async function refresh(
 			return null;
 		}
 		console.warn('Could not refresh the Audiobookshelf session', err);
-		return token;
+		throw err;
 	}
 	// Removed or signed in again meanwhile: what came back isn't its session now.
 	const now = await getConnection(id);

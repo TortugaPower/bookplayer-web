@@ -15,7 +15,7 @@ import { uuid } from '../id';
 import { openSecret, sealSecret } from '../auth/session';
 import type { ExternalResource } from '../types';
 import { canonicalServerKey } from './address';
-import { absAccessToken, absTokenAfterRejecting } from './abs-session';
+import { aboutToExpire, absAccessToken, absTokenAfterRejecting } from './abs-session';
 import {
 	connectionToken,
 	listConnections,
@@ -26,6 +26,7 @@ import {
 import {
 	SessionExpiredError,
 	UnreachableError,
+	absRefresh,
 	clientFor,
 	type ServerAuth,
 	type ServerKind,
@@ -74,15 +75,31 @@ export async function serverAuth(c: Connection): Promise<ServerAuth> {
 	};
 }
 
-/** What signing out needs: a current token, and the refresh token that ends the session. */
-async function logoutAuth(c: Connection): Promise<ServerAuth> {
-	const auth = await serverAuth(c);
-	// Read after: a refresh just now rotated it.
-	const now = c.refreshToken ? await getConnection(c.id) : undefined;
-	return {
-		...auth,
-		refreshToken: now?.refreshToken ? await openSecret(now.refreshToken) : null
-	};
+/**
+ * Sign out of a server whose row is already removed or replaced, from its
+ * tokens as they were: in the background, so a server that's gone or offline
+ * never holds up the change here. An Audiobookshelf token about to expire is
+ * refreshed first, for a logout it accepts; its refresh token ends the session.
+ */
+function endServerSession(c: Connection): void {
+	if (!isServerKind(c.kind)) return;
+	const kind = c.kind;
+	void (async () => {
+		const url = c.server?.url ?? '';
+		const headers = await serverHeaders(c);
+		let token = await connectionToken(c);
+		let refreshToken = c.refreshToken ? await openSecret(c.refreshToken) : null;
+		if (refreshToken && token && aboutToExpire(token)) {
+			try {
+				const next = await absRefresh({ url, headers }, refreshToken);
+				token = next.accessToken;
+				refreshToken = next.refreshToken ?? refreshToken;
+			} catch {
+				/* sign out with what there is */
+			}
+		}
+		await clientFor(kind).logout({ url, token, headers, refreshToken });
+	})().catch(() => undefined);
 }
 
 /** The saved server a streamed book points at: stable id first, then the canonical URL. */
@@ -145,10 +162,7 @@ export async function saveServer(input: {
 	// Audiobookshelf tokens are revoked when replaced, with their session; Jellyfin's are not (Android).
 	if (existing && input.kind === 'audiobookshelf') {
 		const old = await connectionToken(existing);
-		if (old && old !== input.login.token)
-			void clientFor(input.kind)
-				.logout(await logoutAuth(existing))
-				.catch(() => undefined);
+		if (old && old !== input.login.token) endServerSession(existing);
 	}
 	await store.put('connections', row);
 	notifyConnections();
@@ -179,12 +193,9 @@ export async function markExpired(id: string): Promise<void> {
 export async function removeServer(id: string): Promise<void> {
 	const c = await getConnection(id);
 	if (!c) return;
-	if (isServerKind(c.kind))
-		void clientFor(c.kind)
-			.logout(await logoutAuth(c))
-			.catch(() => undefined);
 	await (await getStore()).delete('connections', id);
 	notifyConnections();
+	endServerSession(c);
 }
 
 export type ServerHealth =

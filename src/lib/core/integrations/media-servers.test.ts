@@ -4,7 +4,7 @@ const appFetch = vi.fn<(url: string, init: RequestInit) => Promise<Response>>();
 vi.mock('../net', () => ({ appFetch }));
 vi.mock('../platform', () => ({ isTauri: () => false }));
 
-const { SessionExpiredError, absRefresh, absSignInTokens, audiobookshelf } =
+const { SessionExpiredError, UnreachableError, absRefresh, absSignInTokens, audiobookshelf } =
 	await import('./media-servers');
 
 const reply = (body: unknown, status = 200) =>
@@ -70,6 +70,12 @@ describe('refreshing', () => {
 		expect(headers.Authorization).toBeUndefined();
 	});
 
+	it('gives up after a few seconds: an unreachable server must not hold up playback', async () => {
+		appFetch.mockResolvedValueOnce(reply({ user: { accessToken: 'a2' } }));
+		await absRefresh(base, 'r1');
+		expect(appFetch.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
+	});
+
 	it('a refused refresh token is a 401', async () => {
 		appFetch.mockResolvedValueOnce(reply({ error: 'Invalid refresh token' }, 401));
 		await expect(absRefresh(base, 'r1')).rejects.toMatchObject({ status: 401 });
@@ -103,6 +109,13 @@ describe('a 401 on a signed-in call', () => {
 		const auth = { ...base, token: 'old', renew: async () => null };
 		await expect(audiobookshelf.libraries(auth)).rejects.toBeInstanceOf(SessionExpiredError);
 		expect(appFetch).toHaveBeenCalledTimes(1);
+	});
+
+	it("a refresh that couldn't be made now fails the call as it is, not as signed out", async () => {
+		appFetch.mockResolvedValueOnce(reply({}, 401));
+		const down = new UnreachableError('https://abs.test/');
+		const auth = { ...base, token: 'old', renew: async () => Promise.reject(down) };
+		await expect(audiobookshelf.libraries(auth)).rejects.toBe(down);
 	});
 
 	it('a 403 neither renews nor retries', async () => {

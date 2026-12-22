@@ -474,7 +474,7 @@ async function download(
  * refused its sign-in, to sign in again; `none`, not a server book.
  */
 export type StreamSource =
-	| { kind: 'url'; url: string; serverId: string }
+	| { kind: 'url'; url: string; provider: string; serverId: string }
 	| { kind: 'missing'; provider: string }
 	| { kind: 'expired'; provider: string; serverId: string }
 	| { kind: 'none' };
@@ -580,7 +580,12 @@ export async function streamSourceFor(item: LibraryItem): Promise<StreamSource> 
 	// One URL per item (Jellyfin): only an item's own link names it.
 	if (files === null) {
 		return owner.item.uuid === item.uuid
-			? { kind: 'url', url: client.mediaUrl(auth, link.providerId), serverId: server.id }
+			? {
+					kind: 'url',
+					url: client.mediaUrl(auth, link.providerId),
+					provider: link.providerName,
+					serverId: server.id
+				}
 			: { kind: 'missing', provider: link.providerName };
 	}
 	// A book plays one file; a volume's book plays its own.
@@ -591,7 +596,12 @@ export async function streamSourceFor(item: LibraryItem): Promise<StreamSource> 
 				: null
 			: await fileForChild(item, owner.item, files);
 	return file
-		? { kind: 'url', url: client.fileUrl(auth, file.path), serverId: server.id }
+		? {
+				kind: 'url',
+				url: client.fileUrl(auth, file.path),
+				provider: link.providerName,
+				serverId: server.id
+			}
 		: { kind: 'missing', provider: link.providerName };
 }
 
