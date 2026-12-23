@@ -17,7 +17,7 @@ import { freshRemoteURL, queueUpdate, requestFetch, rollupAndQueue } from '../sy
 import { serverPlayIsNewer } from '../sync/last-played';
 import { parseRemote, syntheticChapter } from '../library/metadata';
 import { onProgressSaved } from '../integrations/progress';
-import { streamSourceFor } from '../integrations/media-sync';
+import { streamSourceFor, type StreamSource } from '../integrations/media-sync';
 import {
 	buildTimeline,
 	chapterIndexAt,
@@ -506,6 +506,14 @@ export class PlayerEngine {
 		}
 		// A connected media server comes first; BookPlayer's cloud copy is the fallback.
 		const server = await streamSourceFor(file);
+		const hasCloudCopy = !!file.remoteURL || file.synced;
+		if (
+			!hasCloudCopy &&
+			(server.kind === 'expired' || server.kind === 'refused' || server.kind === 'missing')
+		) {
+			if (stale()) throw new StaleLoadError();
+			throw new ServerSourceError(server, file);
+		}
 		const url = server.kind === 'url' ? server.url : await freshRemoteURL(file, forceResign);
 		if (stale()) throw new StaleLoadError();
 		if (!url) throw new Error('No playable URL');
@@ -535,12 +543,20 @@ export class PlayerEngine {
 		const resume = async (url: string) => {
 			if (stale()) return;
 			const a = this.ensureAudio();
-			a.src = url;
-			a.load();
-			// load() puts the rate back to 1.
-			a.playbackRate = this.state.speed;
-			// Where it is now: a seek in this file meanwhile counts.
-			await this.seekElement(Math.max(0, this.state.position - (current?.start ?? 0)));
+			// Where it is now: a seek in this file meanwhile counts. Held as a seek
+			// until it lands, so the 0 load() resets to isn't taken as the position
+			// (saved, or ending a chapter for the sleep timer).
+			const target = this.state.position;
+			this.seekingTo = target;
+			try {
+				a.src = url;
+				a.load();
+				// load() puts the rate back to 1.
+				a.playbackRate = this.state.speed;
+				await this.seekElement(Math.max(0, target - (current?.start ?? 0)));
+			} finally {
+				if (this.seekingTo === target) this.seekingTo = null;
+			}
 			if (stale()) return;
 			// Paused meanwhile: it stays paused. Playing: the ticks (sleep countdown) go on.
 			if (wasPlaying && this.state.playing) {
@@ -599,6 +615,32 @@ export class PlayerEngine {
 		}
 		if (this.state.playing) this.advanceOnFailure = true;
 		await this.reportAndSkip(reason, this.state.item, file, undefined, undefined, detail, serverId);
+	}
+
+	/**
+	 * A bound book moving to a file its server won't serve now (a seek, the
+	 * previous file ending): shown like a failed load. False for any other error.
+	 */
+	private async reportServerSource(err: unknown): Promise<boolean> {
+		if (!(err instanceof ServerSourceError)) return false;
+		const s = err.source;
+		const [reason, detail, serverId]: [ProblemReason, string, string | undefined] =
+			s.kind === 'expired'
+				? ['server_expired', s.provider, s.serverId]
+				: s.kind === 'refused'
+					? ['refused', String(s.status), undefined]
+					: ['server_missing', s.provider, undefined];
+		if (this.state.playing) this.advanceOnFailure = true;
+		await this.reportAndSkip(
+			reason,
+			this.state.item,
+			err.file,
+			undefined,
+			undefined,
+			detail,
+			serverId
+		);
+		return true;
 	}
 
 	private async loadFileAt(
@@ -819,8 +861,14 @@ export class PlayerEngine {
 		this.seekingTo = position;
 		this.emit({ position, chapterIndex: chapterIndexAt(t, position) });
 		const token = this.loadToken;
-		await this.loadFileAt(position, false, token, keepLoading);
-		this.seekingTo = null;
+		try {
+			await this.loadFileAt(position, false, token, keepLoading);
+		} catch (err) {
+			if (await this.reportServerSource(err)) return;
+			throw err;
+		} finally {
+			if (this.seekingTo === position) this.seekingTo = null;
+		}
 		if (wasPlaying) {
 			await this.audio.play().catch(() => undefined);
 			this.emit({ playing: true });
@@ -1212,7 +1260,12 @@ export class PlayerEngine {
 			// Bound book: next file.
 			const next = t.files[this.fileIndex + 1];
 			const wasPlaying = this.state.playing;
-			await this.loadFileAt(next.start, false, this.loadToken);
+			try {
+				await this.loadFileAt(next.start, false, this.loadToken);
+			} catch (err) {
+				if (await this.reportServerSource(err)) return;
+				throw err;
+			}
 			this.checkChapterSleep();
 			if (wasPlaying && this.state.sleep.kind !== 'off' && this.state.playing === false) return;
 			if (wasPlaying) await this.audio!.play().catch(() => undefined);
@@ -1429,6 +1482,16 @@ export class PlayerEngine {
 			loading: false,
 			error: null
 		});
+	}
+}
+
+/** A file's media server won't serve it now, and it has no cloud copy. */
+class ServerSourceError extends Error {
+	constructor(
+		readonly source: Extract<StreamSource, { kind: 'expired' | 'refused' | 'missing' }>,
+		readonly file: LibraryItem
+	) {
+		super(`SERVER_${source.kind.toUpperCase()}`);
 	}
 }
 

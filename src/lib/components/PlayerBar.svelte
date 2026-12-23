@@ -391,8 +391,7 @@
 {/if}
 
 <!-- Signing in again to the server the problem above names: then the book plays. -->
-<!-- Only while it's open: the pages showing servers have a sheet of their own, with the same field ids. -->
-{#if reauthOpen && reauthServer}
+{#if reauthServer}
 	<AddServerSheet
 		bind:open={reauthOpen}
 		reauth={reauthServer}

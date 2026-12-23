@@ -346,6 +346,23 @@ describe('a stream whose link stopped working (a media server token past its hou
 		expect(audio.load).not.toHaveBeenCalled();
 	});
 
+	it('holds the position while the new link seeks back: load() puts it at 0 first', async () => {
+		const { internals } = failMidway();
+		const seeking = internals as unknown as {
+			seekingTo: number | null;
+			seekElement(t: number): Promise<void>;
+		};
+		let during: number | null = null;
+		vi.spyOn(seeking, 'seekElement').mockImplementation(async () => {
+			during = seeking.seekingTo;
+		});
+		streamSourceFor.mockResolvedValueOnce({ kind: 'url', url: fresh } as never);
+		await internals.onMediaError();
+		// A timeupdate meanwhile is ignored, as during any seek.
+		expect(during).toBe(1234);
+		expect(seeking.seekingTo).toBeNull();
+	});
+
 	it('stays paused when paused while the link was being rebuilt', async () => {
 		const { engine, audio, internals } = failMidway();
 		engine.state = { ...engine.state, playing: true };
@@ -516,6 +533,66 @@ describe('a book whose server refused its sign-in', () => {
 		const engine = idle(true);
 		await engine.load(streamed);
 		expect(engine.state.problem).toMatchObject({ reason: 'refused', detail: '403' });
+	});
+
+	describe('found when a bound book moves to its next file', () => {
+		const part1 = { ...streamed, uuid: 'p1', title: 'Ilium 1' } as LibraryItem;
+		const part2 = { ...streamed, uuid: 'p2', title: 'Ilium 2' } as LibraryItem;
+		function onFirstFile() {
+			const engine = idle();
+			engine.state = {
+				...engine.state,
+				playing: true,
+				duration: 200,
+				timeline: {
+					files: [
+						{ item: part1, start: 0, duration: 100 },
+						{ item: part2, start: 100, duration: 100 }
+					],
+					chapters: []
+				} as never
+			};
+			const audio = {
+				src: 'https://abs.test/1',
+				readyState: 1,
+				currentTime: 0,
+				load: vi.fn(),
+				play: vi.fn(async () => {}),
+				pause: vi.fn(),
+				removeAttribute: vi.fn(),
+				addEventListener: vi.fn(),
+				removeEventListener: vi.fn()
+			};
+			const internals = engine as unknown as {
+				audio: unknown;
+				fileIndex: number;
+				seekingTo: number | null;
+				onEnded(): Promise<void>;
+			};
+			internals.audio = audio;
+			internals.fileIndex = 0;
+			return { engine, audio, internals };
+		}
+
+		it('asks to sign in again when the first file ends', async () => {
+			const { engine, audio, internals } = onFirstFile();
+			streamSourceFor.mockResolvedValueOnce(expired);
+			await internals.onEnded();
+			expect(engine.state.problem).toMatchObject({
+				reason: 'server_expired',
+				serverId: 's1',
+				file: { uuid: 'p2' }
+			});
+			expect(audio.load).not.toHaveBeenCalled();
+		});
+
+		it('asks to sign in again after a seek into it, and positions go on updating', async () => {
+			const { engine, internals } = onFirstFile();
+			streamSourceFor.mockResolvedValueOnce(expired);
+			await engine.seek(150);
+			expect(engine.state.problem).toMatchObject({ reason: 'server_expired', serverId: 's1' });
+			expect(internals.seekingTo).toBeNull();
+		});
 	});
 
 	it('signed in again, loads the book again from its saved spot, to play', async () => {
