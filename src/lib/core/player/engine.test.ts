@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ItemType, type LibraryItem } from '../types';
+import { ItemType, Tier, type LibraryItem } from '../types';
 
 // play() checks storage before touching the element; a full disk stops it there,
 // which is enough to tell "went on to play" from "loaded again".
@@ -11,6 +11,19 @@ const streamSourceFor = vi.fn(
 vi.mock('../integrations/media-sync', () => ({ streamSourceFor }));
 const appFetch = vi.fn(async () => new Response(null, { status: 404 }));
 vi.mock('../net', async (original) => ({ ...(await original<object>()), appFetch }));
+// The real one, unless a test says whose account it is.
+const loadAccount = vi.fn<() => Promise<unknown>>();
+vi.mock('../auth/session', async (original) => {
+	const real = await original<typeof import('../auth/session')>();
+	loadAccount.mockImplementation(real.loadAccount);
+	return { ...real, loadAccount };
+});
+// Nothing stored here: every book streams.
+vi.mock('../library/audio', () => ({
+	audioUrl: async () => null,
+	audioOpen: async () => null,
+	audioExists: async () => false
+}));
 
 const { PlayerEngine } = await import('./engine');
 
@@ -252,6 +265,380 @@ describe('a cloud file that is not there (HTTP 404)', () => {
 		await (engine as unknown as Failing).onMediaError();
 		expect(engine.state.problem?.reason).toBe('refused');
 		expect(engine.state.problem?.detail).toBe('404');
+	});
+});
+
+describe('a stream whose link stopped working (a media server token past its hour)', () => {
+	type Retrying = {
+		audio: unknown;
+		remoteSource: string | null;
+		onMediaError(): Promise<void>;
+	};
+	const streamed = { uuid: 'b5', type: ItemType.BOOK, title: 'Hyperion' } as LibraryItem;
+	const old = 'https://abs.test/api/items/i1/file/7?token=old';
+	const fresh = 'https://abs.test/api/items/i1/file/7?token=new';
+
+	function failMidway() {
+		const engine = new PlayerEngine();
+		engine.state = { ...engine.state, item: streamed, position: 1234, playing: false };
+		const audio = {
+			src: old,
+			readyState: 1,
+			currentTime: 0,
+			duration: 5000,
+			error: { code: 2 },
+			load: vi.fn(),
+			play: vi.fn(async () => {}),
+			pause: vi.fn(),
+			removeAttribute: vi.fn(),
+			addEventListener: vi.fn(),
+			removeEventListener: vi.fn()
+		};
+		const internals = engine as unknown as Retrying;
+		internals.audio = audio;
+		internals.remoteSource = old;
+		return { engine, audio, internals };
+	}
+
+	it('builds the link again with a current token and goes back to where it was, once', async () => {
+		const { engine, audio, internals } = failMidway();
+		streamSourceFor.mockResolvedValueOnce({ kind: 'url', url: fresh } as never);
+		await internals.onMediaError();
+		expect(audio.src).toBe(fresh);
+		expect(audio.load).toHaveBeenCalledTimes(1);
+		expect(audio.currentTime).toBe(1234);
+		expect(engine.state.problem).toBeNull();
+
+		// Failing again right away: shown, not retried.
+		await internals.onMediaError();
+		expect(audio.load).toHaveBeenCalledTimes(1);
+		expect(engine.state.problem?.reason).toBe('refused');
+	});
+
+	it('goes on at the same speed, and with the sleep countdown running', async () => {
+		const timers = { setInterval: vi.fn(() => 1), clearInterval: vi.fn() };
+		vi.stubGlobal('window', timers);
+		const { engine, audio, internals } = failMidway();
+		engine.state = { ...engine.state, playing: true, speed: 1.5 };
+		streamSourceFor.mockResolvedValueOnce({ kind: 'url', url: fresh } as never);
+		await internals.onMediaError();
+		expect((audio as unknown as { playbackRate: number }).playbackRate).toBe(1.5);
+		expect(audio.play).toHaveBeenCalledTimes(1);
+		expect(timers.setInterval).toHaveBeenCalled();
+		vi.unstubAllGlobals();
+	});
+
+	it('leaves a seek into another file, made while the link was being rebuilt, alone', async () => {
+		const { audio, internals } = failMidway();
+		const files = internals as unknown as { fileIndex: number };
+		files.fileIndex = 0;
+		let answer: (s: unknown) => void = () => undefined;
+		streamSourceFor.mockClear();
+		streamSourceFor.mockReturnValueOnce(new Promise((r) => (answer = r)) as never);
+		const failing = internals.onMediaError();
+		await vi.waitFor(() => expect(streamSourceFor).toHaveBeenCalled());
+		// A seek loads another file of the book meanwhile.
+		files.fileIndex = 1;
+		audio.src = 'https://abs.test/api/items/i1/file/8?token=new';
+		answer({ kind: 'url', url: fresh });
+		await failing;
+		expect(audio.src).toBe('https://abs.test/api/items/i1/file/8?token=new');
+		expect(audio.load).not.toHaveBeenCalled();
+	});
+
+	it('holds the position while the new link seeks back: load() puts it at 0 first', async () => {
+		const { internals } = failMidway();
+		const seeking = internals as unknown as {
+			seekingTo: number | null;
+			seekElement(t: number): Promise<void>;
+		};
+		let during: number | null = null;
+		vi.spyOn(seeking, 'seekElement').mockImplementation(async () => {
+			during = seeking.seekingTo;
+		});
+		streamSourceFor.mockResolvedValueOnce({ kind: 'url', url: fresh } as never);
+		await internals.onMediaError();
+		// A timeupdate meanwhile is ignored, as during any seek.
+		expect(during).toBe(1234);
+		expect(seeking.seekingTo).toBeNull();
+	});
+
+	it('stays paused when paused while the link was being rebuilt', async () => {
+		const { engine, audio, internals } = failMidway();
+		engine.state = { ...engine.state, playing: true };
+		let answer: (s: unknown) => void = () => undefined;
+		streamSourceFor.mockClear();
+		streamSourceFor.mockReturnValueOnce(new Promise((r) => (answer = r)) as never);
+		const failing = internals.onMediaError();
+		await vi.waitFor(() => expect(streamSourceFor).toHaveBeenCalled());
+		engine.state = { ...engine.state, playing: false };
+		answer({ kind: 'url', url: fresh });
+		await failing;
+		expect(audio.src).toBe(fresh);
+		expect(audio.play).not.toHaveBeenCalled();
+	});
+
+	it('retries again once it has played well past the failure, not when it resumes at the same spot', async () => {
+		const { engine, audio, internals } = failMidway();
+		const playing = internals as unknown as {
+			fileIndex: number;
+			onTimeUpdate(): void;
+		};
+		engine.state = {
+			...engine.state,
+			timeline: { files: [{ start: 0, duration: 5000 }], chapters: [] } as never
+		};
+		playing.fileIndex = 0;
+		streamSourceFor.mockResolvedValue({ kind: 'url', url: fresh } as never);
+		await internals.onMediaError();
+		expect(audio.load).toHaveBeenCalledTimes(1);
+
+		// Resumed, a few seconds on: still the same trouble.
+		audio.currentTime = 1240;
+		playing.onTimeUpdate();
+		// An hour later, far past it: the token lapsed again.
+		audio.currentTime = 1234 + 31;
+		playing.onTimeUpdate();
+		engine.state = { ...engine.state, position: 4800 };
+		await internals.onMediaError();
+		expect(audio.load).toHaveBeenCalledTimes(2);
+		expect(engine.state.problem).toBeNull();
+		streamSourceFor.mockReset();
+		streamSourceFor.mockResolvedValue({ kind: 'none' });
+	});
+});
+
+describe('a book whose server refused its sign-in', () => {
+	const streamed = {
+		uuid: 'b6',
+		type: ItemType.BOOK,
+		title: 'Ilium',
+		currentTime: 0,
+		duration: 100
+	} as LibraryItem;
+	const expired = { kind: 'expired', provider: 'audiobookshelf', serverId: 's1' } as never;
+	type Loading = { chaptersFor(f: LibraryItem): Promise<unknown> };
+
+	/** `loading`: it loads, on a Lite account. */
+	function idle(loading = false) {
+		if (loading) loadAccount.mockResolvedValueOnce({ tier: Tier.LITE });
+		const engine = new PlayerEngine();
+		engine.state = { ...engine.state, item: streamed };
+		return engine;
+	}
+
+	it('asks to sign in again to that server when there is no cloud copy', async () => {
+		streamSourceFor.mockResolvedValueOnce(expired);
+		const engine = idle(true);
+		await engine.load(streamed);
+		expect(engine.state.problem).toMatchObject({
+			reason: 'server_expired',
+			detail: 'audiobookshelf',
+			serverId: 's1'
+		});
+	});
+
+	it('plays the cloud copy when there is one, and says nothing', async () => {
+		streamSourceFor.mockResolvedValueOnce(expired);
+		const engine = idle(true);
+		// Stops the load where it goes on to play.
+		const chapters = vi
+			.spyOn(engine as unknown as Loading, 'chaptersFor')
+			.mockReturnValue(new Promise(() => {}));
+		void engine.load({ ...streamed, synced: true });
+		await vi.waitFor(() => expect(chapters).toHaveBeenCalled());
+		expect(engine.state.problem).toBeNull();
+	});
+
+	it('says so when the stream is refused (401) once playing, after the refresh gave up', async () => {
+		const engine = idle();
+		const internals = engine as unknown as {
+			remoteSource: string | null;
+			resignedFor: string | null;
+			onMediaError(): Promise<void>;
+		};
+		internals.remoteSource = 'https://abs.test/api/items/i1/file/7?token=old';
+		internals.resignedFor = streamed.uuid;
+		appFetch.mockResolvedValueOnce(new Response(null, { status: 401 }));
+		streamSourceFor.mockResolvedValueOnce(expired);
+		await internals.onMediaError();
+		expect(engine.state.problem).toMatchObject({ reason: 'server_expired', serverId: 's1' });
+	});
+
+	it("plays the new link when the refused one's token has been refreshed since", async () => {
+		const engine = idle();
+		const audio = {
+			src: '',
+			readyState: 1,
+			currentTime: 0,
+			duration: 5000,
+			load: vi.fn(),
+			play: vi.fn(async () => {}),
+			addEventListener: vi.fn(),
+			removeEventListener: vi.fn()
+		};
+		const internals = engine as unknown as {
+			audio: unknown;
+			remoteSource: string | null;
+			resignedFor: string | null;
+			onMediaError(): Promise<void>;
+		};
+		internals.audio = audio;
+		internals.remoteSource = 'https://abs.test/api/items/i1/file/7?token=old';
+		internals.resignedFor = streamed.uuid;
+		engine.state = { ...engine.state, position: 50 };
+		appFetch.mockResolvedValueOnce(new Response(null, { status: 401 }));
+		const fresh = 'https://abs.test/api/items/i1/file/7?token=new';
+		streamSourceFor.mockResolvedValueOnce({ kind: 'url', url: fresh, serverId: 's1' } as never);
+		await internals.onMediaError();
+		expect(audio.src).toBe(fresh);
+		expect(audio.currentTime).toBe(50);
+		expect(engine.state.problem).toBeNull();
+	});
+
+	it('leaves a book chosen while it looked into the failure alone', async () => {
+		const engine = idle();
+		const audio = { src: 'https://new.book/file', load: vi.fn() };
+		const internals = engine as unknown as {
+			audio: unknown;
+			remoteSource: string | null;
+			resignedFor: string | null;
+			loadToken: number;
+			onMediaError(): Promise<void>;
+		};
+		internals.audio = audio;
+		internals.remoteSource = 'https://abs.test/api/items/i1/file/7?token=old';
+		internals.resignedFor = streamed.uuid;
+		appFetch.mockResolvedValueOnce(new Response(null, { status: 401 }));
+		let answer: (s: unknown) => void = () => undefined;
+		streamSourceFor.mockClear();
+		streamSourceFor.mockReturnValueOnce(new Promise((r) => (answer = r)) as never);
+		const failing = internals.onMediaError();
+		await vi.waitFor(() => expect(streamSourceFor).toHaveBeenCalled());
+		// Another book loads meanwhile.
+		internals.loadToken++;
+		answer({ kind: 'url', url: 'https://abs.test/api/items/i1/file/7?token=new', serverId: 's1' });
+		await failing;
+		expect(audio.src).toBe('https://new.book/file');
+		expect(audio.load).not.toHaveBeenCalled();
+		expect(engine.state.problem).toBeNull();
+	});
+
+	it('a book this account may not open (403) is refused, not a sign-in to ask for', async () => {
+		streamSourceFor.mockResolvedValueOnce({
+			kind: 'refused',
+			provider: 'audiobookshelf',
+			status: 403
+		} as never);
+		const engine = idle(true);
+		await engine.load(streamed);
+		expect(engine.state.problem).toMatchObject({ reason: 'refused', detail: '403' });
+	});
+
+	describe('found when a bound book moves to its next file', () => {
+		const part1 = { ...streamed, uuid: 'p1', title: 'Ilium 1' } as LibraryItem;
+		const part2 = { ...streamed, uuid: 'p2', title: 'Ilium 2' } as LibraryItem;
+		function onFirstFile() {
+			const engine = idle();
+			engine.state = {
+				...engine.state,
+				playing: true,
+				duration: 200,
+				timeline: {
+					files: [
+						{ item: part1, start: 0, duration: 100 },
+						{ item: part2, start: 100, duration: 100 }
+					],
+					chapters: []
+				} as never
+			};
+			const audio = {
+				src: 'https://abs.test/1',
+				readyState: 1,
+				currentTime: 0,
+				load: vi.fn(),
+				play: vi.fn(async () => {}),
+				pause: vi.fn(),
+				removeAttribute: vi.fn(),
+				addEventListener: vi.fn(),
+				removeEventListener: vi.fn()
+			};
+			const internals = engine as unknown as {
+				audio: unknown;
+				fileIndex: number;
+				seekingTo: number | null;
+				onEnded(): Promise<void>;
+			};
+			internals.audio = audio;
+			internals.fileIndex = 0;
+			return { engine, audio, internals };
+		}
+
+		it('asks to sign in again when the first file ends', async () => {
+			const { engine, audio, internals } = onFirstFile();
+			streamSourceFor.mockResolvedValueOnce(expired);
+			await internals.onEnded();
+			expect(engine.state.problem).toMatchObject({
+				reason: 'server_expired',
+				serverId: 's1',
+				file: { uuid: 'p2' }
+			});
+			expect(audio.load).not.toHaveBeenCalled();
+		});
+
+		it('keeps the book loaded, to try again, when its server is only unreachable', async () => {
+			const { engine, audio } = onFirstFile();
+			streamSourceFor.mockResolvedValueOnce({ kind: 'missing', provider: 'audiobookshelf' });
+			await expect(engine.seek(150)).rejects.toThrow();
+			expect(engine.state.problem).toBeNull();
+			expect(engine.state.item?.uuid).toBe(streamed.uuid);
+			expect(audio.src).toBe('https://abs.test/1');
+		});
+
+		it("doesn't start the old file behind the problem when a finished book starts over", async () => {
+			const { engine, audio, internals } = onFirstFile();
+			const finished = { ...streamed, isFinished: true } as LibraryItem;
+			engine.state = { ...engine.state, item: finished, position: 200, playing: false };
+			internals.fileIndex = 1;
+			files.storageCritical.mockResolvedValueOnce(false);
+			streamSourceFor.mockResolvedValueOnce(expired);
+			await (engine as unknown as { startLoaded(): Promise<void> }).startLoaded();
+			expect(engine.state.problem).toMatchObject({
+				reason: 'server_expired',
+				file: { uuid: 'p1' }
+			});
+			expect(audio.play).not.toHaveBeenCalled();
+		});
+
+		it('asks to sign in again after a seek into it, and positions go on updating', async () => {
+			const { engine, internals } = onFirstFile();
+			streamSourceFor.mockResolvedValueOnce(expired);
+			await engine.seek(150);
+			expect(engine.state.problem).toMatchObject({ reason: 'server_expired', serverId: 's1' });
+			expect(internals.seekingTo).toBeNull();
+		});
+	});
+
+	it('signed in again, loads the book again from its saved spot, to play', async () => {
+		const engine = idle();
+		const load = vi.spyOn(engine, 'load').mockResolvedValue(undefined);
+		const saved = { ...streamed, currentTime: 321 };
+		engine.state = {
+			...engine.state,
+			problem: {
+				item: saved,
+				file: saved,
+				reason: 'server_expired',
+				serverId: 's1',
+				skipped: false
+			}
+		};
+		const folder = [saved, { ...book, uuid: 'b7' }];
+		(engine as unknown as { problemSiblings: LibraryItem[] }).problemSiblings = folder;
+		await engine.retryAfterSignIn(saved);
+		expect(engine.state.problem).toBeNull();
+		// In the list it was loaded with, not the one put back after it failed.
+		expect(load).toHaveBeenCalledWith(saved, { autoplay: true, siblings: folder });
 	});
 });
 

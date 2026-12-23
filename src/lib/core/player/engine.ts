@@ -17,7 +17,7 @@ import { freshRemoteURL, queueUpdate, requestFetch, rollupAndQueue } from '../sy
 import { serverPlayIsNewer } from '../sync/last-played';
 import { parseRemote, syntheticChapter } from '../library/metadata';
 import { onProgressSaved } from '../integrations/progress';
-import { streamSourceFor } from '../integrations/media-sync';
+import { streamSourceFor, type StreamSource } from '../integrations/media-sync';
 import {
 	buildTimeline,
 	chapterIndexAt,
@@ -44,7 +44,9 @@ export type ProblemReason =
 	| 'refused'
 	| 'unreachable'
 	/** A server book whose Jellyfin or Audiobookshelf server isn't connected here. */
-	| 'server_missing';
+	| 'server_missing'
+	/** A server book whose server is connected here but refused its sign-in. */
+	| 'server_expired';
 
 export interface PlaybackProblem {
 	/** The book that was being loaded. */
@@ -52,8 +54,10 @@ export interface PlaybackProblem {
 	/** The file that failed (differs from `item` inside a bound book). */
 	file: LibraryItem;
 	reason: ProblemReason;
-	/** HTTP status for `refused`, host for `unreachable`, provider for `server_missing`. */
+	/** HTTP status for `refused`, host for `unreachable`, provider for `server_missing` and `server_expired`. */
 	detail?: string;
+	/** The connection to sign in to again, for `server_expired`. */
+	serverId?: string;
 	/** True when playback moved on to the next book. */
 	skipped: boolean;
 }
@@ -90,6 +94,8 @@ export interface PlayerState {
 type Listener = (s: PlayerState) => void;
 
 const SAVE_INTERVAL_MS = 10_000;
+/** Seconds played past a re-signed link's failure before another failure gets its own retry. */
+const RETRY_AGAIN_AFTER_S = 30;
 
 export class PlayerEngine {
 	state: PlayerState = {
@@ -131,6 +137,8 @@ export class PlayerEngine {
 	private remoteSource: string | null = null;
 	/** The remote file already re-signed once after a failure in this load. */
 	private resignedFor: string | null = null;
+	/** Whole-book seconds where the re-signed link failed: playing well past it allows another retry. */
+	private resignedAt: number | null = null;
 	private lastSaveAt = 0;
 	/**
 	 * What a play waits for first (the sync engine's waitForPlay, set by the app):
@@ -151,6 +159,8 @@ export class PlayerEngine {
 	/** Pause pressed since the last hand-over: a book put back stays paused. */
 	private pausedSinceHandover = false;
 	private siblings: LibraryItem[] = [];
+	/** The list the book of the open problem was loaded with, for playing it again after a fix. */
+	private problemSiblings: LibraryItem[] = [];
 	private seekingTo: number | null = null;
 
 	constructor() {
@@ -304,6 +314,7 @@ export class PlayerEngine {
 		this.pendingSkip = null;
 		const token = ++this.loadToken;
 		this.resignedFor = null;
+		this.resignedAt = null;
 		if (!opts.adopting) await this.saveBeforeLeaving();
 		this.clearSleepIfChapterArmed(item);
 		this.emit({
@@ -353,14 +364,26 @@ export class PlayerEngine {
 			if (f.hasLocalFile) await repo.putItem({ ...f, hasLocalFile: false });
 			const server = await streamSourceFor(f);
 			if (token !== this.loadToken) return;
-			if (server.kind === 'missing' && !hasCloudCopy) {
+			if ((server.kind === 'missing' || server.kind === 'expired') && !hasCloudCopy) {
 				await this.reportAndSkip(
-					'server_missing',
+					server.kind === 'expired' ? 'server_expired' : 'server_missing',
 					item,
 					f,
 					opts.autoplay ?? false,
 					snapshot,
-					server.provider
+					server.provider,
+					server.kind === 'expired' ? server.serverId : undefined
+				);
+				return;
+			}
+			if (server.kind === 'refused' && !hasCloudCopy) {
+				await this.reportAndSkip(
+					'refused',
+					item,
+					f,
+					opts.autoplay ?? false,
+					snapshot,
+					String(server.status)
 				);
 				return;
 			}
@@ -466,9 +489,19 @@ export class PlayerEngine {
 		return chapters;
 	}
 
-	private async sourceFor(file: LibraryItem, forceResign = false): Promise<string> {
+	/** `stale`: true once something since (another book, another file) owns the player; nothing here is changed for it. */
+	private async sourceFor(
+		file: LibraryItem,
+		forceResign = false,
+		stale: () => boolean = () => false
+	): Promise<string> {
 		const files = await getFiles();
 		const local = await audioUrl(file);
+		if (stale()) {
+			// Nobody keeps it to release later: a blob: URL would live on until the tab closes.
+			if (local) files.releaseUrl(local);
+			throw new StaleLoadError();
+		}
 		if (local) {
 			if (this.objectUrl) files.releaseUrl(this.objectUrl);
 			this.objectUrl = local;
@@ -477,7 +510,15 @@ export class PlayerEngine {
 		}
 		// A connected media server comes first; BookPlayer's cloud copy is the fallback.
 		const server = await streamSourceFor(file);
+		const hasCloudCopy = !!file.remoteURL || file.synced;
+		// A sign-in the server refused. Not `missing`: that's also a server that's
+		// only unreachable now, and the book stays loaded to try again.
+		if (!hasCloudCopy && (server.kind === 'expired' || server.kind === 'refused')) {
+			if (stale()) throw new StaleLoadError();
+			throw new ServerSourceError(server, file);
+		}
 		const url = server.kind === 'url' ? server.url : await freshRemoteURL(file, forceResign);
+		if (stale()) throw new StaleLoadError();
 		if (!url) throw new Error('No playable URL');
 		this.remoteSource = url;
 		return url;
@@ -485,53 +526,122 @@ export class PlayerEngine {
 
 	/**
 	 * A failed remote stream is usually a stale or refused link, which the
-	 * browser reports as a format error. Re-sign it once and resume at the
-	 * same position; if that fails too, find out why before reporting.
+	 * browser reports as a format error: a cloud link past its signature, or a
+	 * media server's token past its hour (a seek or a rebuffer asks again).
+	 * Build it again once (with a current token) and resume at the same
+	 * position; if that fails too, find out why before reporting.
 	 */
 	private async onMediaError(): Promise<void> {
 		const code = this.audio?.error?.code;
 		const current = this.currentFile();
 		const file = current?.item ?? this.state.item;
 		const position = this.state.position;
+		const wasPlaying = this.state.playing;
+		// Another book, or another file of this one (a seek), chosen while this one
+		// is looked into owns the player then.
+		const loadToken = this.loadToken;
+		const fileIndex = this.fileIndex;
+		const stale = () => loadToken !== this.loadToken || fileIndex !== this.fileIndex;
 		this.stopTicks();
-		if (this.remoteSource && file && this.resignedFor !== file.uuid) {
-			this.resignedFor = file.uuid;
-			const wasPlaying = this.state.playing;
+		const resume = async (url: string) => {
+			if (stale()) return;
+			const a = this.ensureAudio();
+			// Where it is now: a seek in this file meanwhile counts. Held as a seek
+			// until it lands, so the 0 load() resets to isn't taken as the position
+			// (saved, or ending a chapter for the sleep timer).
+			const target = this.state.position;
+			this.seekingTo = target;
 			try {
-				const url = await this.sourceFor(file, true);
-				const a = this.ensureAudio();
 				a.src = url;
 				a.load();
-				await this.seekElement(Math.max(0, position - (current?.start ?? 0)));
-				if (wasPlaying) await a.play();
+				// load() puts the rate back to 1.
+				a.playbackRate = this.state.speed;
+				await this.seekElement(Math.max(0, target - (current?.start ?? 0)));
+			} finally {
+				if (this.seekingTo === target) this.seekingTo = null;
+			}
+			if (stale()) return;
+			// Paused meanwhile: it stays paused. Playing: the ticks (sleep countdown) go on.
+			if (wasPlaying && this.state.playing) {
+				await a.play();
+				this.startTicks();
+			}
+		};
+		if (this.remoteSource && file && this.resignedFor !== file.uuid) {
+			this.resignedFor = file.uuid;
+			this.resignedAt = position;
+			try {
+				await resume(await this.sourceFor(file, true, stale));
 				return;
 			} catch {
+				if (stale()) return;
 				/* fall through to diagnosis */
 			}
 		}
 		let reason: ProblemReason = code === 4 ? 'unsupported' : 'playback';
 		let detail: string | undefined;
+		let serverId: string | undefined;
 		if (this.remoteSource) {
 			const diag = await diagnoseRemote(this.remoteSource);
+			if (stale()) return;
 			reason = diag.reason;
 			detail = diag.detail;
-			// A book streamed from a media server on another device was never
-			// uploaded: the cloud has no file for it. Point at the server to connect.
-			if (reason === 'refused' && detail === '404' && file) {
+			// A 404 from the cloud: a book streamed from a media server on another
+			// device was never uploaded. Point at the server to connect. A 401: the
+			// server refused the sign-in, even after a refresh. Point at signing in.
+			if (reason === 'refused' && (detail === '404' || detail === '401') && file) {
 				try {
 					const server = await streamSourceFor(file);
-					if (server.kind === 'missing') {
+					if (stale()) return;
+					// A new link since the refused one (its token was refreshed): play that.
+					if (detail === '401' && server.kind === 'url' && server.url !== this.remoteSource) {
+						this.remoteSource = server.url;
+						this.resignedAt = position;
+						await resume(server.url);
+						return;
+					}
+					const refusedHere = detail === '401' && server.kind === 'url';
+					if (server.kind === 'expired' || refusedHere) {
+						reason = 'server_expired';
+						detail = server.provider;
+						serverId = server.serverId;
+					} else if (server.kind === 'missing' && detail === '404') {
 						reason = 'server_missing';
 						detail = server.provider;
 					}
 				} catch (err) {
-					// Only a better message: the 404 is still reported.
+					if (stale()) return;
+					// Only a better message: the refusal is still reported.
 					console.warn('Could not check the server a book streams from', err);
 				}
 			}
 		}
 		if (this.state.playing) this.advanceOnFailure = true;
-		await this.reportAndSkip(reason, this.state.item, file, undefined, undefined, detail);
+		await this.reportAndSkip(reason, this.state.item, file, undefined, undefined, detail, serverId);
+	}
+
+	/**
+	 * A bound book moving to a file whose server refused the sign-in (a seek,
+	 * the previous file ending): shown like a failed load. False for any other error.
+	 */
+	private async reportServerSource(err: unknown): Promise<boolean> {
+		if (!(err instanceof ServerSourceError)) return false;
+		const s = err.source;
+		const [reason, detail, serverId]: [ProblemReason, string, string | undefined] =
+			s.kind === 'expired'
+				? ['server_expired', s.provider, s.serverId]
+				: ['refused', String(s.status), undefined];
+		if (this.state.playing) this.advanceOnFailure = true;
+		await this.reportAndSkip(
+			reason,
+			this.state.item,
+			err.file,
+			undefined,
+			undefined,
+			detail,
+			serverId
+		);
+		return true;
 	}
 
 	private async loadFileAt(
@@ -546,8 +656,13 @@ export class PlayerEngine {
 		const a = this.ensureAudio();
 		let early: Promise<void> | null = null;
 		if (idx !== this.fileIndex) {
-			const src = await this.sourceFor(file.item);
-			if (token !== this.loadToken) return;
+			let src: string;
+			try {
+				src = await this.sourceFor(file.item, false, () => token !== this.loadToken);
+			} catch (err) {
+				if (err instanceof StaleLoadError) return;
+				throw err;
+			}
 			this.fileIndex = idx;
 			a.src = src;
 			a.load();
@@ -682,12 +797,13 @@ export class PlayerEngine {
 		this.emit({ loading: true, storageFull: false });
 		try {
 			if (this.state.item.isFinished && isFinishedAt(this.state.position, this.state.duration)) {
-				await this.seek(0, true);
+				// Shown as a problem instead: nothing starts.
+				if (!(await this.seek(0, true))) return;
 			}
 			if (this.pausedAt !== null && getSettings().smart_rewind) {
 				const pause = (Date.now() - this.pausedAt) / 1000;
 				const back = smartRewindAmount(pause, getSettings().smart_rewind_limit);
-				if (back > 0) await this.seek(Math.max(0, this.state.position - back), true);
+				if (back > 0 && !(await this.seek(Math.max(0, this.state.position - back), true))) return;
 			}
 		} catch (err) {
 			// A seek into a file with no source now (a bound book offline): the start
@@ -737,18 +853,27 @@ export class PlayerEngine {
 		else await this.play();
 	}
 
-	/** Seek to a whole-book time. Crosses files inside a bound book. */
-	/** `keepLoading`: part of a start (`startLoaded`), which ends the loading itself. */
-	async seek(position: number, keepLoading = false): Promise<void> {
+	/**
+	 * Seek to a whole-book time. Crosses files inside a bound book. False when
+	 * it didn't land: the file's server won't serve it, shown as a problem.
+	 * `keepLoading`: part of a start (`startLoaded`), which ends the loading itself.
+	 */
+	async seek(position: number, keepLoading = false): Promise<boolean> {
 		const t = this.state.timeline;
-		if (!t || !this.audio) return;
+		if (!t || !this.audio) return true;
 		position = clamp(position, 0, this.state.duration);
 		const wasPlaying = this.state.playing;
 		this.seekingTo = position;
 		this.emit({ position, chapterIndex: chapterIndexAt(t, position) });
 		const token = this.loadToken;
-		await this.loadFileAt(position, false, token, keepLoading);
-		this.seekingTo = null;
+		try {
+			await this.loadFileAt(position, false, token, keepLoading);
+		} catch (err) {
+			if (await this.reportServerSource(err)) return false;
+			throw err;
+		} finally {
+			if (this.seekingTo === position) this.seekingTo = null;
+		}
 		if (wasPlaying) {
 			await this.audio.play().catch(() => undefined);
 			this.emit({ playing: true });
@@ -758,6 +883,7 @@ export class PlayerEngine {
 		// a seek doesn't lose it. A run of skips still costs few requests: queued
 		// updates for the same book merge into one.
 		await this.saveProgress(true);
+		return true;
 	}
 
 	async rewind(): Promise<void> {
@@ -962,14 +1088,17 @@ export class PlayerEngine {
 		file: LibraryItem | null,
 		autoplay = this.state.playing,
 		snapshot?: ReturnType<PlayerEngine['snapshot']>,
-		detail?: string
+		detail?: string,
+		serverId?: string
 	): Promise<void> {
 		if (!item) return;
+		// Before a restore below puts back the previous book's list.
+		this.problemSiblings = this.siblings;
 		const playable = this.siblings.filter((s) => s.type !== ItemType.FOLDER);
 		const i = playable.findIndex((s) => s.uuid === item.uuid);
 		const next = i === -1 || !this.advanceOnFailure ? null : (playable[i + 1] ?? null);
 		this.emit({
-			problem: { item, file: file ?? item, reason, detail, skipped: !!next },
+			problem: { item, file: file ?? item, reason, detail, serverId, skipped: !!next },
 			loading: false,
 			pendingPlay: false,
 			error: null
@@ -1009,6 +1138,27 @@ export class PlayerEngine {
 			chapterIndex: -1,
 			playing: false
 		});
+	}
+
+	/**
+	 * Call from a click whose play comes only later (signing in to a server
+	 * first). WebKit refuses play() once the click no longer counts, unless the
+	 * element was loaded during one: this does that, so the later play starts.
+	 */
+	allowPlayLater(): void {
+		const a = this.ensureAudio();
+		if (!a.getAttribute('src')) a.load();
+		if (this.ctx?.state === 'suspended') void this.ctx.resume();
+	}
+
+	/**
+	 * Signed in again from a `server_expired` problem: the book loads again,
+	 * from its saved spot, and plays, as a play you asked for.
+	 */
+	async retryAfterSignIn(item: LibraryItem): Promise<void> {
+		const siblings = this.problemSiblings;
+		this.clearProblem();
+		await this.load(item, { autoplay: true, siblings });
 	}
 
 	/** Close the problem without moving on, e.g. to fix it or to go elsewhere. */
@@ -1096,6 +1246,13 @@ export class PlayerEngine {
 		const file = this.state.timeline.files[this.fileIndex];
 		const position = file.start + this.audio.currentTime;
 		const chapterIndex = chapterIndexAt(this.state.timeline, position);
+		// Played well past the spot whose link was re-signed: a later failure gets
+		// its own retry (a media server's token, good for an hour, lapses again in a
+		// long book). Failing again at the same spot is shown, not retried forever.
+		if (this.resignedAt !== null && position > this.resignedAt + RETRY_AGAIN_AFTER_S) {
+			this.resignedFor = null;
+			this.resignedAt = null;
+		}
 		this.emit({ position, chapterIndex });
 		this.checkChapterSleep();
 		if (this.state.playing && Date.now() - this.lastSaveAt > SAVE_INTERVAL_MS)
@@ -1109,7 +1266,12 @@ export class PlayerEngine {
 			// Bound book: next file.
 			const next = t.files[this.fileIndex + 1];
 			const wasPlaying = this.state.playing;
-			await this.loadFileAt(next.start, false, this.loadToken);
+			try {
+				await this.loadFileAt(next.start, false, this.loadToken);
+			} catch (err) {
+				if (await this.reportServerSource(err)) return;
+				throw err;
+			}
 			this.checkChapterSleep();
 			if (wasPlaying && this.state.sleep.kind !== 'off' && this.state.playing === false) return;
 			if (wasPlaying) await this.audio!.play().catch(() => undefined);
@@ -1326,6 +1488,23 @@ export class PlayerEngine {
 			loading: false,
 			error: null
 		});
+	}
+}
+
+/** A file's media server refused the sign-in, and it has no cloud copy. */
+class ServerSourceError extends Error {
+	constructor(
+		readonly source: Extract<StreamSource, { kind: 'expired' | 'refused' }>,
+		readonly file: LibraryItem
+	) {
+		super(`SERVER_${source.kind.toUpperCase()}`);
+	}
+}
+
+/** A load asked for something, and another load has taken the player since. */
+class StaleLoadError extends Error {
+	constructor() {
+		super('STALE_LOAD');
 	}
 }
 

@@ -1,0 +1,146 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const appFetch = vi.fn<(url: string, init: RequestInit) => Promise<Response>>();
+vi.mock('../net', () => ({ appFetch }));
+vi.mock('../platform', () => ({ isTauri: () => false }));
+
+const { SessionExpiredError, UnreachableError, absRefresh, absSignInTokens, audiobookshelf } =
+	await import('./media-servers');
+
+const reply = (body: unknown, status = 200) =>
+	new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+const sent = (n = 0) => {
+	const [url, init] = appFetch.mock.calls[n];
+	return { url, headers: init.headers as Record<string, string> };
+};
+const base = { url: 'https://abs.test/', headers: { 'X-Proxy': 'p' } };
+
+beforeEach(() => appFetch.mockReset());
+
+describe('Audiobookshelf sign-in', () => {
+	const login = async (user: Record<string, unknown>) => {
+		appFetch.mockResolvedValueOnce(reply({ user: { id: 'u1', username: 'ana', ...user } }));
+		return audiobookshelf.login({ ...base, token: null }, 'ana', 'pw');
+	};
+
+	it('3.0.0: takes the access and refresh tokens (no legacy token)', async () => {
+		const r = await login({ accessToken: 'a', refreshToken: 'r' });
+		expect(r.token).toBe('a');
+		expect(r.refreshToken).toBe('r');
+	});
+
+	it('2.26 to 2.x: takes the access token over the legacy one', async () => {
+		const r = await login({ token: 'legacy', accessToken: 'a', refreshToken: 'r' });
+		expect(r.token).toBe('a');
+		expect(r.refreshToken).toBe('r');
+	});
+
+	it('older than 2.26: the legacy token, no session', async () => {
+		const r = await login({ token: 'legacy' });
+		expect(r.token).toBe('legacy');
+		expect(r.refreshToken).toBeNull();
+	});
+
+	it('takes empty strings for missing', () => {
+		expect(absSignInTokens({ token: 'legacy', accessToken: '', refreshToken: '' })).toEqual({
+			accessToken: 'legacy',
+			refreshToken: null
+		});
+		expect(absSignInTokens({ token: '', accessToken: '' })).toBeNull();
+	});
+
+	it('fails with no token at all', async () => {
+		await expect(login({})).rejects.toThrow('Audiobookshelf returned no session');
+	});
+
+	it('asks for the tokens in the answer', async () => {
+		await login({ accessToken: 'a', refreshToken: 'r' });
+		expect(sent().headers['x-return-tokens']).toBe('true');
+	});
+});
+
+describe('refreshing', () => {
+	it('sends the refresh token and the custom headers, no Authorization', async () => {
+		appFetch.mockResolvedValueOnce(reply({ user: { accessToken: 'a2', refreshToken: 'r2' } }));
+		expect(await absRefresh(base, 'r1')).toEqual({ accessToken: 'a2', refreshToken: 'r2' });
+		const { url, headers } = sent();
+		expect(url).toBe('https://abs.test/auth/refresh');
+		expect(headers['x-refresh-token']).toBe('r1');
+		expect(headers['X-Proxy']).toBe('p');
+		expect(headers.Authorization).toBeUndefined();
+	});
+
+	it('gives up after a few seconds: an unreachable server must not hold up playback', async () => {
+		appFetch.mockResolvedValueOnce(reply({ user: { accessToken: 'a2' } }));
+		await absRefresh(base, 'r1');
+		expect(appFetch.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
+	});
+
+	it('a refused refresh token is a 401', async () => {
+		appFetch.mockResolvedValueOnce(reply({ error: 'Invalid refresh token' }, 401));
+		await expect(absRefresh(base, 'r1')).rejects.toMatchObject({ status: 401 });
+	});
+});
+
+describe('a 401 on a signed-in call', () => {
+	const libraries = reply({ libraries: [{ id: 'l1', name: 'Books', mediaType: 'book' }] });
+
+	it('renews the token and sends it again once', async () => {
+		appFetch.mockResolvedValueOnce(reply({}, 401)).mockResolvedValueOnce(libraries);
+		const renew = vi.fn(async () => 'new');
+		const auth = { ...base, token: 'old', renew };
+		expect(await audiobookshelf.libraries(auth)).toEqual([{ id: 'l1', name: 'Books' }]);
+		expect(renew).toHaveBeenCalledWith('old');
+		expect(sent(0).headers.Authorization).toBe('Bearer old');
+		expect(sent(1).headers.Authorization).toBe('Bearer new');
+		// Later calls with the same auth use it too.
+		expect(auth.token).toBe('new');
+	});
+
+	it('a second 401 means signing in again', async () => {
+		appFetch.mockResolvedValueOnce(reply({}, 401)).mockResolvedValueOnce(reply({}, 401));
+		const auth = { ...base, token: 'old', renew: async () => 'new' };
+		await expect(audiobookshelf.libraries(auth)).rejects.toBeInstanceOf(SessionExpiredError);
+		expect(appFetch).toHaveBeenCalledTimes(2);
+	});
+
+	it('a session the server ended means signing in again, without a retry', async () => {
+		appFetch.mockResolvedValueOnce(reply({}, 401));
+		const auth = { ...base, token: 'old', renew: async () => null };
+		await expect(audiobookshelf.libraries(auth)).rejects.toBeInstanceOf(SessionExpiredError);
+		expect(appFetch).toHaveBeenCalledTimes(1);
+	});
+
+	it("a refresh that couldn't be made now fails the call as it is, not as signed out", async () => {
+		appFetch.mockResolvedValueOnce(reply({}, 401));
+		const down = new UnreachableError('https://abs.test/');
+		const auth = { ...base, token: 'old', renew: async () => Promise.reject(down) };
+		await expect(audiobookshelf.libraries(auth)).rejects.toBe(down);
+	});
+
+	it('a 403 neither renews nor retries', async () => {
+		appFetch.mockResolvedValueOnce(reply({}, 403));
+		const renew = vi.fn(async () => 'new');
+		await expect(audiobookshelf.libraries({ ...base, token: 'old', renew })).rejects.toBeInstanceOf(
+			SessionExpiredError
+		);
+		expect(renew).not.toHaveBeenCalled();
+		expect(appFetch).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe('signing out', () => {
+	it('ends the session with its refresh token', async () => {
+		appFetch.mockResolvedValueOnce(reply({}));
+		await audiobookshelf.logout({ ...base, token: 'a', refreshToken: 'r' });
+		expect(sent().url).toBe('https://abs.test/logout');
+		expect(sent().headers['x-refresh-token']).toBe('r');
+		expect(sent().headers.Authorization).toBe('Bearer a');
+	});
+
+	it('a legacy token goes alone', async () => {
+		appFetch.mockResolvedValueOnce(reply({}));
+		await audiobookshelf.logout({ ...base, token: 'legacy' });
+		expect(sent().headers['x-refresh-token']).toBeUndefined();
+	});
+});

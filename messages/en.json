@@ -386,6 +386,7 @@
 	"library_add_from_server": "From {name}",
 	"library_connect_server": "Connect a server…",
 	"player_problem_server_missing": "This book streams from your {server} server. Connect it on this device to play the book.",
+	"player_problem_server_expired": "Your sign-in to {server} expired. Sign in again to play this book.",
 	"player_problem_connect": "Connect",
 	"server_jellyfin": "Jellyfin",
 	"server_audiobookshelf": "Audiobookshelf",

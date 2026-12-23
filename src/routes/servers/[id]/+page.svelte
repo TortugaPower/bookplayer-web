@@ -28,6 +28,7 @@
 		SessionExpiredError,
 		UnreachableError,
 		clientFor,
+		type ServerAuth,
 		type ServerBook,
 		type ServerLibrary
 	} from '$lib/core/integrations/media-servers';
@@ -77,6 +78,13 @@
 	let detail = $state<ServerBook | null>(null);
 	let showDetail = $state(false);
 	let showReauth = $state(false);
+	// The server as it was when the sheet opened: the live one is replaced on every
+	// connection change (a token refresh), which would reset the form mid-password.
+	let reauthServer = $state<Connection | null>(null);
+	function signInAgain() {
+		reauthServer = server;
+		showReauth = true;
+	}
 	let working = $state<string | null>(null);
 	let sentinel = $state<HTMLElement>();
 
@@ -101,8 +109,14 @@
 		});
 	});
 
+	// A 403 is this user's permissions, not the sign-in: an ordinary error.
+	const isSignedOut = (err: unknown) => err instanceof SessionExpiredError && err.status !== 403;
+
 	function fail(err: unknown) {
-		if (err instanceof SessionExpiredError) {
+		if (err instanceof SessionExpiredError && err.status === 403) {
+			problem = 'error';
+			errorText = 'HTTP 403';
+		} else if (isSignedOut(err)) {
 			problem = 'expired';
 			if (server) void markExpired(server.id);
 		} else if (err instanceof UnreachableError) problem = 'unreachable';
@@ -144,6 +158,9 @@
 			await loadMore();
 		} catch (err) {
 			fail(err);
+			// Signed out (a server updated to Audiobookshelf 3.0.0, a session ended):
+			// straight to the password. Cancelling leaves the notice and its button.
+			if (isSignedOut(err) && serverId === id) signInAgain();
 		} finally {
 			loading = false;
 		}
@@ -158,6 +175,37 @@
 		await updateServer(server.id, { server: { selectedLibraryId: next } });
 		await loadMore();
 	}
+
+	/**
+	 * Covers carry the token in their link, and an Audiobookshelf token lasts an
+	 * hour: checked every minute (refreshed when about to expire), so a cover
+	 * scrolled into view later still loads, and as soon as the connection
+	 * changes (signed in again).
+	 */
+	let coverAuth = $state<ServerAuth | null>(null);
+	$effect(() => {
+		const current = id;
+		let live = true;
+		const renew = async () => {
+			const c = await getConnection(current);
+			if (!c || !isServerKind(c.kind)) return;
+			const next = await serverAuth(c);
+			// Not a late answer for the server this page showed before.
+			if (live && next.token !== coverAuth?.token) coverAuth = next;
+		};
+		void renew();
+		const timer = setInterval(() => void renew(), 60_000);
+		const off = onConnectionsChange(() => void renew());
+		return () => {
+			live = false;
+			off();
+			clearInterval(timer);
+		};
+	});
+	const coverOf = (b: ServerBook) =>
+		server && coverAuth && isServerKind(server.kind)
+			? clientFor(server.kind).coverUrl(coverAuth, b)
+			: b.coverUrl;
 
 	const done = $derived(books.length > 0 && books.length >= total);
 
@@ -228,7 +276,7 @@
 			percentCompleted: 0,
 			relativePath: b.fileName ?? b.title,
 			remoteURL: null,
-			artworkURL: b.coverUrl,
+			artworkURL: coverOf(b),
 			originalFileName: b.fileName,
 			orderRank: 0,
 			isFinished: false,
@@ -481,9 +529,7 @@
 	{#if problem === 'expired'}
 		<div class="notice">
 			<p>{m.server_session_expired({ name: server?.name ?? '' })}</p>
-			<button type="button" class="btn primary" onclick={() => (showReauth = true)}
-				>{m.server_sign_in()}</button
-			>
+			<button type="button" class="btn primary" onclick={signInAgain}>{m.server_sign_in()}</button>
 		</div>
 	{:else if problem === 'unreachable'}
 		<div class="notice">
@@ -567,14 +613,14 @@
 
 <ServerBookSheet
 	bind:open={showDetail}
-	book={detail}
+	book={detail && { ...detail, coverUrl: coverOf(detail) }}
 	{server}
 	inLibrary={detail ? inLibrary(detail) : false}
 	busy={!!working}
 	onstream={(b) => act('stream', [b])}
 	ondownload={(b) => act('download', [b])}
 />
-<AddServerSheet bind:open={showReauth} reauth={server} />
+<AddServerSheet bind:open={showReauth} reauth={reauthServer} />
 <ServerPlacementSheet bind:open={showPlacement} items={placed} />
 
 <style>

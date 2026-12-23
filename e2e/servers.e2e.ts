@@ -313,6 +313,29 @@ test('integrations shows each server live; the row browses, the gear opens detai
 	await expect(page.getByRole('link', { name: /Test Jellyfin/ })).toContainText("Can't reach");
 });
 
+test('a server whose sign-in ended asks for the password as soon as it opens', async ({ page }) => {
+	await mockJellyfin(page, { auth: [], progress: [] });
+	await addServer(page);
+	await expect(page).toHaveURL(/\/servers\//);
+
+	// The server stops accepting the token (an update, a session ended).
+	await page.route(`${JF}/UserViews**`, (r) =>
+		r.request().method() === 'OPTIONS'
+			? r.fulfill({ status: 204, headers: CORS })
+			: r.fulfill({ status: 401, headers: CORS, body: '' })
+	);
+	await page.goto('/integrations');
+	await page.getByRole('link', { name: /Test Jellyfin/ }).click();
+	const sheet = page.getByRole('dialog', { name: 'Sign in again' });
+	await expect(sheet).toBeVisible();
+	await expect(sheet.getByLabel('Password')).toBeVisible();
+
+	// Not now: the page still offers it.
+	await page.keyboard.press('Escape');
+	await expect(sheet).toBeHidden();
+	await expect(page.getByRole('button', { name: 'Sign In' })).toBeVisible();
+});
+
 test('an Audiobookshelf book of several files downloads file by file into one bound book', async ({
 	page
 }) => {

@@ -31,15 +31,20 @@
 	// Live status per server, checked once each time the page opens (and for
 	// servers added or signed in again while it is open).
 	let statuses = $state<Record<string, ServerHealth>>({});
-	// Bookkeeping only, never shown: a plain Set on purpose so it can't re-run anything.
+	// Bookkeeping only, never shown: a plain Map on purpose so it can't re-run anything.
+	// The last state checked per server.
 	// eslint-disable-next-line svelte/prefer-svelte-reactivity
-	const checked = new Set<string>();
+	const checked = new Map<string, string>();
 
 	function checkAll(list: Connection[]) {
 		for (const c of list) {
-			const key = `${c.id}:${c.server?.url}:${c.token}`;
-			if (checked.has(key)) continue;
-			checked.add(key);
+			// Not the token: an Audiobookshelf one changes with every refresh, which a
+			// check can make. Signing in again clears `expired`, and that's checked.
+			const key = `${c.server?.url}:${c.server?.expired ? 'expired' : ''}`;
+			if (checked.get(c.id) === key) continue;
+			checked.set(c.id, key);
+			// Marked expired by the check that just ran: nothing new to ask.
+			if (c.server?.expired && statuses[c.id]?.state === 'expired') continue;
 			delete statuses[c.id];
 			void checkServer(c).then((h) => (statuses[c.id] = h));
 		}
