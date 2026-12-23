@@ -102,12 +102,14 @@
 		});
 	});
 
+	// A 403 is this user's permissions, not the sign-in: an ordinary error.
+	const isSignedOut = (err: unknown) => err instanceof SessionExpiredError && err.status !== 403;
+
 	function fail(err: unknown) {
-		// A 403 is this user's permissions, not the sign-in: an ordinary error.
 		if (err instanceof SessionExpiredError && err.status === 403) {
 			problem = 'error';
 			errorText = 'HTTP 403';
-		} else if (err instanceof SessionExpiredError) {
+		} else if (isSignedOut(err)) {
 			problem = 'expired';
 			if (server) void markExpired(server.id);
 		} else if (err instanceof UnreachableError) problem = 'unreachable';
@@ -149,6 +151,9 @@
 			await loadMore();
 		} catch (err) {
 			fail(err);
+			// Signed out (a server updated to Audiobookshelf 3.0.0, a session ended):
+			// straight to the password. Cancelling leaves the notice and its button.
+			if (isSignedOut(err) && serverId === id) showReauth = true;
 		} finally {
 			loading = false;
 		}
