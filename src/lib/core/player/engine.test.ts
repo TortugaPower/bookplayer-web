@@ -586,6 +586,15 @@ describe('a book whose server refused its sign-in', () => {
 			expect(audio.load).not.toHaveBeenCalled();
 		});
 
+		it('keeps the book loaded, to try again, when its server is only unreachable', async () => {
+			const { engine, audio } = onFirstFile();
+			streamSourceFor.mockResolvedValueOnce({ kind: 'missing', provider: 'audiobookshelf' });
+			await expect(engine.seek(150)).rejects.toThrow();
+			expect(engine.state.problem).toBeNull();
+			expect(engine.state.item?.uuid).toBe(streamed.uuid);
+			expect(audio.src).toBe('https://abs.test/1');
+		});
+
 		it("doesn't start the old file behind the problem when a finished book starts over", async () => {
 			const { engine, audio, internals } = onFirstFile();
 			const finished = { ...streamed, isFinished: true } as LibraryItem;

@@ -507,10 +507,9 @@ export class PlayerEngine {
 		// A connected media server comes first; BookPlayer's cloud copy is the fallback.
 		const server = await streamSourceFor(file);
 		const hasCloudCopy = !!file.remoteURL || file.synced;
-		if (
-			!hasCloudCopy &&
-			(server.kind === 'expired' || server.kind === 'refused' || server.kind === 'missing')
-		) {
+		// A sign-in the server refused. Not `missing`: that's also a server that's
+		// only unreachable now, and the book stays loaded to try again.
+		if (!hasCloudCopy && (server.kind === 'expired' || server.kind === 'refused')) {
 			if (stale()) throw new StaleLoadError();
 			throw new ServerSourceError(server, file);
 		}
@@ -618,8 +617,8 @@ export class PlayerEngine {
 	}
 
 	/**
-	 * A bound book moving to a file its server won't serve now (a seek, the
-	 * previous file ending): shown like a failed load. False for any other error.
+	 * A bound book moving to a file whose server refused the sign-in (a seek,
+	 * the previous file ending): shown like a failed load. False for any other error.
 	 */
 	private async reportServerSource(err: unknown): Promise<boolean> {
 		if (!(err instanceof ServerSourceError)) return false;
@@ -627,9 +626,7 @@ export class PlayerEngine {
 		const [reason, detail, serverId]: [ProblemReason, string, string | undefined] =
 			s.kind === 'expired'
 				? ['server_expired', s.provider, s.serverId]
-				: s.kind === 'refused'
-					? ['refused', String(s.status), undefined]
-					: ['server_missing', s.provider, undefined];
+				: ['refused', String(s.status), undefined];
 		if (this.state.playing) this.advanceOnFailure = true;
 		await this.reportAndSkip(
 			reason,
@@ -1490,10 +1487,10 @@ export class PlayerEngine {
 	}
 }
 
-/** A file's media server won't serve it now, and it has no cloud copy. */
+/** A file's media server refused the sign-in, and it has no cloud copy. */
 class ServerSourceError extends Error {
 	constructor(
-		readonly source: Extract<StreamSource, { kind: 'expired' | 'refused' | 'missing' }>,
+		readonly source: Extract<StreamSource, { kind: 'expired' | 'refused' }>,
 		readonly file: LibraryItem
 	) {
 		super(`SERVER_${source.kind.toUpperCase()}`);
