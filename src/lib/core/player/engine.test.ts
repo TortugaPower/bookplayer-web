@@ -586,6 +586,21 @@ describe('a book whose server refused its sign-in', () => {
 			expect(audio.load).not.toHaveBeenCalled();
 		});
 
+		it("doesn't start the old file behind the problem when a finished book starts over", async () => {
+			const { engine, audio, internals } = onFirstFile();
+			const finished = { ...streamed, isFinished: true } as LibraryItem;
+			engine.state = { ...engine.state, item: finished, position: 200, playing: false };
+			internals.fileIndex = 1;
+			files.storageCritical.mockResolvedValueOnce(false);
+			streamSourceFor.mockResolvedValueOnce(expired);
+			await (engine as unknown as { startLoaded(): Promise<void> }).startLoaded();
+			expect(engine.state.problem).toMatchObject({
+				reason: 'server_expired',
+				file: { uuid: 'p1' }
+			});
+			expect(audio.play).not.toHaveBeenCalled();
+		});
+
 		it('asks to sign in again after a seek into it, and positions go on updating', async () => {
 			const { engine, internals } = onFirstFile();
 			streamSourceFor.mockResolvedValueOnce(expired);

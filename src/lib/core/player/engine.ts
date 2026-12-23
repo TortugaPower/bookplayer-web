@@ -796,12 +796,13 @@ export class PlayerEngine {
 		this.emit({ loading: true, storageFull: false });
 		try {
 			if (this.state.item.isFinished && isFinishedAt(this.state.position, this.state.duration)) {
-				await this.seek(0, true);
+				// Shown as a problem instead: nothing starts.
+				if (!(await this.seek(0, true))) return;
 			}
 			if (this.pausedAt !== null && getSettings().smart_rewind) {
 				const pause = (Date.now() - this.pausedAt) / 1000;
 				const back = smartRewindAmount(pause, getSettings().smart_rewind_limit);
-				if (back > 0) await this.seek(Math.max(0, this.state.position - back), true);
+				if (back > 0 && !(await this.seek(Math.max(0, this.state.position - back), true))) return;
 			}
 		} catch (err) {
 			// A seek into a file with no source now (a bound book offline): the start
@@ -851,11 +852,14 @@ export class PlayerEngine {
 		else await this.play();
 	}
 
-	/** Seek to a whole-book time. Crosses files inside a bound book. */
-	/** `keepLoading`: part of a start (`startLoaded`), which ends the loading itself. */
-	async seek(position: number, keepLoading = false): Promise<void> {
+	/**
+	 * Seek to a whole-book time. Crosses files inside a bound book. False when
+	 * it didn't land: the file's server won't serve it, shown as a problem.
+	 * `keepLoading`: part of a start (`startLoaded`), which ends the loading itself.
+	 */
+	async seek(position: number, keepLoading = false): Promise<boolean> {
 		const t = this.state.timeline;
-		if (!t || !this.audio) return;
+		if (!t || !this.audio) return true;
 		position = clamp(position, 0, this.state.duration);
 		const wasPlaying = this.state.playing;
 		this.seekingTo = position;
@@ -864,7 +868,7 @@ export class PlayerEngine {
 		try {
 			await this.loadFileAt(position, false, token, keepLoading);
 		} catch (err) {
-			if (await this.reportServerSource(err)) return;
+			if (await this.reportServerSource(err)) return false;
 			throw err;
 		} finally {
 			if (this.seekingTo === position) this.seekingTo = null;
@@ -878,6 +882,7 @@ export class PlayerEngine {
 		// a seek doesn't lose it. A run of skips still costs few requests: queued
 		// updates for the same book merge into one.
 		await this.saveProgress(true);
+		return true;
 	}
 
 	async rewind(): Promise<void> {
