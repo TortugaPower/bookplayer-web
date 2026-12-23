@@ -497,7 +497,11 @@ export class PlayerEngine {
 	): Promise<string> {
 		const files = await getFiles();
 		const local = await audioUrl(file);
-		if (stale()) throw new StaleLoadError();
+		if (stale()) {
+			// Nobody keeps it to release later: a blob: URL would live on until the tab closes.
+			if (local) files.releaseUrl(local);
+			throw new StaleLoadError();
+		}
 		if (local) {
 			if (this.objectUrl) files.releaseUrl(this.objectUrl);
 			this.objectUrl = local;
