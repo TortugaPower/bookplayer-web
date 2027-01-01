@@ -138,6 +138,12 @@ export class PlayerEngine {
 	private remoteSource: string | null = null;
 	/** Where the stream last broke and got a new link, in this load. */
 	private resignedAt: { file: string; position: number } | null = null;
+	/**
+	 * Set while a stream that broke gets a new link; says whether that worked. A play
+	 * or a jump pressed meanwhile waits for it: on the broken element it would play
+	 * the wrong file, or end the book.
+	 */
+	private reconnecting: Promise<boolean> | null = null;
 	private lastSaveAt = 0;
 	/**
 	 * What a play waits for first (the sync engine's waitForPlay, set by the app):
@@ -311,6 +317,7 @@ export class PlayerEngine {
 		this.pendingSkip = null;
 		const token = ++this.loadToken;
 		this.resignedAt = null;
+		this.reconnecting = null;
 		if (!opts.adopting) await this.saveBeforeLeaving();
 		this.clearSleepIfChapterArmed(item);
 		this.emit({
@@ -511,36 +518,24 @@ export class PlayerEngine {
 
 	/**
 	 * A failed remote stream is usually a refused link, which the browser reports
-	 * as a format error, or a connection that dropped. Take a new link and go on
-	 * from the same place; if it fails there again, find out why and report it.
+	 * as a format error, or a connection that dropped. Get it back with a new link;
+	 * if that fails, or it breaks at the same place again, find out why and report it.
 	 */
 	private async onMediaError(): Promise<void> {
+		// The new link fails too: `reconnect` sees that itself.
+		if (this.reconnecting) return;
 		const code = this.audio?.error?.code;
 		const current = this.currentFile();
 		const file = current?.item ?? this.state.item;
-		const position = this.state.position;
 		const token = this.loadToken;
 		this.stopTicks();
 		if (this.remoteSource && file && !this.resignedHere(file)) {
-			this.resignedAt = { file: file.uuid, position };
-			const wasPlaying = this.state.playing;
-			try {
-				const url = await this.sourceFor(file, true);
-				if (token !== this.loadToken) return;
-				const a = this.ensureAudio();
-				a.src = url;
-				a.load();
-				a.playbackRate = this.state.speed;
-				await this.seekElement(Math.max(0, position - (current?.start ?? 0)));
-				// Not after a pause, or another book, was pressed meanwhile.
-				if (wasPlaying && this.pausedAt === null && token === this.loadToken) {
-					await a.play();
-					this.startTicks();
-				}
-				return;
-			} catch {
-				/* fall through to diagnosis */
-			}
+			this.resignedAt = { file: file.uuid, position: this.state.position };
+			const attempt = this.reconnect(file, current?.start ?? 0);
+			this.reconnecting = attempt;
+			const back = await attempt;
+			if (this.reconnecting === attempt) this.reconnecting = null;
+			if (back) return;
 		}
 		let reason: ProblemReason = code === 4 ? 'unsupported' : 'playback';
 		let detail: string | undefined;
@@ -570,6 +565,32 @@ export class PlayerEngine {
 		await this.reportAndSkip(reason, this.state.item, file, undefined, undefined, detail);
 	}
 
+	/** Go on at the same place from a new link. False when there is none, or it's refused too. */
+	private async reconnect(file: LibraryItem, start: number): Promise<boolean> {
+		const token = this.loadToken;
+		const position = this.state.position;
+		const wasPlaying = this.state.playing;
+		try {
+			const url = await this.sourceFor(file, true);
+			if (token !== this.loadToken) return false;
+			const a = this.ensureAudio();
+			a.src = url;
+			a.load();
+			a.playbackRate = this.state.speed;
+			await this.seekElement(Math.max(0, position - start));
+			if (a.error) return false;
+			// Not after a pause, or another book, was pressed meanwhile.
+			if (wasPlaying && this.pausedAt === null && token === this.loadToken) {
+				this.emit({ playing: true });
+				this.startTicks();
+				void a.play().catch(() => this.emit({ playing: !a.paused }));
+			}
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
 	private async loadFileAt(
 		position: number,
 		autoplay: boolean,
@@ -584,9 +605,12 @@ export class PlayerEngine {
 		let src: string | null = null;
 		if (idx !== this.fileIndex || this.linkRunsOut) {
 			const loaded = idx === this.fileIndex ? this.remoteSource : null;
-			src = await this.sourceFor(file.item);
+			src = await this.sourceFor(file.item).catch((err) => {
+				if (!loaded) throw err;
+				return loaded;
+			});
 			if (token !== this.loadToken) return;
-			// No new link to be had now: the one loaded still works.
+			// No new link to be had now: go on with the one loaded.
 			if (src === loaded) src = null;
 		}
 		if (src) {
@@ -614,6 +638,8 @@ export class PlayerEngine {
 		} finally {
 			a.muted = false;
 		}
+		// Refused while it loaded: go on once it has a new link, if it gets one.
+		if (this.reconnecting && !(await this.reconnecting)) return;
 		if (token !== this.loadToken) return;
 		// Paused while it loaded: it stays loaded, and paused, and the early start
 		// (muted until now) stops. `playing` first, so the pause isn't taken as the
@@ -644,6 +670,7 @@ export class PlayerEngine {
 		return new Promise((resolve) => {
 			const done = () => {
 				a.removeEventListener('seeked', done);
+				a.removeEventListener('error', done);
 				a.removeEventListener('loadedmetadata', onMeta);
 				resolve();
 			};
@@ -659,6 +686,7 @@ export class PlayerEngine {
 			} else {
 				a.addEventListener('loadedmetadata', onMeta, { once: true });
 				a.addEventListener('seeked', done, { once: true });
+				a.addEventListener('error', done, { once: true });
 				setTimeout(resolve, 3000);
 			}
 		});
@@ -699,16 +727,17 @@ export class PlayerEngine {
 			await this.load(this.state.item, { autoplay: true });
 			return;
 		}
+		const ticket = ++this.playTicket;
 		// iOS's prepareForPlayback: the server first. Played on another device after
 		// this copy was, the book moves there before it starts.
 		if (this.waitBeforePlay) {
-			const ticket = ++this.playTicket;
 			const stored = await this.waitBeforePlay(this.state.item);
 			if (ticket !== this.playTicket || !this.state.item) return;
 			if (stored?.uuid === this.state.item.uuid && serverPlayIsNewer(stored, this.state.item))
 				await this.load(stored, { silent: true, adopting: true });
-			if (ticket !== this.playTicket || !this.audio || this.fileIndex < 0) return;
 		}
+		if (this.reconnecting && !(await this.reconnecting)) return;
+		if (ticket !== this.playTicket || !this.audio || this.fileIndex < 0) return;
 		await this.startLoaded();
 	}
 
@@ -787,12 +816,20 @@ export class PlayerEngine {
 		const t = this.state.timeline;
 		if (!t || !this.audio) return;
 		position = clamp(position, 0, this.state.duration);
-		const wasPlaying = this.state.playing;
+		let wasPlaying = this.state.playing;
 		this.seekingTo = position;
 		this.emit({ position, chapterIndex: chapterIndexAt(t, position) });
 		const token = this.loadToken;
-		await this.loadFileAt(position, false, token, keepLoading);
-		this.seekingTo = null;
+		try {
+			if (this.reconnecting) {
+				if (!(await this.reconnecting) || token !== this.loadToken) return;
+				// Chrome pauses a stream that breaks; it plays again by now.
+				wasPlaying = this.state.playing;
+			}
+			await this.loadFileAt(position, false, token, keepLoading);
+		} finally {
+			this.seekingTo = null;
+		}
 		if (wasPlaying) {
 			await this.audio.play().catch(() => undefined);
 			this.emit({ playing: true });
@@ -1163,7 +1200,8 @@ export class PlayerEngine {
 
 	private async onEnded(): Promise<void> {
 		const t = this.state.timeline;
-		if (!t) return;
+		// Firefox says an MP3 that broke ended too, at its full length, after the error.
+		if (!t || this.audio?.error) return;
 		if (this.endedEarly) return this.onMediaError();
 		if (this.fileIndex < t.files.length - 1) {
 			// Bound book: next file.
