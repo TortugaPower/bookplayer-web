@@ -1,14 +1,19 @@
 /**
  * HTTP client for the BookPlayer backend. Every request carries
- * `x-platform: web` and, once signed in, the bearer token. File bytes go to
+ * `x-app-version` and, once signed in, the bearer token. File bytes go to
  * presigned URLs through `putPresigned`, with no auth header.
  */
 import { PUBLIC_API_BASE_URL } from '$env/static/public';
 import { loadToken } from '../auth/session';
 import { appFetch, resolveApiBase } from '../net';
+import { isTauri } from '../platform';
 
-/** The `accept-version` the iOS app sends (NetworkClient.swift). */
-export const API_VERSION = '2022-12-12';
+/**
+ * This app and its version, as the API reads them: `web/1.2.3` or `desktop/1.2.3`.
+ * Without it the API takes the app for an old version and answers with S3 links,
+ * which stop working within hours, instead of CloudFront's, which last a week.
+ */
+const APP_VERSION = `${isTauri() ? 'desktop' : 'web'}/${__APP_VERSION__}`;
 
 export const API_BASE = resolveApiBase(PUBLIC_API_BASE_URL || 'https://api.bookplayer.app/v1');
 
@@ -49,14 +54,7 @@ async function request<T>(
 	body?: unknown,
 	opts: RequestOptions = {}
 ): Promise<T> {
-	// Same API version as iOS. Without it the server picks the version registered
-	// for the request's Origin, which returns proxy links instead of signed
-	// storage links for files and artwork.
-	const headers = new Headers({
-		'x-platform': 'web',
-		Accept: 'application/json',
-		'accept-version': API_VERSION
-	});
+	const headers = new Headers({ 'x-app-version': APP_VERSION, Accept: 'application/json' });
 	if (opts.auth !== false) {
 		const token = await loadToken();
 		if (token) headers.set('Authorization', `Bearer ${token}`);
@@ -115,10 +113,14 @@ export async function putPresigned(
 		throw new ApiError(res.status, null, `Presigned upload failed: HTTP ${res.status}`, null);
 }
 
-/** Presigned URLs carry their expiry in the query string. */
+/** Signed links carry their expiry in the query string. */
 export function presignedExpiresAt(url: string): number | null {
 	try {
 		const u = new URL(url);
+		// CloudFront: when it stops working, in Unix seconds.
+		const until = u.searchParams.get('Expires');
+		if (until) return Number(until) * 1000;
+		// S3: when it was signed, and for how long.
 		const date = u.searchParams.get('X-Amz-Date');
 		const expires = u.searchParams.get('X-Amz-Expires');
 		if (!date || !expires) return null;

@@ -19,6 +19,8 @@ let syncQueue: QueueState = 'running';
 const payloads: Record<string, unknown>[] = [];
 let artwork: Record<string, Blob> = {};
 let locals: LibraryItem[] = [];
+/** Rows stored together (`putItems`), in order. */
+const storedTogether: LibraryItem[] = [];
 let unknownToServer: string[] = [];
 let unsyncedOnServer: string[] = [];
 let statusFail: Error | null = null;
@@ -96,7 +98,7 @@ vi.mock('../library/repository', async (actual) => ({
 	getArtwork: async (uuid: string) => artwork[uuid],
 	bookmarksOf: async () => [],
 	toWire: (i: LibraryItem) => i,
-	putItems: async () => {},
+	putItems: async (rows: LibraryItem[]) => void storedTogether.push(...rows),
 	childrenOf: async (p: string) =>
 		locals.filter((i) => (p ? i.relativePath.startsWith(`${p}/`) : !i.relativePath.includes('/'))),
 	descendantsOf: async (p: string) => locals.filter((i) => i.relativePath.startsWith(`${p}/`)),
@@ -125,7 +127,8 @@ vi.mock('./outbox', async (actual) => ({
 	}
 }));
 
-const { initSync, queuePositionChange, waitForPlay } = await import('./engine');
+const { freshRemoteURL, initSync, queuePositionChange, renewLinks, waitForPlay } =
+	await import('./engine');
 initSync();
 
 const task = (jobType: string, payload: Record<string, unknown>) =>
@@ -413,6 +416,106 @@ describe('a play asking the server about its book', () => {
 		contentsAnswer = { content: [elsewhere(2000)] };
 
 		expect(await waitForPlay(here)).toMatchObject({ currentTime: 115 });
+	});
+});
+
+describe("a cloud book's link", () => {
+	const HOUR = 60 * 60 * 1000;
+	const link = (hoursLeft: number, name = 'Book') =>
+		`https://library.example/${name}.m4b?Expires=${Math.floor((Date.now() + hoursLeft * HOUR) / 1000)}`;
+	const book = (remoteURL: string, currentTime = 0) =>
+		({ ...item('b1', 'Book.m4b', false), remoteURL, currentTime }) as LibraryItem;
+
+	it('is used as it is with more than a day left, also one stored since the book was opened', async () => {
+		const stored = link(25);
+		locals = [book(stored)];
+		expect(await freshRemoteURL(book(link(-1)))).toBe(stored);
+		expect(contentsCalls).toBe(0);
+	});
+
+	it('is renewed with less, and only the link is stored: the place may have moved since', async () => {
+		const renewed = link(7 * 24);
+		locals = [book(link(23), 4000)];
+		contentsAnswer = { content: [{ relativePath: 'Book.m4b', url: renewed }] };
+		expect(await freshRemoteURL(book(link(23), 0))).toBe(renewed);
+		expect(locals[0]).toMatchObject({ remoteURL: renewed, currentTime: 4000 });
+	});
+
+	it("doesn't bring back a book deleted while its link was asked for", async () => {
+		contentsAnswer = { content: [{ relativePath: 'Book.m4b', url: link(7 * 24) }] };
+		await freshRemoteURL(book(link(-1)));
+		expect(locals).toEqual([]);
+	});
+
+	it('plays on while it works when the server is slow, and asks again a minute later', async () => {
+		vi.useFakeTimers({ now: new Date('2026-01-01') });
+		// On the fake clock too: it doesn't drive AbortSignal.timeout.
+		const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+			const limit = new AbortController();
+			setTimeout(() => limit.abort(), ms);
+			return limit.signal;
+		});
+		try {
+			const old = link(23);
+			locals = [book(old)];
+			contentsGate = new Promise(() => undefined);
+			const asking = freshRemoteURL(locals[0]);
+			await vi.advanceTimersByTimeAsync(1_999);
+			expect(contentsSignal?.aborted).toBe(false);
+			await vi.advanceTimersByTimeAsync(1);
+			expect(await asking).toBe(old);
+			expect(await freshRemoteURL(locals[0])).toBe(old);
+			expect(contentsCalls).toBe(1);
+
+			contentsGate = null;
+			const renewed = link(7 * 24);
+			contentsAnswer = { content: [{ relativePath: 'Book.m4b', url: renewed }] };
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(await freshRemoteURL(locals[0])).toBe(renewed);
+		} finally {
+			timeout.mockRestore();
+			vi.useRealTimers();
+		}
+	});
+
+	it('fails once it has run out and the server is down', async () => {
+		contentsFail = new Error('down');
+		await expect(freshRemoteURL(book(link(-1)))).rejects.toThrow('down');
+	});
+
+	describe("for a bound book's files", () => {
+		const file = (n: number, hoursLeft: number) =>
+			({
+				...item(`f${n}`, `Volume/${n}.m4b`, false),
+				remoteURL: link(hoursLeft, `old ${n}`),
+				currentTime: n
+			}) as LibraryItem;
+
+		beforeEach(() => void (storedTogether.length = 0));
+
+		it('asks for nothing while every one has more than a day left', async () => {
+			locals = [file(1, 25), file(2, 25)];
+			await renewLinks('Volume', locals);
+			expect(contentsCalls).toBe(0);
+		});
+
+		it('renews them all with one listing when one runs out soon', async () => {
+			locals = [file(1, 25), file(2, 23)];
+			contentsAnswer = {
+				content: [1, 2].map((n) => ({
+					relativePath: `Volume/${n}.m4b`,
+					url: link(7 * 24, `new ${n}`),
+					currentTime: 99
+				}))
+			};
+			await renewLinks('Volume', locals);
+			expect(contentsCalls).toBe(1);
+			expect(storedTogether.map((f) => [f.uuid, f.currentTime])).toEqual([
+				['f1', 1],
+				['f2', 2]
+			]);
+			for (const f of storedTogether) expect(f.remoteURL).toContain('new');
+		});
 	});
 });
 

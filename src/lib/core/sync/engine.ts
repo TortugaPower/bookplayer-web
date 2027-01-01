@@ -5,7 +5,7 @@
  * tasks carry merged progress, and file tasks move bytes to presigned URLs.
  */
 import { libraryApi, preferencesApi } from '../api/library';
-import { presignedExpiresAt, presignedIsFresh, putPresigned } from '../api/client';
+import { presignedIsFresh, putPresigned } from '../api/client';
 import { loadAccount } from '../auth/session';
 import { can } from '../auth/tier';
 import { getStore } from '../db';
@@ -426,8 +426,8 @@ async function handleTask(task: SyncTask): Promise<void> {
 }
 
 async function fetchContents(relativePath: string, allowDelete: boolean): Promise<void> {
-	// Signed: under the API version we send, the server only includes cover
-	// (thumbnail) and file links when asked to sign them.
+	// Signed: the server only includes cover (thumbnail) and file links when asked
+	// to sign them.
 	// Last-played only with the root, as on iOS: every folder fetch would
 	// otherwise run the resume check again.
 	const res = await libraryApi.contents(relativePath ? `${relativePath}/` : '', {
@@ -653,21 +653,87 @@ async function fetchPreferences(): Promise<void> {
 	for (const l of listeners) l('fetched');
 }
 
-/** Get a playable URL for a cloud book, re-signing when the stored one is stale. */
+/**
+ * File links are renewed once they have less than a day left, when a book opens,
+ * plays or jumps: one that ran out mid-book would stop it.
+ */
+const RENEW_BEFORE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * After a renewal the server didn't answer, links that still work are used as they
+ * are until this time: each step of a play asking again would hold it up.
+ */
+let renewalsResumeAt = 0;
+
+/** Whether a link can be used without renewing it. One without an expiry, a media server's, always can. */
+export function linkLasts(link: string | null): boolean {
+	return presignedIsFresh(link, Date.now() < renewalsResumeAt ? undefined : RENEW_BEFORE_MS);
+}
+
+/** Ask for new links. While the old ones still work, a play waits no longer than for its server check. */
+async function askForLinks(
+	relativePath: string,
+	oldOnesWork: boolean,
+	uuid?: string
+): Promise<SyncableItem[]> {
+	try {
+		const { content } = await libraryApi.contents(relativePath, {
+			sign: true,
+			uuid,
+			noLastItemPlayed: true,
+			signal: oldOnesWork ? AbortSignal.timeout(PLAY_CHECK_TIMEOUT_MS) : undefined
+		});
+		return content ?? [];
+	} catch (err) {
+		if (oldOnesWork) renewalsResumeAt = Date.now() + 60_000;
+		throw err;
+	}
+}
+
+/** A book's row with the links the server just signed. Only those: the place in it may have moved since. */
+function withLinks(row: LibraryItem, w: SyncableItem): LibraryItem {
+	return { ...row, remoteURL: w.url!, artworkURL: w.thumbnail ?? row.artworkURL };
+}
+
+/** Get a playable URL for a cloud book, signed again when the stored one has run out or soon will. */
 export async function freshRemoteURL(item: LibraryItem, force = false): Promise<string | null> {
-	// Reuse only a signed link that is still valid. A link with no expiry may be
-	// a proxy link saved under another API version, so ask again.
-	if (!force && item.remoteURL && presignedExpiresAt(item.remoteURL) !== null)
-		if (presignedIsFresh(item.remoteURL)) return item.remoteURL;
-	const res = await libraryApi.contents(item.relativePath, {
-		sign: true,
-		uuid: item.uuid,
-		noLastItemPlayed: true
-	});
-	const w = res.content?.find((c) => c.relativePath === item.relativePath) ?? res.content?.[0];
+	// The stored row: a fetch may have brought a new link since `item` was read.
+	const link = (await repo.getItem(item.uuid))?.remoteURL ?? item.remoteURL;
+	if (!force && linkLasts(link)) return link;
+	const works = !force && presignedIsFresh(link);
+	let content: SyncableItem[];
+	try {
+		content = await askForLinks(item.relativePath, works, item.uuid);
+	} catch (err) {
+		if (works) return link;
+		throw err;
+	}
+	const w = content.find((c) => c.relativePath === item.relativePath) ?? content[0];
 	if (!w?.url) return null;
-	await repo.putItem({ ...item, remoteURL: w.url, artworkURL: w.thumbnail ?? item.artworkURL });
+	const row = await repo.getItem(item.uuid);
+	if (row) await repo.putItem(withLinks(row, w));
 	return w.url;
+}
+
+/**
+ * New links for a bound book's files, all from one listing, when any of them runs
+ * out soon. Asked for one by one, a long book's would use up the server's limit on
+ * requests.
+ */
+export async function renewLinks(bookPath: string, files: LibraryItem[]): Promise<void> {
+	if (files.every((f) => linkLasts(f.remoteURL))) return;
+	try {
+		const content = await askForLinks(
+			`${bookPath}/`,
+			files.every((f) => presignedIsFresh(f.remoteURL))
+		);
+		const signed = new Map(content.filter((w) => w.url).map((w) => [w.relativePath, w]));
+		const rows = (await repo.childrenOf(bookPath)).filter((r) => signed.has(r.relativePath));
+		await repo.putItems(rows.map((r) => withLinks(r, signed.get(r.relativePath)!)));
+	} catch (err) {
+		// Each file then asks for its own, or plays from the link it has.
+		console.warn("Renewing a bound book's links failed", err);
+	}
 }
 
 export function mimeFor(path: string): string {

@@ -13,7 +13,14 @@ import { getFiles } from '../storage/files';
 import { appFetch } from '../net';
 import { audioExists, audioOpen, audioUrl } from '../library/audio';
 import { ensureVideoArtwork } from '../library/thumbnail';
-import { freshRemoteURL, queueUpdate, requestFetch, rollupAndQueue } from '../sync/engine';
+import {
+	freshRemoteURL,
+	linkLasts,
+	queueUpdate,
+	renewLinks,
+	requestFetch,
+	rollupAndQueue
+} from '../sync/engine';
 import { serverPlayIsNewer } from '../sync/last-played';
 import { parseRemote, syntheticChapter } from '../library/metadata';
 import { onProgressSaved } from '../integrations/progress';
@@ -129,8 +136,8 @@ export class PlayerEngine {
 	private playedThisLoad = false;
 	/** The remote URL the element is playing, or null for a local file. */
 	private remoteSource: string | null = null;
-	/** The remote file already re-signed once after a failure in this load. */
-	private resignedFor: string | null = null;
+	/** Where the stream last broke and got a new link, in this load. */
+	private resignedAt: { file: string; position: number } | null = null;
 	private lastSaveAt = 0;
 	/**
 	 * What a play waits for first (the sync engine's waitForPlay, set by the app):
@@ -303,7 +310,7 @@ export class PlayerEngine {
 		this.advanceOnFailure = wasPlaying || !!opts.continuing;
 		this.pendingSkip = null;
 		const token = ++this.loadToken;
-		this.resignedFor = null;
+		this.resignedAt = null;
 		if (!opts.adopting) await this.saveBeforeLeaving();
 		this.clearSleepIfChapterArmed(item);
 		this.emit({
@@ -343,6 +350,7 @@ export class PlayerEngine {
 		}
 		// Every file must be on this device, on a connected media server, or have a
 		// cloud copy; streaming either needs Lite or Pro, like Android.
+		const fromCloud: LibraryItem[] = [];
 		for (const f of files) {
 			if (await audioExists(f)) {
 				if (!f.hasLocalFile) await repo.putItem({ ...f, hasLocalFile: true });
@@ -365,13 +373,20 @@ export class PlayerEngine {
 				return;
 			}
 			if (server.kind === 'url' || hasCloudCopy) {
-				if (can.streamCloud(tier)) continue;
+				if (can.streamCloud(tier)) {
+					if (server.kind !== 'url') fromCloud.push(f);
+					continue;
+				}
 				this.restore(snapshot);
 				this.emit({ error: opts.silent ? null : 'tier' });
 				return;
 			}
 			await this.reportAndSkip('missing', item, f, opts.autoplay ?? false, snapshot);
 			return;
+		}
+		if (fromCloud.length > 1) {
+			await renewLinks(item.relativePath, fromCloud);
+			if (token !== this.loadToken) return;
 		}
 		const chaptersByFile = await Promise.all(files.map((f) => this.chaptersFor(f)));
 		if (token !== this.loadToken) return;
@@ -483,27 +498,45 @@ export class PlayerEngine {
 		return url;
 	}
 
+	/** Whether the link the element plays from runs out soon, as in an app left open for days. */
+	private get linkRunsOut(): boolean {
+		return this.remoteSource !== null && !linkLasts(this.remoteSource);
+	}
+
+	/** Whether the stream broke at this same place before: then it isn't the link, or the connection. */
+	private resignedHere(file: LibraryItem): boolean {
+		const last = this.resignedAt;
+		return last?.file === file.uuid && Math.abs(this.state.position - last.position) < 5;
+	}
+
 	/**
-	 * A failed remote stream is usually a stale or refused link, which the
-	 * browser reports as a format error. Re-sign it once and resume at the
-	 * same position; if that fails too, find out why before reporting.
+	 * A failed remote stream is usually a refused link, which the browser reports
+	 * as a format error, or a connection that dropped. Take a new link and go on
+	 * from the same place; if it fails there again, find out why and report it.
 	 */
 	private async onMediaError(): Promise<void> {
 		const code = this.audio?.error?.code;
 		const current = this.currentFile();
 		const file = current?.item ?? this.state.item;
 		const position = this.state.position;
+		const token = this.loadToken;
 		this.stopTicks();
-		if (this.remoteSource && file && this.resignedFor !== file.uuid) {
-			this.resignedFor = file.uuid;
+		if (this.remoteSource && file && !this.resignedHere(file)) {
+			this.resignedAt = { file: file.uuid, position };
 			const wasPlaying = this.state.playing;
 			try {
 				const url = await this.sourceFor(file, true);
+				if (token !== this.loadToken) return;
 				const a = this.ensureAudio();
 				a.src = url;
 				a.load();
+				a.playbackRate = this.state.speed;
 				await this.seekElement(Math.max(0, position - (current?.start ?? 0)));
-				if (wasPlaying) await a.play();
+				// Not after a pause, or another book, was pressed meanwhile.
+				if (wasPlaying && this.pausedAt === null && token === this.loadToken) {
+					await a.play();
+					this.startTicks();
+				}
 				return;
 			} catch {
 				/* fall through to diagnosis */
@@ -516,8 +549,9 @@ export class PlayerEngine {
 			reason = diag.reason;
 			detail = diag.detail;
 			// A book streamed from a media server on another device was never
-			// uploaded: the cloud has no file for it. Point at the server to connect.
-			if (reason === 'refused' && detail === '404' && file) {
+			// uploaded: the cloud has no file for it (S3 answers 404, CloudFront 403).
+			// Point at the server to connect.
+			if (reason === 'refused' && (detail === '404' || detail === '403') && file) {
 				try {
 					const server = await streamSourceFor(file);
 					if (server.kind === 'missing') {
@@ -525,11 +559,13 @@ export class PlayerEngine {
 						detail = server.provider;
 					}
 				} catch (err) {
-					// Only a better message: the 404 is still reported.
+					// Only a better message: the refusal is still reported.
 					console.warn('Could not check the server a book streams from', err);
 				}
 			}
 		}
+		// Another book was pressed meanwhile: this isn't its problem.
+		if (token !== this.loadToken) return;
 		if (this.state.playing) this.advanceOnFailure = true;
 		await this.reportAndSkip(reason, this.state.item, file, undefined, undefined, detail);
 	}
@@ -545,9 +581,15 @@ export class PlayerEngine {
 		const file = t.files[idx];
 		const a = this.ensureAudio();
 		let early: Promise<void> | null = null;
-		if (idx !== this.fileIndex) {
-			const src = await this.sourceFor(file.item);
+		let src: string | null = null;
+		if (idx !== this.fileIndex || this.linkRunsOut) {
+			const loaded = idx === this.fileIndex ? this.remoteSource : null;
+			src = await this.sourceFor(file.item);
 			if (token !== this.loadToken) return;
+			// No new link to be had now: the one loaded still works.
+			if (src === loaded) src = null;
+		}
+		if (src) {
 			this.fileIndex = idx;
 			a.src = src;
 			a.load();
@@ -689,6 +731,8 @@ export class PlayerEngine {
 				const back = smartRewindAmount(pause, getSettings().smart_rewind_limit);
 				if (back > 0) await this.seek(Math.max(0, this.state.position - back), true);
 			}
+			// Not moved above, which would have renewed the link.
+			if (this.linkRunsOut) await this.seek(this.state.position, true);
 		} catch (err) {
 			// A seek into a file with no source now (a bound book offline): the start
 			// ends here, and the wave with it.
@@ -960,7 +1004,8 @@ export class PlayerEngine {
 		reason: ProblemReason,
 		item: LibraryItem | null,
 		file: LibraryItem | null,
-		autoplay = this.state.playing,
+		// A pressed book too: by now Chrome has paused one that can't load.
+		autoplay = this.wantsPlay,
 		snapshot?: ReturnType<PlayerEngine['snapshot']>,
 		detail?: string
 	): Promise<void> {
@@ -1093,6 +1138,8 @@ export class PlayerEngine {
 	private onTimeUpdate(): void {
 		if (!this.audio || !this.state.timeline || this.seekingTo !== null || this.fileIndex < 0)
 			return;
+		// Chrome says a file it can't load is at 0: that isn't your place.
+		if (this.audio.error) return;
 		const file = this.state.timeline.files[this.fileIndex];
 		const position = file.start + this.audio.currentTime;
 		const chapterIndex = chapterIndexAt(this.state.timeline, position);
@@ -1102,17 +1149,48 @@ export class PlayerEngine {
 			void this.saveProgress();
 	}
 
+	/**
+	 * WebKit says an MP3 ended when its link is refused or the connection drops,
+	 * wherever it was: taken for the end, the book would be saved as finished and
+	 * your place lost. One that ends there again with a new link is just shorter
+	 * than its stored length.
+	 */
+	private get endedEarly(): boolean {
+		const file = this.currentFile();
+		if (!file || !this.remoteSource || this.resignedHere(file.item)) return false;
+		return file.start + file.duration - this.state.position > 5;
+	}
+
 	private async onEnded(): Promise<void> {
 		const t = this.state.timeline;
 		if (!t) return;
+		if (this.endedEarly) return this.onMediaError();
 		if (this.fileIndex < t.files.length - 1) {
 			// Bound book: next file.
 			const next = t.files[this.fileIndex + 1];
-			const wasPlaying = this.state.playing;
-			await this.loadFileAt(next.start, false, this.loadToken);
+			const token = this.loadToken;
+			try {
+				await this.loadFileAt(next.start, false, token);
+			} catch (err) {
+				if (token !== this.loadToken) return;
+				// No source for it now (a home server that is off): stop at its start and
+				// say so. The next play loads the book again, from there.
+				console.warn('The next file did not load', err);
+				this.fileIndex = -1;
+				this.stopTicks();
+				this.emit({
+					position: next.start,
+					chapterIndex: chapterIndexAt(t, next.start),
+					playing: false,
+					loading: false,
+					error: 'playback'
+				});
+				await this.saveProgress(true);
+				return;
+			}
 			this.checkChapterSleep();
-			if (wasPlaying && this.state.sleep.kind !== 'off' && this.state.playing === false) return;
-			if (wasPlaying) await this.audio!.play().catch(() => undefined);
+			// Not after the sleep timer, or a pause while the file loaded, stopped it here.
+			if (this.state.playing) await this.audio!.play().catch(() => undefined);
 			return;
 		}
 		// Natural end of the book.
@@ -1165,11 +1243,14 @@ export class PlayerEngine {
 	 * it (headphones gone, the system took the audio, another tab). Saved now, as
 	 * a pause is: a later close or pause sees nothing playing and won't. Pauses
 	 * the player makes itself set `playing` first, so they aren't saved twice.
+	 * At the end of a file it pauses too, just before it says so: `onEnded` needs to
+	 * know it was playing, to go on.
 	 */
 	private onElementPause(): void {
-		if (!this.state.playing) return;
+		if (!this.state.playing || this.audio?.ended) return;
 		this.emit({ playing: false });
-		void this.saveProgress(true);
+		// One that never started isn't saved as played.
+		if (this.playedThisLoad) void this.saveProgress(true);
 	}
 
 	/**
