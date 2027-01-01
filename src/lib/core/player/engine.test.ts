@@ -200,7 +200,7 @@ describe('a book that cannot play', () => {
 		expect(load).toHaveBeenCalledWith(next, { autoplay: true, silent: true, continuing: true });
 	});
 
-	it('plays the next one after a pressed book that cannot load, which Chrome pauses by then', async () => {
+	it('plays the next one after a pressed book that cannot load, and so never got to play', async () => {
 		const engine = new PlayerEngine();
 		const load = vi.spyOn(engine, 'load').mockResolvedValue(undefined);
 		const internals = engine as unknown as Skipping;
@@ -211,6 +211,19 @@ describe('a book that cannot play', () => {
 		await engine.dismissProblem();
 		expect(load).toHaveBeenCalledWith(next, expect.objectContaining({ autoplay: true }));
 	});
+
+	it.each([false, true])(
+		'moves on after one that breaks only if it sounded (%s)',
+		async (played) => {
+			const engine = new PlayerEngine();
+			const internals = engine as unknown as Skipping & { onMediaError(): Promise<void> };
+			internals.siblings = [missing, next];
+			engine.state = { ...engine.state, item: missing, playing: true };
+			if (played) sounded(engine);
+			await internals.onMediaError();
+			expect(engine.state.problem?.skipped).toBe(played);
+		}
+	);
 
 	it('stays put when the problem is closed to fix it', async () => {
 		const engine = new PlayerEngine();
@@ -1153,6 +1166,20 @@ describe('a play that waits for data', () => {
 		expect(engine.state).toMatchObject({ playing: false, loading: false });
 	});
 
+	it('does not start after a Pause while the volume boost wakes up', async () => {
+		const { engine, play } = loaded();
+		let awake = () => {};
+		const resume = vi.fn(() => new Promise<void>((done) => (awake = done)));
+		Object.assign(engine, { ctx: { state: 'suspended', resume } });
+		const done = engine.play();
+		await vi.waitFor(() => expect(resume).toHaveBeenCalled());
+		await engine.pause();
+		awake();
+		await done;
+		expect(play).not.toHaveBeenCalled();
+		expect(engine.state).toMatchObject({ playing: false, loading: false });
+	});
+
 	it('is called off by a Pause, without an error', async () => {
 		const { engine, play } = loaded();
 		const done = engine.play();
@@ -1188,6 +1215,15 @@ describe('a play that waits for data', () => {
 		}
 		await done;
 		expect(engine.state.error).toBe(null);
+	});
+
+	it('goes on loading through a jump made before its first sound', async () => {
+		const files = [{ item: { ...book, relativePath: 'Dune.mp3' }, start: 0, duration: 100 }];
+		const timeline = { files, chapters: [], duration: 100 };
+		const { engine, play } = loaded({ playing: true, loading: true, timeline, duration: 100 });
+		void engine.seek(50);
+		await vi.waitFor(() => expect(play).toHaveBeenCalled());
+		expect(engine.state.loading).toBe(true);
 	});
 
 	it('stays paused when the Pause comes while a jump waits for its data', async () => {

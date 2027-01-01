@@ -560,7 +560,7 @@ export class PlayerEngine {
 		}
 		// Another book was pressed meanwhile: this isn't its problem.
 		if (token !== this.loadToken) return;
-		if (this.state.playing) this.advanceOnFailure = true;
+		if (this.state.playing && this.playedThisLoad) this.advanceOnFailure = true;
 		await this.reportAndSkip(reason, this.state.item, file, undefined, undefined, detail);
 	}
 
@@ -590,12 +590,7 @@ export class PlayerEngine {
 		}
 	}
 
-	private async loadFileAt(
-		position: number,
-		autoplay: boolean,
-		token: number,
-		keepLoading = false
-	): Promise<void> {
+	private async loadFileAt(position: number, autoplay: boolean, token: number): Promise<void> {
 		const t = this.state.timeline!;
 		const idx = fileIndexAt(t, position);
 		const file = t.files[idx];
@@ -631,11 +626,12 @@ export class PlayerEngine {
 		if (token !== this.loadToken) return;
 		// Paused while it loaded: it stays loaded, and paused.
 		const go = this.state.pendingPlay;
-		// Starting now: it counts as playing, and as loading until it sounds, so neither the
-		// Pause button nor the wave drops out between the load and the start.
 		const startsNow = go && autoplay;
+		// Starting now it counts as playing, and a book that plays is loading until it sounds:
+		// neither the Pause button nor the wave drops out meanwhile.
+		const playing = startsNow || this.state.playing;
 		this.emit({
-			...(startsNow ? { playing: true } : keepLoading ? {} : { loading: false }),
+			...(playing ? { playing } : { loading: false }),
 			pendingPlay: false,
 			...(move === this.moves ? { position, chapterIndex: chapterIndexAt(t, position) } : {})
 		});
@@ -746,31 +742,31 @@ export class PlayerEngine {
 			this.emit({ storageFull: true, playing: false, loading: false });
 			return;
 		}
-		// Playing from here on, and loading until it sounds, through the seeks below too
-		// (they keep it on): the button says Pause, and the wave doesn't come and go.
+		// Playing from here on, and loading until it sounds: the button says Pause, and the
+		// wave doesn't come and go.
 		this.emit({ playing: true, loading: true, storageFull: false });
 		try {
 			if (this.state.item.isFinished && isFinishedAt(this.state.position, this.state.duration)) {
-				await this.seek(0, true);
+				await this.seek(0);
 			}
 			if (this.pausedAt !== null && getSettings().smart_rewind) {
 				const pause = (Date.now() - this.pausedAt) / 1000;
 				const back = smartRewindAmount(pause, getSettings().smart_rewind_limit);
-				if (back > 0) await this.seek(Math.max(0, this.state.position - back), true);
+				if (back > 0) await this.seek(Math.max(0, this.state.position - back));
 			}
 			// Not moved above, which would have renewed the link.
-			if (this.linkRunsOut) await this.seek(this.state.position, true);
+			if (this.linkRunsOut) await this.seek(this.state.position);
+			if (this.ctx?.state === 'suspended') await this.ctx.resume();
 		} catch (err) {
 			// A seek into a file with no source now (a bound book offline): the start
 			// ends here, and the wave with it.
-			console.warn('Seek before playing failed', err);
+			console.warn('Could not get ready to play', err);
 			this.emit({ playing: false, loading: false, error: 'playback' });
 			return;
 		}
 		if (calledOff()) return;
 		this.pausedAt = null;
 		try {
-			if (this.ctx?.state === 'suspended') await this.ctx.resume();
 			await this.startElement(this.audio, calledOff);
 			this.emit({ playing: true, error: null });
 			this.startTicks();
@@ -815,8 +811,7 @@ export class PlayerEngine {
 	}
 
 	/** Seek to a whole-book time. Crosses files inside a bound book. */
-	/** `keepLoading`: part of a start (`startLoaded`), which is loading until it sounds. */
-	async seek(position: number, keepLoading = false): Promise<void> {
+	async seek(position: number): Promise<void> {
 		const t = this.state.timeline;
 		if (!t || !this.audio) return;
 		position = clamp(position, 0, this.state.duration);
@@ -830,7 +825,7 @@ export class PlayerEngine {
 				// Chrome pauses a stream that breaks; it plays again by now.
 				wasPlaying = this.state.playing;
 			}
-			await this.loadFileAt(position, false, token, keepLoading);
+			await this.loadFileAt(position, false, token);
 		} finally {
 			this.seekingTo = null;
 		}
