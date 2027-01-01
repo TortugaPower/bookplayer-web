@@ -1,9 +1,11 @@
 <script lang="ts">
 	import { openUpgrade } from '$lib/state/upgrade.svelte';
+	import { afterNavigate } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import Icon from './Icon.svelte';
 	import Artwork from './Artwork.svelte';
+	import { authorLine } from './author-line';
 	import Sheet from './Sheet.svelte';
 	import ChaptersSheet from './ChaptersSheet.svelte';
 	import BookmarksSheet from './BookmarksSheet.svelte';
@@ -97,11 +99,9 @@
 					? m.player_error_tier()
 					: s.error === 'empty'
 						? m.player_error_empty()
-						: s.error === 'notHereYet'
-							? m.player_error_not_here_yet()
-							: s.error
-								? m.player_error_playback()
-								: null
+						: s.error
+							? m.player_error_playback()
+							: null
 	);
 
 	async function bookmark() {
@@ -109,6 +109,12 @@
 		const b = await addBookmark(s.item, s.position);
 		toast.show(b ? m.player_bookmark_added() : m.player_bookmark_exists());
 	}
+
+	// Why a book couldn't play goes with the page it was pressed on. With an empty
+	// player nothing else would take it away.
+	afterNavigate(() => {
+		if (s.error && !s.problem) player.clearProblem();
+	});
 
 	// On a phone the bar stacks and grows past the 112px default: the page's
 	// bottom padding and the toasts above it follow its real height. Wider, the
@@ -159,7 +165,7 @@
 				<div class="info">
 					<div class="title">{s.item.title}</div>
 					<div class="sub">
-						{phone.current ? (chapter?.title ?? s.item.author ?? '') : (s.item.author ?? '')}
+						{(phone.current && chapter?.title) || authorLine(s.item)}
 					</div>
 				</div>
 			</a>
@@ -252,16 +258,6 @@
 			</div>
 		</div>
 	{/if}
-	{#if errorText}
-		<div class="error" class:detail={onDetail} role="alert">
-			<span>{errorText}</span>
-			{#if s.error === 'tier' && !s.storageFull}
-				<button type="button" class="see-plans" onclick={() => openUpgrade('cloud')}
-					>{m.upgrade_see_plans()}</button
-				>
-			{/if}
-		</div>
-	{/if}
 
 	<Sheet bind:open={showChapters} title={m.player_chapters()}>
 		<ChaptersSheet
@@ -295,6 +291,16 @@
 
 <!-- Outside the item guard: a book that fails while nothing is loaded still
      explains itself. -->
+{#if errorText}
+	<div class="error" class:detail={onDetail || !s.item} role="alert">
+		<span>{errorText}</span>
+		{#if s.error === 'tier' && !s.storageFull}
+			<button type="button" class="see-plans" onclick={() => openUpgrade('cloud')}
+				>{m.upgrade_see_plans()}</button
+			>
+		{/if}
+	</div>
+{/if}
 {#if s.problem}
 	<Sheet
 		bind:open={problemOpen}
@@ -471,9 +477,12 @@
 		background: var(--danger);
 		color: #fff;
 		padding: 8px 14px;
-		border-radius: 999px;
+		border-radius: 20px;
 		font-size: 13px;
 		z-index: 21;
+		/* Sized by the message, never wider than the window. */
+		width: max-content;
+		max-width: calc(100vw - 32px);
 		display: flex;
 		align-items: center;
 		gap: 12px;

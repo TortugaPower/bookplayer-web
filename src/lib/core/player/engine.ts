@@ -14,11 +14,11 @@ import { appFetch } from '../net';
 import { audioExists, audioOpen, audioUrl } from '../library/audio';
 import { ensureVideoArtwork } from '../library/thumbnail';
 import {
+	fetchNow,
 	freshRemoteURL,
 	linkLasts,
 	queueUpdate,
 	renewLinks,
-	requestFetch,
 	rollupAndQueue
 } from '../sync/engine';
 import { serverPlayIsNewer } from '../sync/last-played';
@@ -154,6 +154,8 @@ export class PlayerEngine {
 	waitBeforePlay: ((item: LibraryItem) => Promise<LibraryItem | null>) | null = null;
 	/** Bumped by each waiting play and by pause: a play still waiting gives way. */
 	private playTicket = 0;
+	/** The play of a loaded book that waits for the server's word (`waitBeforePlay`). */
+	private askingTicket: number | null = null;
 	private pausedAt: number | null = null;
 	private tickTimer: number | null = null;
 	private loadToken = 0;
@@ -183,6 +185,11 @@ export class PlayerEngine {
 	 */
 	private get wantsPlay(): boolean {
 		return this.state.playing || (this.state.loading && this.state.pendingPlay);
+	}
+
+	/** Play was pressed, and the book still loads or the server is asked about it first. */
+	get aboutToPlay(): boolean {
+		return this.state.pendingPlay || this.askingTicket === this.playTicket;
 	}
 
 	/** Pull the latest metadata for the loaded item, keeping the live playback fields. */
@@ -283,9 +290,10 @@ export class PlayerEngine {
 		// If this load fails before a source is set, the previous book is put back.
 		let snapshot = this.snapshot();
 		const wasPlaying = this.wantsPlay;
-		// Another book: the player is its from the press on, not once it has loaded.
+		// Another book, pressed or resumed: the player is its from now on, not once it
+		// has loaded.
 		const handover =
-			!opts.adopting && item.uuid !== this.state.item?.uuid
+			item.uuid !== this.state.item?.uuid
 				? await this.handOver(item, !!opts.autoplay, opts.siblings)
 				: null;
 		// A press since (during this one's save) owns the player now.
@@ -300,12 +308,15 @@ export class PlayerEngine {
 		// that is the server's answer already.
 		if (opts.autoplay && !opts.adopting && this.waitBeforePlay) {
 			const ticket = ++this.playTicket;
+			const before = this.loadToken;
 			const stored = await this.waitBeforePlay(item);
 			// Another book chosen since (to play or not) owns the player now. A pause alone
 			// doesn't stop a book pressed here: it loads, and stays paused unless play is
 			// pressed again before it's ready (`pendingPlay`).
 			if (this.handoverId !== handoverAtStart) return;
 			if (handover === null && ticket !== this.playTicket) return;
+			// Moved to another device's place meanwhile, by a fetch: that load plays it.
+			if (before !== this.loadToken) return;
 			// A finished book the player starts over keeps its start, unless another
 			// device played it after this one did: that play wins, as on iOS.
 			if (stored) item = opts.restarting && !serverPlayIsNewer(stored, item) ? item : stored;
@@ -334,25 +345,24 @@ export class PlayerEngine {
 		const account = await loadAccount();
 		const tier = account?.tier ?? Tier.FREE;
 
-		const files =
-			item.type === ItemType.BOUND
-				? (await repo.childrenOf(item.relativePath))
-						.filter((c) => c.type === ItemType.BOOK)
-						.sort((a, b) => a.orderRank - b.orderRank)
-				: [item];
+		let files = await filesOf(item);
+		// A bound book whose files this device hasn't listed yet: list them and go on, as iOS does.
+		let listed = true;
+		if (files.length === 0 && can.cloudSync(tier)) {
+			listed = await fetchNow(item.relativePath).then(
+				() => true,
+				() => false
+			);
+			files = await filesOf(item);
+		}
 		if (token !== this.loadToken) return;
 		if (files.length === 0) {
 			// Keep the book that was playing: the new one can't start.
 			this.restore(snapshot);
-			// A bound book that lists files but has none here yet: its contents
-			// haven't been fetched from the cloud. Ask for them so a retry works.
-			const listed = Number(item.author ?? 0) > 0;
-			if (listed && can.cloudSync(tier)) {
-				void requestFetch(item.relativePath, { force: true });
-				this.emit({ error: opts.silent ? null : 'notHereYet' });
-			} else {
-				this.emit({ error: opts.silent ? null : 'empty' });
-			}
+			// Without a plan its files can't be listed: say that, not that there are none.
+			const needsPlan = item.synced && !can.cloudSync(tier);
+			const error = needsPlan ? 'tier' : listed ? 'empty' : 'playback';
+			this.emit({ error: opts.silent ? null : error });
 			return;
 		}
 		// Every file must be on this device, on a connected media server, or have a
@@ -728,13 +738,18 @@ export class PlayerEngine {
 			return;
 		}
 		const ticket = ++this.playTicket;
+		const before = this.loadToken;
 		// iOS's prepareForPlayback: the server first. Played on another device after
-		// this copy was, the book moves there before it starts.
+		// this copy was, the book moves there and plays.
 		if (this.waitBeforePlay) {
+			this.askingTicket = ticket;
 			const stored = await this.waitBeforePlay(this.state.item);
-			if (ticket !== this.playTicket || !this.state.item) return;
+			if (ticket !== this.playTicket) return;
+			this.askingTicket = null;
+			// Moved there meanwhile, by a fetch: that load plays it.
+			if (before !== this.loadToken || !this.state.item) return;
 			if (stored?.uuid === this.state.item.uuid && serverPlayIsNewer(stored, this.state.item))
-				await this.load(stored, { silent: true, adopting: true });
+				return this.load(stored, { silent: true, adopting: true, autoplay: true });
 		}
 		if (this.reconnecting && !(await this.reconnecting)) return;
 		if (ticket !== this.playTicket || !this.audio || this.fileIndex < 0) return;
@@ -1419,7 +1434,8 @@ export class PlayerEngine {
 				: [];
 		navigator.mediaSession.metadata = new MediaMetadata({
 			title: item.title,
-			artist: item.author ?? '',
+			// Not a bound book's count: the system shows this as it is.
+			artist: repo.isCount(item.author ?? '') ? '' : (item.author ?? ''),
 			album: item.title,
 			artwork
 		});
@@ -1454,6 +1470,14 @@ if (typeof window !== 'undefined') {
 	window.addEventListener('beforeunload', () => {
 		void player.saveBeforeLeaving();
 	});
+}
+
+/** What plays: the book, or a bound book's files in order. */
+async function filesOf(item: LibraryItem): Promise<LibraryItem[]> {
+	if (item.type !== ItemType.BOUND) return [item];
+	return (await repo.childrenOf(item.relativePath))
+		.filter((c) => c.type === ItemType.BOOK)
+		.sort((a, b) => a.orderRank - b.orderRank);
 }
 
 /** Why a remote file failed: the server refused it, it was unreachable, or it loaded but cannot be decoded. */

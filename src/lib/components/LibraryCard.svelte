@@ -10,6 +10,7 @@
 
 <script lang="ts">
 	import Artwork from './Artwork.svelte';
+	import { authorLine } from './author-line';
 	import Icon from './Icon.svelte';
 	import ServerIcon from './ServerIcon.svelte';
 	import { onResourcesChange } from '$lib/core/integrations/external';
@@ -105,13 +106,7 @@
 		item.type === ItemType.BOOK && isVideoFile(item.originalFileName ?? item.relativePath)
 	);
 	const playable = $derived(!isFolder);
-	const subtitle = $derived(
-		item.type === ItemType.BOOK
-			? (item.author ?? '')
-			: item.type === ItemType.BOUND
-				? m.library_chapters({ count: item.author ?? '0' })
-				: m.library_files({ count: item.author ?? '0' })
-	);
+	const subtitle = $derived(authorLine(item));
 	const title = $derived(
 		settings.value.show_original_file_name && item.originalFileName
 			? item.originalFileName

@@ -93,8 +93,38 @@ describe('play()', () => {
 			const playing = engine.play();
 			finish(elsewhere);
 			await playing;
-			expect(load).toHaveBeenCalledWith(elsewhere, { silent: true, adopting: true });
-			expect(files.storageCritical).toHaveBeenCalledTimes(1);
+			const moved = { silent: true, adopting: true, autoplay: true };
+			expect(load).toHaveBeenCalledExactlyOnceWith(elsewhere, moved);
+			expect(files.storageCritical).not.toHaveBeenCalled();
+		});
+
+		it('counts as playing while it waits: a book resumed from another device leaves it alone', async () => {
+			const playing = engine.play();
+			expect(engine.aboutToPlay).toBe(true);
+			finish(playedHere);
+			await playing;
+			expect(engine.aboutToPlay).toBe(false);
+			void engine.play();
+			await engine.pause();
+			expect(engine.aboutToPlay).toBe(false);
+		});
+
+		it('asks once, and starts from there, when you jump while it waits', async () => {
+			const ask = vi.fn(engine.waitBeforePlay!);
+			const files = [{ item: { ...book, relativePath: 'Dune.mp3' }, start: 0, duration: 200 }];
+			Object.assign(engine, {
+				waitBeforePlay: ask,
+				audio: { readyState: 4, duration: 200 },
+				saveProgress: vi.fn()
+			});
+			const timeline = { files, chapters: [], duration: 200 };
+			engine.state = { ...engine.state, timeline, duration: 200 };
+			const playing = engine.play();
+			await engine.seek(90);
+			finish(playedHere);
+			await playing;
+			expect(ask).toHaveBeenCalledTimes(1);
+			expect(engine.state.position).toBe(90);
 		});
 
 		it("doesn't play after a pause while it waits", async () => {
@@ -758,6 +788,36 @@ describe('pressing another book', () => {
 		answer(other);
 		await pressed.catch(() => undefined);
 		expect(engine.state.item?.uuid).toBe('b3');
+	});
+
+	describe('gives way to a fetch that moves the same book to another device’s place', () => {
+		const there = { currentTime: 90, lastPlayDate: 2_000_000 };
+		const adopting = { silent: true, adopting: true, autoplay: true };
+
+		it('while a pressed card waits for the server', async () => {
+			const { engine, internals, answer } = playingEngine();
+			const pressed = engine.load(other, { autoplay: true });
+			await new Promise((r) => setTimeout(r, 0));
+			void engine.load({ ...other, ...there }, adopting).catch(() => undefined);
+			const token = internals.loadToken;
+			answer({ ...other, ...there });
+			await pressed;
+			// That load plays it: the press starts no other.
+			expect(internals.loadToken).toBe(token);
+			expect(engine.state).toMatchObject({ position: 90, pendingPlay: true });
+		});
+
+		it('while Play waits for the server', async () => {
+			const { engine, internals, answer } = playingEngine();
+			engine.state = { ...engine.state, playing: false };
+			const start = vi.spyOn(internals as unknown as { startLoaded(): void }, 'startLoaded');
+			const playing = engine.play();
+			void engine.load({ ...book, ...there }, adopting).catch(() => undefined);
+			answer({ ...book, ...there });
+			await playing;
+			expect(start).not.toHaveBeenCalled();
+			expect(engine.state).toMatchObject({ position: 90, pendingPlay: true });
+		});
 	});
 
 	it('lets the last of two quick presses win, whichever server check answers last', async () => {

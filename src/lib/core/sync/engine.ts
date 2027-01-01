@@ -48,6 +48,9 @@ let lastIdentifiers = 0;
  */
 const PLAY_CHECK_TIMEOUT_MS = 2_000;
 
+/** The longest a pressed bound book waits for the list of its files, as on Android. */
+const PRESS_FETCH_TIMEOUT_MS = 15_000;
+
 /** A listener may be async (the `lastPlayed` resume); nothing waits for it. */
 type ChangeListener = (
 	event: 'fetched' | 'lastPlayed',
@@ -122,6 +125,19 @@ export async function requestFetch(
 		{ relativePath, allowDelete: opts.allowDelete ?? true },
 		`fetch:${relativePath}`
 	);
+}
+
+/**
+ * List a bound book's files at once, not in the queue's turn: a press waits for them.
+ * Throws when that fails or takes too long; a later answer still lists them, for the
+ * next press.
+ */
+export async function fetchNow(relativePath: string): Promise<void> {
+	if (!can.cloudSync(await currentTier())) return;
+	const tooLong = new Promise<never>((_, reject) =>
+		setTimeout(() => reject(new Error('No answer yet')), PRESS_FETCH_TIMEOUT_MS)
+	);
+	await Promise.race([fetchContents(relativePath, false), tooLong]);
 }
 
 export async function requestIdentifiersSync(): Promise<void> {
@@ -762,8 +778,11 @@ export function mimeFor(path: string): string {
 	}
 }
 
-/** Roll up and queue updates for every parent folder after a progress save. */
+/**
+ * Roll up and queue updates for every parent folder after a progress save. Not for a
+ * bound book one of whose files played by itself: its progress is its own.
+ */
 export async function rollupAndQueue(item: LibraryItem): Promise<void> {
 	const changed = await repo.rollupPath(parentPath(item.relativePath));
-	for (const c of changed) await queueUpdate(c);
+	for (const c of changed) if (c.type === ItemType.FOLDER) await queueUpdate(c);
 }

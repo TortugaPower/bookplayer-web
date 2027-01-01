@@ -355,10 +355,42 @@ export async function reorder(folderPath: string, orderedUuids: string[]): Promi
 	return changed;
 }
 
+const lengthOf = (kids: LibraryItem[]) => kids.reduce((s, k) => s + (k.duration || 0), 0);
+
+function folderTotals(folder: LibraryItem, kids: LibraryItem[]): LibraryItem {
+	const duration = lengthOf(kids);
+	const currentTime = kids.reduce((s, k) => s + (k.currentTime || 0), 0);
+	return {
+		...folder,
+		duration,
+		currentTime,
+		percentCompleted: duration > 0 ? Math.min(1, currentTime / duration) : 0,
+		isFinished: kids.length > 0 && kids.every((k) => k.isFinished),
+		author: String(kids.length),
+		lastPlayDate: kids.reduce<number | null>(
+			(m, k) => (k.lastPlayDate && (!m || k.lastPlayDate > m) ? k.lastPlayDate : m),
+			folder.lastPlayDate
+		)
+	};
+}
+
+/** A count in another language stays as it is: it could be an author someone typed. */
+function boundTotals(bound: LibraryItem, files: LibraryItem[]): LibraryItem {
+	const typed = bound.author && !isCount(bound.author);
+	return {
+		...bound,
+		duration: lengthOf(files),
+		author: typed ? bound.author : String(files.length)
+	};
+}
+
 /**
- * Folder rollup: a container's duration and currentTime are sums of its
- * children, percent = currentTime / duration, finished = all children finished
- * and at least one child, author = child count. Walks up to the root.
+ * Folder rollup: a folder's duration and currentTime are sums of its children,
+ * percent = currentTime / duration, finished = all children finished and at
+ * least one child, author = child count. Walks up to the root.
+ * A bound book plays as one book: its place, progress and finished flag are its
+ * own, and playing it leaves its files as they were (as on iOS and Android), so
+ * only its length and count come from them, once they are listed here.
  * Returns every container that changed.
  */
 export async function rollupPath(folderPath: string): Promise<LibraryItem[]> {
@@ -368,23 +400,12 @@ export async function rollupPath(folderPath: string): Promise<LibraryItem[]> {
 		const folder = await getItemByPath(path);
 		if (folder) {
 			const kids = await childrenOf(path);
-			const duration = kids.reduce((s, k) => s + (k.duration || 0), 0);
-			const currentTime = kids.reduce((s, k) => s + (k.currentTime || 0), 0);
-			const lastPlayDate = kids.reduce<number | null>(
-				(m, k) => (k.lastPlayDate && (!m || k.lastPlayDate > m) ? k.lastPlayDate : m),
-				folder.lastPlayDate
-			);
-			const updated: LibraryItem = {
-				...folder,
-				duration,
-				currentTime,
-				percentCompleted: duration > 0 ? Math.min(1, currentTime / duration) : 0,
-				isFinished: kids.length > 0 && kids.every((k) => k.isFinished),
-				author: String(kids.length),
-				lastPlayDate
-			};
-			await (await getStore()).put('library_items', updated);
-			changed.push(updated);
+			const bound = folder.type === ItemType.BOUND;
+			if (!bound || kids.length > 0) {
+				const updated = bound ? boundTotals(folder, kids) : folderTotals(folder, kids);
+				await (await getStore()).put('library_items', updated);
+				changed.push(updated);
+			}
 		}
 		path = parentPath(path);
 	}
@@ -427,8 +448,14 @@ export async function createFolder(
 
 // ---------- wire mapping ----------
 
-const CONTAINER_DETAILS = (item: LibraryItem) =>
-	item.type === ItemType.BOUND ? `${item.author ?? '0'} Chapters` : `${item.author ?? '0'} Files`;
+/** Whether a container's author is its bare count, as this app stores it, not words from a phone. */
+export const isCount = (author: string) => /^\d+$/.test(author);
+
+const CONTAINER_DETAILS = (item: LibraryItem) => {
+	const author = item.author ?? '';
+	if (!isCount(author)) return author;
+	return item.type === ItemType.BOUND ? `${author} Chapters` : `${author} Files`;
+};
 
 /** Full wire payload for PUT /library (create) and POST /library (update). */
 export function toWire(item: LibraryItem): SyncableItem {
@@ -468,10 +495,15 @@ function percentFromWire(w: SyncableItem): number {
 	return Math.min(1, Math.max(0, (w.percentCompleted ?? 0) / 100));
 }
 
-function isContainerDetails(details: string | undefined): string | null {
-	if (!details) return null;
-	const m = /^(\d+)\s+(Files?|Chapters?)$/i.exec(details);
-	return m ? m[1] : null;
+/**
+ * A container's details as the apps store them: "4 Files" or "4 Chapters" is kept
+ * as the count, and shown in this app's language. Anything else is kept as it is:
+ * an iPhone's count in its own language ("4 plików"), or the author someone typed
+ * for a bound book.
+ */
+function containerAuthor(details: string | undefined): string | null {
+	const m = /^(\d+)\s+(Files?|Chapters?)$/i.exec(details ?? '');
+	return m ? m[1] : details || null;
 }
 
 /**
@@ -491,7 +523,7 @@ export function mergeFromWire(
 	const author =
 		type === ItemType.BOOK
 			? (w.details ?? local?.author ?? null)
-			: (isContainerDetails(w.details) ?? local?.author ?? '0');
+			: (containerAuthor(w.details) ?? local?.author ?? null);
 	const item: LibraryItem = {
 		uuid: id,
 		title: w.title ?? local?.title ?? w.relativePath,
