@@ -78,11 +78,9 @@ export interface PlayerState {
 	playing: boolean;
 	loading: boolean;
 	/**
-	 * A play was asked for and hasn't started. While the book loads (the server
-	 * check, the chapter read) the controls show Pause, and pausing cancels it, as on
-	 * iOS. Also set while play() asks the server about a book already loaded, so one
-	 * resumed from another device leaves it alone. Cleared by a pause, and once the
-	 * load or that answer is in.
+	 * A play was asked for and the book is still loading (the server check, the
+	 * chapter read): the controls show Pause, and pausing cancels it, as on iOS.
+	 * Only meaningful while `loading`; cleared by a pause and when the load ends.
 	 */
 	pendingPlay: boolean;
 	speed: number;
@@ -156,6 +154,8 @@ export class PlayerEngine {
 	waitBeforePlay: ((item: LibraryItem) => Promise<LibraryItem | null>) | null = null;
 	/** Bumped by each waiting play and by pause: a play still waiting gives way. */
 	private playTicket = 0;
+	/** The play of a loaded book that waits for the server's word (`waitBeforePlay`). */
+	private askingTicket: number | null = null;
 	private pausedAt: number | null = null;
 	private tickTimer: number | null = null;
 	private loadToken = 0;
@@ -185,6 +185,14 @@ export class PlayerEngine {
 	 */
 	private get wantsPlay(): boolean {
 		return this.state.playing || (this.state.loading && this.state.pendingPlay);
+	}
+
+	/**
+	 * Play was pressed, and the server is asked first: it counts as playing for a book
+	 * resumed from another device, which doesn't take the player from it.
+	 */
+	get asking(): boolean {
+		return this.askingTicket === this.playTicket;
 	}
 
 	/** Pull the latest metadata for the loaded item, keeping the live playback fields. */
@@ -731,13 +739,12 @@ export class PlayerEngine {
 		}
 		const ticket = ++this.playTicket;
 		// iOS's prepareForPlayback: the server first. Played on another device after
-		// this copy was, the book moves there before it starts. Meanwhile it counts as
-		// playing: another book resumed from there doesn't take the player from it.
+		// this copy was, the book moves there before it starts.
 		if (this.waitBeforePlay) {
-			this.emit({ pendingPlay: true });
+			this.askingTicket = ticket;
 			const stored = await this.waitBeforePlay(this.state.item);
 			if (ticket !== this.playTicket || !this.state.item) return;
-			this.emit({ pendingPlay: false });
+			this.askingTicket = null;
 			if (stored?.uuid === this.state.item.uuid && serverPlayIsNewer(stored, this.state.item))
 				await this.load(stored, { silent: true, adopting: true });
 		}

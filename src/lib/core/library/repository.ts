@@ -374,6 +374,7 @@ function folderTotals(folder: LibraryItem, kids: LibraryItem[]): LibraryItem {
 	};
 }
 
+/** A count in another language stays as it is: it could be an author someone typed. */
 function boundTotals(bound: LibraryItem, files: LibraryItem[]): LibraryItem {
 	const typed = bound.author && !isCount(bound.author);
 	return {

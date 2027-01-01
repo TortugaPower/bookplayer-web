@@ -99,10 +99,31 @@ describe('play()', () => {
 
 		it('counts as playing while it waits: a book resumed from another device leaves it alone', async () => {
 			const playing = engine.play();
-			expect(engine.state.pendingPlay).toBe(true);
+			expect(engine.asking).toBe(true);
 			finish(playedHere);
 			await playing;
-			expect(engine.state.pendingPlay).toBe(false);
+			expect(engine.asking).toBe(false);
+			void engine.play();
+			await engine.pause();
+			expect(engine.asking).toBe(false);
+		});
+
+		it('asks once, and starts from there, when you jump while it waits', async () => {
+			const ask = vi.fn(engine.waitBeforePlay!);
+			const files = [{ item: { ...book, relativePath: 'Dune.mp3' }, start: 0, duration: 200 }];
+			Object.assign(engine, {
+				waitBeforePlay: ask,
+				audio: { readyState: 4, duration: 200 },
+				saveProgress: vi.fn()
+			});
+			const timeline = { files, chapters: [], duration: 200 };
+			engine.state = { ...engine.state, timeline, duration: 200 };
+			const playing = engine.play();
+			await engine.seek(90);
+			finish(playedHere);
+			await playing;
+			expect(ask).toHaveBeenCalledTimes(1);
+			expect(engine.state.position).toBe(90);
 		});
 
 		it("doesn't play after a pause while it waits", async () => {
