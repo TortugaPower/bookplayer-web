@@ -1,7 +1,12 @@
 <script lang="ts">
 	import Sheet from './Sheet.svelte';
 	import Icon from './Icon.svelte';
-	import { importFiles, type ImportProgress, type Placement } from '$lib/core/library/import';
+	import {
+		FilesNotListedError,
+		importFiles,
+		type ImportProgress,
+		type Placement
+	} from '$lib/core/library/import';
 	import { importDiskFiles, type DiskFile } from '$lib/core/library/desktop-import';
 	import { childrenOf } from '$lib/core/library/repository';
 	import { isAudioFile, isVideoFile } from '$lib/core/paths';
@@ -98,7 +103,9 @@
 				);
 		} catch (err) {
 			toast.show(
-				m.common_error({ message: err instanceof Error ? err.message : String(err) }),
+				err instanceof FilesNotListedError
+					? m.import_not_listed()
+					: m.common_error({ message: err instanceof Error ? err.message : String(err) }),
 				'error'
 			);
 		} finally {

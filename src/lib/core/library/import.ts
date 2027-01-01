@@ -14,6 +14,9 @@ import { queueAutoMatch } from '../integrations/hardcover-sync';
 import * as repo from './repository';
 import { fetchNow, queueUploadMetadata } from '../sync/engine';
 
+/** Nothing was added: the files of a bound book never opened here couldn't be listed. */
+export class FilesNotListedError extends Error {}
+
 export type Placement =
 	| { kind: 'here' }
 	| { kind: 'newFolder'; name: string }
@@ -150,7 +153,11 @@ async function importSources(
 	// new ones, it would be as long as those, with its place past their end.
 	if (placement.kind === 'existingFolder' && target?.type === ItemType.BOUND && !siblings.length) {
 		onProgress?.({ total: audio.length, done: 0, current: '' });
-		await fetchNow(folderPath);
+		try {
+			await fetchNow(folderPath);
+		} catch {
+			throw new FilesNotListedError();
+		}
 		siblings = await repo.childrenOf(folderPath);
 	}
 	const taken = new Set(

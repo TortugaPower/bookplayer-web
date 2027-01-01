@@ -19,7 +19,7 @@ vi.mock('./metadata-thread', () => ({
 }));
 vi.mock('../integrations/hardcover-sync', () => ({ queueAutoMatch: vi.fn() }));
 
-const { importFiles } = await import('./import');
+const { importFiles, FilesNotListedError } = await import('./import');
 
 const dune = { uuid: 'dune', relativePath: 'Dune', type: ItemType.BOUND } as LibraryItem;
 const file = (name: string) =>
@@ -49,7 +49,7 @@ describe('adding a file to a bound book', () => {
 
 	it('adds nothing when they cannot be listed: its place would be past the end of the new one', async () => {
 		fetchNow.mockRejectedValue(new Error('offline'));
-		await expect(add('3.mp3')).rejects.toThrow('offline');
+		await expect(add('3.mp3')).rejects.toBeInstanceOf(FilesNotListedError);
 		expect(rows).toEqual([dune]);
 	});
 

@@ -187,12 +187,9 @@ export class PlayerEngine {
 		return this.state.playing || (this.state.loading && this.state.pendingPlay);
 	}
 
-	/**
-	 * Play was pressed, and the server is asked first: it counts as playing for a book
-	 * resumed from another device, which doesn't take the player from it.
-	 */
-	get asking(): boolean {
-		return this.askingTicket === this.playTicket;
+	/** Play was pressed, and the book still loads or the server is asked about it first. */
+	get aboutToPlay(): boolean {
+		return this.state.pendingPlay || this.askingTicket === this.playTicket;
 	}
 
 	/** Pull the latest metadata for the loaded item, keeping the live playback fields. */
@@ -311,12 +308,15 @@ export class PlayerEngine {
 		// that is the server's answer already.
 		if (opts.autoplay && !opts.adopting && this.waitBeforePlay) {
 			const ticket = ++this.playTicket;
+			const before = this.loadToken;
 			const stored = await this.waitBeforePlay(item);
 			// Another book chosen since (to play or not) owns the player now. A pause alone
 			// doesn't stop a book pressed here: it loads, and stays paused unless play is
 			// pressed again before it's ready (`pendingPlay`).
 			if (this.handoverId !== handoverAtStart) return;
 			if (handover === null && ticket !== this.playTicket) return;
+			// Moved to another device's place meanwhile, by a fetch: that load plays it.
+			if (before !== this.loadToken) return;
 			// A finished book the player starts over keeps its start, unless another
 			// device played it after this one did: that play wins, as on iOS.
 			if (stored) item = opts.restarting && !serverPlayIsNewer(stored, item) ? item : stored;
@@ -738,15 +738,18 @@ export class PlayerEngine {
 			return;
 		}
 		const ticket = ++this.playTicket;
+		const before = this.loadToken;
 		// iOS's prepareForPlayback: the server first. Played on another device after
-		// this copy was, the book moves there before it starts.
+		// this copy was, the book moves there and plays.
 		if (this.waitBeforePlay) {
 			this.askingTicket = ticket;
 			const stored = await this.waitBeforePlay(this.state.item);
-			if (ticket !== this.playTicket || !this.state.item) return;
+			if (ticket !== this.playTicket) return;
 			this.askingTicket = null;
+			// Moved there meanwhile, by a fetch: that load plays it.
+			if (before !== this.loadToken || !this.state.item) return;
 			if (stored?.uuid === this.state.item.uuid && serverPlayIsNewer(stored, this.state.item))
-				await this.load(stored, { silent: true, adopting: true });
+				return this.load(stored, { silent: true, adopting: true, autoplay: true });
 		}
 		if (this.reconnecting && !(await this.reconnecting)) return;
 		if (ticket !== this.playTicket || !this.audio || this.fileIndex < 0) return;

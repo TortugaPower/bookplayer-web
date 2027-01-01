@@ -72,6 +72,7 @@
 	"import_duplicates": "{count} duplicates skipped",
 	"import_failed": "{count} files couldn't be imported: {names}",
 	"import_failed_one": "{name} couldn't be imported",
+	"import_not_listed": "Nothing was added: this bound book's files couldn't be listed. Check your connection and try again.",
 	"import_filter_audio": "Audio",
 	"import_no_audio": "No audio files were selected.",
 	"import_drop": "Drop audio files to import",
