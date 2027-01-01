@@ -1,12 +1,14 @@
 import { expect, test, type Locator, type Page, type Route } from '@playwright/test';
 
 /**
- * Playing for real: the bar has stopped announcing "Loading the book", and shows
- * Pause. Pause alone isn't enough: it also shows while a pressed book loads.
+ * Playing for real: the bar has stopped announcing "Loading the book", shows Pause,
+ * and its loading wave is gone. Pause alone isn't enough: it also shows while a pressed
+ * book loads, and until there is sound.
  */
 async function expectPlaying(bar: Locator, timeout = 10_000) {
 	await expect(bar.getByRole('status')).toHaveText('', { timeout });
 	await expect(bar.getByRole('button', { name: 'Pause' })).toBeVisible({ timeout });
+	await expect(bar.locator('.wave')).toHaveCount(0, { timeout });
 }
 
 /** A 2-second 8 kHz mono 16-bit PCM WAV. */
