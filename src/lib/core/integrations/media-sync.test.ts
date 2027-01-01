@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ItemType, Tier, type ExternalResource, type LibraryItem } from '../types';
+import { ItemType, Tier, type ExternalResource, type LibraryItem, type SyncTask } from '../types';
 
 // What importing a server book queues, in order.
 const calls: string[] = [];
@@ -88,40 +88,62 @@ const FILES = [
 	{ path: 'api/items/abs1/file/12', name: 'Disc 2/01.mp3', duration: 200 }
 ];
 const streamFiles = vi.fn(async () => FILES);
+const reportProgress = vi.fn(async () => undefined);
 vi.mock('./media-servers', () => ({
-	SessionExpiredError: class extends Error {
-		constructor(readonly status = 401) {
-			super('SESSION_EXPIRED');
+	SessionExpiredError: class extends Error {},
+	ServerHttpError: class extends Error {
+		constructor(
+			readonly status: number,
+			message: string
+		) {
+			super(message);
 		}
 	},
-	ServerHttpError: class extends Error {},
 	UnreachableError: class extends Error {},
 	clientFor: () => ({
 		importInfo: async (_: unknown, ids: string[]) =>
 			Object.fromEntries(ids.map((id) => [id, { ext: 'mp3', files: id === 'abs1' ? FILES : [] }])),
 		streamFiles,
 		fileUrl: (_: unknown, path: string) => `https://abs/${path}?token=t`,
-		fileRequest: (_: unknown, path: string) => ({ url: `https://abs/${path}`, headers: {} }),
-		downloadRequest: (_: unknown, id: string) => ({
-			url: `https://abs/${id}/download`,
-			headers: {}
+		fileRequest: (auth: { token: string }, path: string) => ({
+			url: `https://abs/${path}`,
+			headers: { Authorization: auth.token }
 		}),
+		downloadRequest: (auth: { token: string }, id: string) => ({
+			url: `https://abs/${id}/download`,
+			headers: { Authorization: auth.token }
+		}),
+		reportProgress,
 		mediaUrl: (_: unknown, id: string) => `https://abs/${id}/download?token=t`
 	})
 }));
 const markExpired = vi.fn();
-const serverForResource = vi.fn(async () => ({ id: 's1', kind: 'audiobookshelf' }) as unknown);
+const serverAuth = vi.fn(async () => ({
+	url: 'https://abs/',
+	token: 't' as string | null,
+	headers: {}
+}));
+const serverForResource = vi.fn(
+	async () => ({ id: 's1', kind: 'audiobookshelf', name: 'Home' }) as unknown
+);
 vi.mock('./servers', () => ({
 	hostIdFor: () => 'host',
 	isServerKind: () => true,
 	markExpired,
-	serverAuth: async () => ({ url: 'https://abs/', token: 't', headers: {} }),
-	serverForResource
+	serverAuth,
+	serverForResource,
+	serverHeaders: async () => ({})
 }));
 
-const { clearStaleDownloads, downloadBooks, streamBooks, streamSourceFor, streamingLink } =
-	await import('./media-sync');
-const { SessionExpiredError } = await import('./media-servers');
+const {
+	clearStaleDownloads,
+	downloadBooks,
+	runServerTask,
+	streamBooks,
+	streamSourceFor,
+	streamingLink
+} = await import('./media-sync');
+const { ServerHttpError, SessionExpiredError, UnreachableError } = await import('./media-servers');
 
 const server = { id: 's1', kind: 'audiobookshelf' } as never;
 const book = (id: string, title: string) =>
@@ -172,8 +194,7 @@ describe('streaming a server book', () => {
 		expect(await streamSourceFor(second)).toEqual({
 			kind: 'url',
 			url: 'https://abs/api/items/abs1/file/12?token=t',
-			provider: 'audiobookshelf',
-			serverId: 's1'
+			server: { id: 's1', name: 'Home' }
 		});
 		// The volume itself has no file to play.
 		expect((await streamSourceFor(r.added[0])).kind).toBe('missing');
@@ -186,8 +207,7 @@ describe('a book whose server refused its sign-in', () => {
 		streamFiles.mockRejectedValueOnce(new SessionExpiredError());
 		expect(await streamSourceFor(single)).toEqual({
 			kind: 'expired',
-			provider: 'audiobookshelf',
-			serverId: 's1'
+			server: { id: 's1', name: 'Home' }
 		});
 		expect(markExpired).toHaveBeenCalledWith('s1');
 	});
@@ -195,13 +215,31 @@ describe('a book whose server refused its sign-in', () => {
 	it('a 403 is this account not being allowed to open it: refused, and the sign-in stands', async () => {
 		const single = (await streamBooks(server, [book('j9', 'Dune')])).added[0];
 		markExpired.mockClear();
-		streamFiles.mockRejectedValueOnce(Object.assign(new SessionExpiredError(), { status: 403 }));
+		streamFiles.mockRejectedValueOnce(new ServerHttpError(403, 'HTTP 403'));
 		expect(await streamSourceFor(single)).toEqual({
 			kind: 'refused',
-			provider: 'audiobookshelf',
 			status: 403
 		});
 		expect(markExpired).not.toHaveBeenCalled();
+	});
+
+	it('asks to sign in again when the session ended while renewing its token', async () => {
+		const single = (await streamBooks(server, [book('j11', 'Dune')])).added[0];
+		serverAuth.mockResolvedValueOnce({ url: 'https://abs/', token: null, headers: {} });
+		expect(await streamSourceFor(single)).toMatchObject({ kind: 'expired' });
+	});
+
+	it("doesn't ask when the server is only away with an expired token", async () => {
+		const single = (await streamBooks(server, [book('j10', 'Dune')])).added[0];
+		markExpired.mockClear();
+		streamFiles.mockClear();
+		serverAuth.mockRejectedValueOnce(new UnreachableError('https://abs/'));
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		expect(await streamSourceFor(single)).toEqual({ kind: 'missing', provider: 'audiobookshelf' });
+		expect(markExpired).not.toHaveBeenCalled();
+		// Nor is it asked twice: the cloud copy is waiting.
+		expect(streamFiles).not.toHaveBeenCalled();
+		warn.mockRestore();
 	});
 
 	it('a server not saved here is still missing', async () => {
@@ -228,6 +266,21 @@ describe("the server a book's cover names", () => {
 });
 
 describe('downloading a server book', () => {
+	it('gives each file a token that is current when it starts: a long download outlives one', async () => {
+		let n = 0;
+		serverAuth.mockImplementation(async () => ({
+			url: 'https://abs/',
+			token: `t${++n}`,
+			headers: {}
+		}));
+		appFetch.mockImplementation(async () => audio());
+		await downloadBooks(server, [book('abs1', 'Dune'), book('j1', 'Emma'), book('j2', 'Ubik')]);
+		serverAuth.mockImplementation(async () => ({ url: 'https://abs/', token: 't', headers: {} }));
+		const tokens = appFetch.mock.calls.map(([, init]) => init.headers.Authorization);
+		expect(tokens).toHaveLength(4);
+		expect(new Set(tokens).size).toBe(4);
+	});
+
 	it('a book this user may not download (403) fails alone, and the sign-in stands', async () => {
 		markExpired.mockClear();
 		appFetch
@@ -244,9 +297,9 @@ describe('downloading a server book', () => {
 	it('signed out (401) stops the batch and marks the server expired', async () => {
 		markExpired.mockClear();
 		appFetch.mockResolvedValue(new Response(null, { status: 401 }));
-		await expect(downloadBooks(server, [book('j1', 'Dune')])).rejects.toMatchObject({
-			status: 401
-		});
+		await expect(downloadBooks(server, [book('j1', 'Dune')])).rejects.toBeInstanceOf(
+			SessionExpiredError
+		);
 		expect(markExpired).toHaveBeenCalledWith('s1');
 	});
 
@@ -347,11 +400,48 @@ describe('downloading on desktop', () => {
 		expect(stored.size).toBe(0);
 	});
 
+	it("a 403 is one book this user can't have; a 401 is being signed out", async () => {
+		markExpired.mockClear();
+		downloadInto = native([], 403);
+		const r = await downloadBooks(server, [book('j1', 'Dune'), book('j2', 'Emma')]);
+		expect(r.failed).toEqual(['Dune', 'Emma']);
+		expect(markExpired).not.toHaveBeenCalled();
+		downloadInto = native([], 401);
+		await expect(downloadBooks(server, [book('j1', 'Dune')])).rejects.toBeInstanceOf(
+			SessionExpiredError
+		);
+		expect(markExpired).toHaveBeenCalledWith('s1');
+	});
+
 	it('fails a book the server refuses, writing nothing', async () => {
 		downloadInto = native([], 500);
 		const r = await downloadBooks(server, [book('j1', 'Dune')]);
 		expect(r.failed).toEqual(['Dune']);
 		expect(stored.size).toBe(0);
+	});
+});
+
+describe('sending the place to the server', () => {
+	const task = {
+		payload: { providerName: 'audiobookshelf', providerId: 'abs1', currentTime: 10 }
+	} as unknown as SyncTask;
+
+	it("gives up on a book this user can't open (403), or it would hold up every other one", async () => {
+		markExpired.mockClear();
+		reportProgress.mockRejectedValueOnce(new ServerHttpError(403, 'HTTP 403'));
+		await expect(runServerTask(task)).resolves.toBeUndefined();
+		expect(markExpired).not.toHaveBeenCalled();
+	});
+
+	it('tries again later when the server is away with an expired token', async () => {
+		serverAuth.mockRejectedValueOnce(new UnreachableError('https://abs/'));
+		await expect(runServerTask(task)).rejects.toBeInstanceOf(UnreachableError);
+	});
+
+	it('marks the server when it was signed out', async () => {
+		reportProgress.mockRejectedValueOnce(new SessionExpiredError());
+		await expect(runServerTask(task)).resolves.toBeUndefined();
+		expect(markExpired).toHaveBeenCalledWith('s1');
 	});
 });
 

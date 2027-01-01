@@ -21,11 +21,13 @@ const appFetch = vi.fn<(url: string, init: RequestInit) => Promise<Response>>();
 vi.mock('../net', () => ({ appFetch }));
 vi.mock('../platform', () => ({ isTauri: () => false }));
 
-const { checkServer, removeServer, saveServer, serverAuth } = await import('./servers');
+const { checkServer, removeServer, renewUnusedSessions, saveServer, serverAuth } =
+	await import('./servers');
 
-/** A JWT expiring `minutes` from now, signature unchecked. */
+/** A JWT of an hour, expiring `minutes` from now, signature unchecked. */
 function jwt(minutes: number, name = 'a'): string {
-	const payload = { userId: 'u1', name, exp: Math.floor(Date.now() / 1000 + minutes * 60) };
+	const exp = Math.floor(Date.now() / 1000 + minutes * 60);
+	const payload = { userId: 'u1', name, iat: exp - 3600, exp };
 	const b64 = btoa(JSON.stringify(payload))
 		.replace(/\+/g, '-')
 		.replace(/\//g, '_')
@@ -68,37 +70,59 @@ beforeEach(() => {
 });
 
 describe('removing a server', () => {
-	it('refreshes a token about to expire first, then ends the session with the new pair', async () => {
-		const fresh = jwt(60, 'b');
-		save(jwt(2), 'r1');
-		appFetch.mockImplementation(async (url) =>
-			url.endsWith('auth/refresh')
-				? reply({ user: { accessToken: fresh, refreshToken: 'r2' } })
-				: reply({})
-		);
+	it("doesn't wait for a server that's gone", async () => {
+		save('legacy-token');
+		appFetch.mockReturnValue(new Promise(() => {}));
+		await removeServer('s1');
+		expect(rows.has('s1')).toBe(false);
+	});
+
+	it('ends its session with the refresh token, even once the access token expired', async () => {
+		save(jwt(-10), 'r1');
+		appFetch.mockResolvedValue(reply({}));
 		await removeServer('s1');
 		// Gone at once: the sign-out runs in the background.
 		expect(rows.has('s1')).toBe(false);
 		await vi.waitFor(() => expect(sent('logout')).toBeDefined());
-		expect(sent('auth/refresh')?.['x-refresh-token']).toBe('r1');
-		expect(sent('logout')).toMatchObject({
-			Authorization: `Bearer ${fresh}`,
-			'x-refresh-token': 'r2'
-		});
+		expect(sent('logout')?.['x-refresh-token']).toBe('r1');
+		expect(appFetch).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe('opening the app', () => {
+	const day = 24 * 60;
+
+	it('renews a session nothing used for a day, so it never runs out', async () => {
+		const c = save(jwt(60 - day), 'r1');
+		c.server!.headers = JSON.stringify({ 'X-Proxy': 'p' });
+		const fresh = jwt(60, 'b');
+		appFetch.mockResolvedValue(reply({ user: { accessToken: fresh, refreshToken: 'r2' } }));
+		await renewUnusedSessions();
+		await vi.waitFor(() =>
+			expect(rows.get('s1')).toMatchObject({ token: fresh, refreshToken: 'r2' })
+		);
+		expect(sent('auth/refresh')).toMatchObject({ 'x-refresh-token': 'r1', 'X-Proxy': 'p' });
 	});
 
-	it('still signs out with what it has when that refresh fails', async () => {
-		const old = jwt(2);
+	it('leaves alone one used since, and a server without sessions', async () => {
+		save(jwt(61 - day), 'r1');
+		await renewUnusedSessions();
+		save('legacy-token');
+		await renewUnusedSessions();
+		await new Promise((r) => setTimeout(r));
+		expect(appFetch).not.toHaveBeenCalled();
+	});
+
+	it("says nothing of a server that's away, and keeps its session", async () => {
+		const old = jwt(60 - day);
 		save(old, 'r1');
-		appFetch.mockImplementation(async (url) =>
-			url.endsWith('auth/refresh') ? reply({}, 500) : reply({})
-		);
-		await removeServer('s1');
-		await vi.waitFor(() => expect(sent('logout')).toBeDefined());
-		expect(sent('logout')).toMatchObject({
-			Authorization: `Bearer ${old}`,
-			'x-refresh-token': 'r1'
-		});
+		appFetch.mockRejectedValue(new TypeError('Failed to fetch'));
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		await renewUnusedSessions();
+		await vi.waitFor(() => expect(warn).toHaveBeenCalled());
+		expect(rows.get('s1')).toMatchObject({ token: old, refreshToken: 'r1' });
+		expect(rows.get('s1')?.server?.expired).toBeFalsy();
+		warn.mockRestore();
 	});
 });
 
@@ -113,11 +137,17 @@ describe('saving a sign-in', () => {
 	});
 
 	it('keeps the session, and ends the legacy one it replaces', async () => {
-		save('legacy-token');
+		// Its server moved to 3.0.0, which refuses that token.
+		save('legacy-token').server!.expired = true;
 		appFetch.mockResolvedValue(reply({}));
 		const access = jwt(60);
 		const row = await saveServer(input({ token: access, refreshToken: 'r1' }));
-		expect(row).toMatchObject({ id: 's1', token: access, refreshToken: 'r1' });
+		expect(row).toMatchObject({
+			id: 's1',
+			token: access,
+			refreshToken: 'r1',
+			server: { expired: false }
+		});
 		await vi.waitFor(() => expect(sent('logout')).toBeDefined());
 		expect(sent('logout')?.Authorization).toBe('Bearer legacy-token');
 		expect(sent('logout')?.['x-refresh-token']).toBeUndefined();
@@ -130,6 +160,17 @@ describe('saving a sign-in', () => {
 });
 
 describe('auth for calls', () => {
+	it('has a current token, and another one after the server refuses it', async () => {
+		const [first, second] = [jwt(60, 'first'), jwt(60, 'second')];
+		const c = save(jwt(2), 'r1');
+		appFetch
+			.mockResolvedValueOnce(reply({ user: { accessToken: first, refreshToken: 'r2' } }))
+			.mockResolvedValueOnce(reply({ user: { accessToken: second, refreshToken: 'r3' } }));
+		const auth = await serverAuth(c);
+		expect(auth.token).toBe(first);
+		expect(await auth.renew?.(first)).toBe(second);
+	});
+
 	it('can renew only an Audiobookshelf connection that has a session', async () => {
 		expect((await serverAuth(save(jwt(60), 'r1'))).renew).toBeTypeOf('function');
 		expect((await serverAuth(save('legacy-token'))).renew).toBeUndefined();
@@ -141,7 +182,7 @@ describe('checking a server', () => {
 	it("a 403 is an error, and doesn't mark the sign-in expired", async () => {
 		const c = save('legacy-token');
 		appFetch.mockResolvedValue(reply({}, 403));
-		expect(await checkServer(c)).toEqual({ state: 'error', detail: 'HTTP 403' });
+		expect(await checkServer(c)).toMatchObject({ state: 'error' });
 		expect(rows.get('s1')?.server?.expired).toBeFalsy();
 	});
 
@@ -150,5 +191,14 @@ describe('checking a server', () => {
 		appFetch.mockResolvedValue(reply({}, 401));
 		expect(await checkServer(c)).toEqual({ state: 'expired' });
 		expect(rows.get('s1')?.server?.expired).toBe(true);
+	});
+
+	it("is unreachable, not expired, when an expired token can't be refreshed", async () => {
+		const c = save(jwt(-10), 'r1');
+		appFetch.mockRejectedValue(new TypeError('Failed to fetch'));
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		expect(await checkServer(c)).toMatchObject({ state: 'unreachable' });
+		expect(rows.get('s1')?.server?.expired).toBeFalsy();
+		warn.mockRestore();
 	});
 });

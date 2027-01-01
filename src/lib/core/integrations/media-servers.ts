@@ -79,10 +79,7 @@ export const PAGE_SIZE = 50;
 
 /** The token was refused on an authenticated call: sign in again. */
 export class SessionExpiredError extends Error {
-	constructor(
-		/** 401: signed out. 403: signed in, but this user can't open that item. */
-		readonly status = 401
-	) {
+	constructor() {
 		super('SESSION_EXPIRED');
 	}
 }
@@ -203,9 +200,8 @@ async function call(
 			res = await send(next);
 		}
 	}
-	// 403: this user can't open that item.
-	if (init.authed && (res.status === 401 || res.status === 403))
-		throw new SessionExpiredError(res.status);
+	// Not a 403: signed in, but this user can't open that item. Signing in again won't help.
+	if (init.authed && res.status === 401) throw new SessionExpiredError();
 	if (!res.ok) throw await httpError(res);
 	return res;
 }
@@ -250,8 +246,6 @@ export interface MediaServerClient {
 	streamFiles(auth: ServerAuth, id: string): Promise<StreamFile[] | null>;
 	/** A link the browser can play or download without headers. */
 	mediaUrl(auth: ServerAuth, id: string): string;
-	/** The book's cover with the current token (`book.coverUrl` has the one it was listed with). */
-	coverUrl(auth: ServerAuth, book: ServerBook): string | null;
 	/** The same file with the token in a header, for fetch(). */
 	downloadRequest(auth: ServerAuth, id: string): { url: string; headers: Record<string, string> };
 	/** One file of a multi-file item, playable without headers. */
@@ -461,11 +455,6 @@ export const jellyfin: MediaServerClient & {
 		return `${auth.url}Items/${id}/Download?api_key=${encodeURIComponent(auth.token ?? '')}`;
 	},
 
-	// Jellyfin's images need no token.
-	coverUrl(_auth, book) {
-		return book.coverUrl;
-	},
-
 	fileUrl(auth, path) {
 		return `${auth.url}${path}?api_key=${encodeURIComponent(auth.token ?? '')}`;
 	},
@@ -516,9 +505,6 @@ export const jellyfin: MediaServerClient & {
 
 const bearer = (token: string | null) => (token ? `Bearer ${token}` : null);
 
-const absCover = (auth: ServerAuth, id: string) =>
-	`${auth.url}api/items/${id}/cover?token=${encodeURIComponent(auth.token ?? '')}`;
-
 const present = (s: unknown): string | null => (typeof s === 'string' && s ? s : null);
 
 /**
@@ -535,11 +521,8 @@ export function absSignInTokens(user: {
 	return accessToken ? { accessToken, refreshToken: present(user.refreshToken) } : null;
 }
 
-/**
- * A refresh sits in front of playback's fall-through to the cloud copy and of
- * every call: an unreachable server must not hold them up.
- */
-export const ABS_REFRESH_TIMEOUT_MS = 5_000;
+/** A server whose disks were asleep may take a while, and it has replaced the refresh token by the time it answers. */
+const ABS_REFRESH_TIMEOUT_MS = 15_000;
 
 /**
  * `POST /auth/refresh` with the refresh token: a new pair (the refresh token
@@ -694,6 +677,7 @@ export const audiobookshelf: MediaServerClient = {
 				authed: true
 			})
 		);
+		const token = encodeURIComponent(auth.token ?? '');
 		return {
 			total: r.total ?? 0,
 			items: (r.results ?? []).map((i) => {
@@ -705,7 +689,9 @@ export const audiobookshelf: MediaServerClient = {
 						i.media?.metadata?.title || (fileName ? fileName.replace(/\.[^.]+$/, '') : '') || '',
 					author: i.media?.metadata?.authorName ?? null,
 					duration: i.media?.duration ?? 0,
-					coverUrl: i.media?.coverPath ? absCover(auth, i.id) : null,
+					// The token is for servers before 2.17.0, whose tokens never expire: later ones
+					// give covers to anyone, so a link kept past its hour still works.
+					coverUrl: i.media?.coverPath ? `${auth.url}api/items/${i.id}/cover?token=${token}` : null,
 					path: null,
 					fileName,
 					genres: (i.media?.metadata?.genres ?? []).join(', ')
@@ -747,10 +733,6 @@ export const audiobookshelf: MediaServerClient = {
 
 	mediaUrl(auth, id) {
 		return `${auth.url}api/items/${id}/download?token=${encodeURIComponent(auth.token ?? '')}`;
-	},
-
-	coverUrl(auth, book) {
-		return book.coverUrl ? absCover(auth, book.id) : null;
 	},
 
 	downloadRequest(auth, id) {

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ServerAuth } from './media-servers';
 
 const appFetch = vi.fn<(url: string, init: RequestInit) => Promise<Response>>();
 vi.mock('../net', () => ({ appFetch }));
@@ -70,17 +71,13 @@ describe('refreshing', () => {
 		expect(headers.Authorization).toBeUndefined();
 	});
 
-	it('gives up after a few seconds: an unreachable server must not hold up playback', async () => {
-		appFetch.mockResolvedValueOnce(reply({ user: { accessToken: 'a2' } }));
-		await absRefresh(base, 'r1');
-		expect(appFetch.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
-	});
-
 	it('a refused refresh token is a 401', async () => {
 		appFetch.mockResolvedValueOnce(reply({ error: 'Invalid refresh token' }, 401));
 		await expect(absRefresh(base, 'r1')).rejects.toMatchObject({ status: 401 });
 	});
 });
+
+const place = { currentTime: 1, percentCompleted: 1, isFinished: false, lastPlayDate: null };
 
 describe('a 401 on a signed-in call', () => {
 	const libraries = reply({ libraries: [{ id: 'l1', name: 'Books', mediaType: 'book' }] });
@@ -95,6 +92,17 @@ describe('a 401 on a signed-in call', () => {
 		expect(sent(1).headers.Authorization).toBe('Bearer new');
 		// Later calls with the same auth use it too.
 		expect(auth.token).toBe('new');
+	});
+
+	it.each([
+		['its files', (a: ServerAuth) => audiobookshelf.streamFiles(a, 'i1')],
+		['a page of books', (a: ServerAuth) => audiobookshelf.books(a, 'l1', 0)],
+		['an import', (a: ServerAuth) => audiobookshelf.importInfo(a, ['i1'])],
+		['the place', (a: ServerAuth) => audiobookshelf.reportProgress(a, 'i1', place)]
+	])('sends the new token for %s too', async (_, ask) => {
+		appFetch.mockResolvedValueOnce(reply({}, 401)).mockResolvedValueOnce(reply({}));
+		await ask({ ...base, token: 'old', renew: async () => 'new' });
+		expect(sent(1).headers.Authorization).toBe('Bearer new');
 	});
 
 	it('a second 401 means signing in again', async () => {
@@ -118,12 +126,12 @@ describe('a 401 on a signed-in call', () => {
 		await expect(audiobookshelf.libraries(auth)).rejects.toBe(down);
 	});
 
-	it('a 403 neither renews nor retries', async () => {
+	it("a 403 is this user not being allowed: it's not signed out, and nothing is renewed", async () => {
 		appFetch.mockResolvedValueOnce(reply({}, 403));
 		const renew = vi.fn(async () => 'new');
-		await expect(audiobookshelf.libraries({ ...base, token: 'old', renew })).rejects.toBeInstanceOf(
-			SessionExpiredError
-		);
+		const refused = audiobookshelf.libraries({ ...base, token: 'old', renew });
+		await expect(refused).rejects.toMatchObject({ status: 403 });
+		await expect(refused).rejects.not.toBeInstanceOf(SessionExpiredError);
 		expect(renew).not.toHaveBeenCalled();
 		expect(appFetch).toHaveBeenCalledTimes(1);
 	});

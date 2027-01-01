@@ -26,7 +26,6 @@
 	import { nowPlaying, nowPlayingClick } from '$lib/state/now-playing.svelte';
 	import { showIntegrations } from '$lib/state/integrations.svelte';
 	import { getConnection, type Connection } from '$lib/core/integrations/connections';
-	import type { LibraryItem } from '$lib/core/types';
 	import { MediaQuery } from 'svelte/reactivity';
 
 	const s = $derived(playerView.s);
@@ -44,33 +43,12 @@
 	let relinkInput = $state<HTMLInputElement>();
 	let relinking = $state(false);
 
-	// A connected server that refused its sign-in: sign in again right here.
-	const expiredId = $derived(
-		s.problem?.reason === 'server_expired' ? (s.problem.serverId ?? null) : null
-	);
-	let expiredServer = $state<Connection | null>(null);
-	$effect(() => {
-		const id = expiredId;
-		expiredServer = null;
-		if (!id) return;
-		let live = true;
-		void getConnection(id).then((c) => {
-			if (live) expiredServer = c ?? null;
-		});
-		return () => {
-			live = false;
-		};
-	});
+	// Signing in again to the server a problem names. The problem stays under the
+	// sheet: cancelling goes back to it.
 	let reauthOpen = $state(false);
 	let reauthServer = $state<Connection | null>(null);
-	let reauthItem: LibraryItem | null = null;
-
-	// Over the problem, which stays: cancelling goes back to it.
-	function signInAgain(c: Connection) {
-		reauthServer = c;
-		reauthItem = s.problem?.item ?? null;
-		// The play comes after the password: let it start then.
-		player.allowPlayLater();
+	async function signInAgain(id: string) {
+		reauthServer = (await getConnection(id)) ?? null;
 		reauthOpen = true;
 	}
 
@@ -85,9 +63,7 @@
 			case 'server_missing':
 				return m.player_problem_server_missing({ server: providerLabel(p.detail) });
 			case 'server_expired':
-				return m.player_problem_server_expired({
-					server: expiredServer?.name ?? providerLabel(p.detail)
-				});
+				return m.player_problem_server_expired({ server: p.detail ?? '' });
 			case 'refused':
 				return m.player_problem_refused({ status: p.detail ?? '?' });
 			case 'unreachable':
@@ -111,7 +87,7 @@
 			player.clearProblem();
 			// Inside a bound book, play the book; otherwise the file is the book.
 			const target = problem.item.uuid === updated.uuid ? updated : problem.item;
-			await player.load(target, { autoplay: true });
+			await player.load(target, { autoplay: true, siblings: problem.siblings });
 		} catch (err) {
 			toast.show(
 				err instanceof Error && err.message === 'NOT_AUDIO'
@@ -359,13 +335,11 @@
 			<button type="button" class="btn" onclick={() => void player.dismissProblem()}
 				>{m.common_dismiss()}</button
 			>
-			{#if s.problem.reason === 'server_expired'}
-				{#if expiredServer}
-					{@const c = expiredServer}
-					<button type="button" class="btn primary" onclick={() => signInAgain(c)}
-						>{m.server_sign_in()}</button
-					>
-				{/if}
+			{#if s.problem.serverId}
+				{@const id = s.problem.serverId}
+				<button type="button" class="btn primary" onclick={() => void signInAgain(id)}
+					>{m.server_sign_in()}</button
+				>
 			{:else if s.problem.reason === 'server_missing'}
 				<a
 					class="btn primary"
@@ -402,9 +376,9 @@
 		bind:open={reauthOpen}
 		reauth={reauthServer}
 		onsaved={() => {
-			const item = reauthItem;
-			reauthItem = null;
-			if (item) void player.retryAfterSignIn(item);
+			const problem = s.problem;
+			player.clearProblem();
+			if (problem) void player.load(problem.item, { autoplay: true, siblings: problem.siblings });
 		}}
 	/>
 {/if}

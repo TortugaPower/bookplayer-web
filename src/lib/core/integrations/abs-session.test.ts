@@ -17,16 +17,14 @@ const appFetch = vi.fn<(url: string, init: RequestInit) => Promise<Response>>();
 vi.mock('../net', () => ({ appFetch }));
 vi.mock('../platform', () => ({ isTauri: () => false }));
 
-const { absAccessToken, absTokenAfterRejecting, tokenExpiry } = await import('./abs-session');
+const { absAccessToken, absTokenAfterRejecting, tokenTimes } = await import('./abs-session');
+const { onConnectionsChange } = await import('./connections');
+const { UnreachableError } = await import('./media-servers');
 
-/** A JWT expiring `minutes` from now, signature unchecked. */
+/** A JWT of an hour, expiring `minutes` from now, signature unchecked. */
 function jwt(minutes: number, name = 'a'): string {
-	const payload = {
-		userId: 'u1',
-		type: 'access',
-		name,
-		exp: Math.floor(Date.now() / 1000 + minutes * 60)
-	};
+	const exp = Math.floor(Date.now() / 1000 + minutes * 60);
+	const payload = { userId: 'u1', type: 'access', name, iat: exp - 3600, exp };
 	const b64 = btoa(JSON.stringify(payload))
 		.replace(/\+/g, '-')
 		.replace(/\//g, '_')
@@ -58,24 +56,31 @@ function save(token: string, refreshToken: string | null = 'r1'): Connection {
 	return c;
 }
 
-// Only the clock: each test starts past the minute a refresh holds off another.
-vi.useFakeTimers({ toFake: ['Date'] });
+vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+vi.spyOn(console, 'warn').mockImplementation(() => {});
 
 beforeEach(() => {
 	rows.clear();
 	appFetch.mockReset();
-	vi.setSystemTime(Date.now() + 2 * 60_000);
 });
 
-describe('reading when a token expires', () => {
-	it('reads exp from the payload', () => {
-		const exp = tokenExpiry(jwt(60))!;
-		expect(Math.abs(exp - (Date.now() + 3_600_000))).toBeLessThan(2000);
+describe('reading the times of a token', () => {
+	it('reads when it was issued and when it expires', () => {
+		const { issued, expires } = tokenTimes(jwt(60))!;
+		expect(Math.abs(expires - (Date.now() + 3_600_000))).toBeLessThan(2000);
+		expect(expires - issued).toBe(3_600_000);
+	});
+
+	it("reads a token with the characters of base64url, from a name like Chloé's", () => {
+		const utf8 = String.fromCharCode(...new TextEncoder().encode('{"us":"Chloé","exp":2}'));
+		const payload = btoa(utf8).replace(/\+/g, '-').replace(/\//g, '_');
+		expect(payload).toMatch(/[-_]/);
+		expect(tokenTimes(`h.${payload}.s`)).toEqual({ issued: 0, expires: 2000 });
 	});
 
 	it('a token that is not a JWT never expires', () => {
-		expect(tokenExpiry('legacy-token')).toBeNull();
-		expect(tokenExpiry('a.not-base64-json.c')).toBeNull();
+		expect(tokenTimes('legacy-token')).toBeNull();
+		expect(tokenTimes('a.not-base64-json.c')).toBeNull();
 	});
 });
 
@@ -110,36 +115,6 @@ describe('the token for a call', () => {
 		expect(rows.get('s1')?.refreshToken).toBe('r1');
 	});
 
-	it("doesn't refresh again within a minute, even a new token that looks about to expire", async () => {
-		// A clock running ahead, or a server handing out tokens of a few minutes.
-		const short = jwt(2, 'short');
-		appFetch.mockResolvedValue(reply({ user: { accessToken: short, refreshToken: 'r2' } }));
-		expect(await absAccessToken(save(jwt(1)), headers)).toBe(short);
-		expect(await absAccessToken(rows.get('s1')!, headers)).toBe(short);
-		expect(appFetch).toHaveBeenCalledTimes(1);
-	});
-
-	it('within that minute, hands out the stored token, not the stale one a caller kept', async () => {
-		const stale = save(jwt(1));
-		const fresh = jwt(60, 'fresh');
-		appFetch.mockResolvedValue(reply({ user: { accessToken: fresh, refreshToken: 'r2' } }));
-		// A download batch keeps its copy of the connection for every file.
-		expect(await absAccessToken(stale, headers)).toBe(fresh);
-		expect(await absAccessToken(stale, headers)).toBe(fresh);
-		expect(appFetch).toHaveBeenCalledTimes(1);
-	});
-
-	it("doesn't wait on an unreachable server again for a while", async () => {
-		const old = jwt(1);
-		const c = save(old);
-		appFetch.mockRejectedValue(new TypeError('Failed to fetch'));
-		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-		expect(await absAccessToken(c, headers)).toBe(old);
-		expect(await absAccessToken(c, headers)).toBe(old);
-		expect(appFetch).toHaveBeenCalledTimes(1);
-		warn.mockRestore();
-	});
-
 	it("uses the token a renewal saved, not the caller's older copy", async () => {
 		const copy = save(jwt(30, 'refused'));
 		// A 401 elsewhere renewed it since.
@@ -160,38 +135,72 @@ describe('the token for a call', () => {
 		expect(appFetch).toHaveBeenCalledTimes(1);
 	});
 
-	it('uses what another tab already refreshed', async () => {
-		const stale = save(jwt(2));
+	it("waits for another tab's refresh, and uses its token", async () => {
+		const stale = save(jwt(-10));
 		const fresh = jwt(60, 'fresh');
+		let done!: () => void;
+		const otherTab = navigator.locks.request(
+			'abs-refresh:s1',
+			() => new Promise<void>((resolve) => (done = resolve))
+		);
+		await vi.waitFor(() => expect(done).toBeDefined());
+		const token = absAccessToken(stale, headers);
+		await new Promise((r) => setImmediate(r));
 		save(fresh, 'r2');
-		expect(await absAccessToken(stale, headers)).toBe(fresh);
+		done();
+		await otherTab;
+		expect(await token).toBe(fresh);
+		// Sent twice, the refresh token would end the session on a server before 2.35.0.
 		expect(appFetch).not.toHaveBeenCalled();
 	});
 
 	it('a refused refresh ends the session and shows the server as expired', async () => {
-		const old = jwt(1);
 		appFetch.mockResolvedValueOnce(reply({ error: 'Invalid refresh token' }, 401));
-		expect(await absAccessToken(save(old), headers)).toBe(old);
+		const changed = vi.fn();
+		const off = onConnectionsChange(changed);
+		expect(await absAccessToken(save(jwt(1)), headers)).toBeNull();
+		off();
+		// The pages on screen show it.
+		expect(changed).toHaveBeenCalled();
 		expect(rows.get('s1')?.refreshToken).toBeNull();
 		expect(rows.get('s1')?.server?.expired).toBe(true);
 	});
 
-	it('a network error keeps the session and the token', async () => {
+	it("goes on with one that's still good when it couldn't be refreshed ahead of time", async () => {
 		const old = jwt(1);
 		appFetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));
-		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		expect(await absAccessToken(save(old), headers)).toBe(old);
 		expect(rows.get('s1')).toMatchObject({ token: old, refreshToken: 'r1' });
-		expect(rows.get('s1')?.server?.expired).toBeUndefined();
-		warn.mockRestore();
 	});
 
-	it('a 5xx keeps the session', async () => {
-		appFetch.mockResolvedValueOnce(reply({}, 502));
-		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-		await absAccessToken(save(jwt(1)), headers);
-		expect(rows.get('s1')?.refreshToken).toBe('r1');
-		warn.mockRestore();
+	it.each([
+		['away', () => Promise.reject(new TypeError('Failed to fetch'))],
+		['failing', async () => reply({}, 502)],
+		['behind a proxy that refuses', async () => reply({}, 403)]
+	])('fails for an expired one when the server is %s, and keeps the session', async (_, answer) => {
+		const old = jwt(-10);
+		appFetch.mockImplementationOnce(answer);
+		await expect(absAccessToken(save(old), headers)).rejects.toThrow();
+		expect(rows.get('s1')).toMatchObject({ token: old, refreshToken: 'r1' });
+		expect(rows.get('s1')?.server?.expired).toBeUndefined();
+	});
+
+	it('waits for a slow server as long as the caller can, and saves its answer all the same', async () => {
+		const c = save(jwt(-10));
+		const fresh = jwt(60, 'fresh');
+		let answer!: (r: Response) => void;
+		appFetch.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+		const first = absAccessToken(c, headers, 5_000);
+		first.catch(() => {});
+		await vi.advanceTimersByTimeAsync(4_900);
+		const second = absAccessToken(c, headers);
+		await vi.advanceTimersByTimeAsync(200);
+		await expect(first).rejects.toBeInstanceOf(UnreachableError);
+		// By the time it answers it has replaced the refresh token: losing that is being signed out.
+		answer(reply({ user: { accessToken: fresh, refreshToken: 'r2' } }));
+		expect(await second).toBe(fresh);
+		expect(rows.get('s1')).toMatchObject({ token: fresh, refreshToken: 'r2' });
+		expect(appFetch).toHaveBeenCalledTimes(1);
 	});
 });
 
@@ -199,26 +208,23 @@ describe('after a 401', () => {
 	it('refreshes even a token that looks good: the server refused it', async () => {
 		const rejected = jwt(30);
 		const fresh = jwt(60, 'fresh');
-		save(rejected);
+		const c = save(rejected);
 		appFetch.mockResolvedValueOnce(reply({ user: { accessToken: fresh, refreshToken: 'r2' } }));
-		expect(await absTokenAfterRejecting('s1', rejected, headers)).toBe(fresh);
+		expect(await absTokenAfterRejecting(c, rejected, headers)).toBe(fresh);
 	});
 
 	it("throws when it couldn't refresh now: the session may be fine", async () => {
-		save(jwt(1));
+		const c = save(jwt(1));
 		appFetch.mockResolvedValueOnce(reply({}, 502));
-		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-		await expect(absTokenAfterRejecting('s1', jwt(1), headers)).rejects.toMatchObject({
+		await expect(absTokenAfterRejecting(c, jwt(1), headers)).rejects.toMatchObject({
 			status: 502
 		});
 		expect(rows.get('s1')?.refreshToken).toBe('r1');
 		expect(rows.get('s1')?.server?.expired).toBeUndefined();
-		warn.mockRestore();
 	});
 
 	it('nothing to retry with without a session', async () => {
-		save('legacy', null);
-		expect(await absTokenAfterRejecting('s1', 'legacy', headers)).toBeNull();
+		expect(await absTokenAfterRejecting(save('legacy', null), 'legacy', headers)).toBeNull();
 		expect(appFetch).not.toHaveBeenCalled();
 	});
 });

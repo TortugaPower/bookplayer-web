@@ -25,6 +25,7 @@
 	import { mergeFromWire } from '$lib/core/library/repository';
 	import { getFiles } from '$lib/core/storage/files';
 	import { clearStaleDownloads } from '$lib/core/integrations/media-sync';
+	import { renewUnusedSessions } from '$lib/core/integrations/servers';
 	import { getLocale, setLocale } from '$lib/paraglide/runtime';
 	import { applyPalette, usableTheme } from '$lib/core/themes';
 	import { m } from '$lib/paraglide/messages';
@@ -83,6 +84,7 @@
 			// What other devices changed since the last visit: the root, preferences,
 			// and the weekly missing-items pass when it's due.
 			void refreshOnReturn();
+			void renewUnusedSessions();
 			void repo.purgeAutomaticMarkers();
 			void getFiles().then((f) => f.requestPersistence());
 			void clearStaleDownloads();
@@ -136,8 +138,9 @@
 			});
 		});
 		const onVisible = () => {
-			if (document.visibilityState === 'visible')
-				void refreshOnReturn(library.folder?.relativePath ?? null);
+			if (document.visibilityState !== 'visible') return;
+			void refreshOnReturn(library.folder?.relativePath ?? null);
+			void renewUnusedSessions();
 		};
 		document.addEventListener('visibilitychange', onVisible);
 		return () => {

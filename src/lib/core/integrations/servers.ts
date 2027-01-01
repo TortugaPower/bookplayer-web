@@ -15,7 +15,7 @@ import { uuid } from '../id';
 import { openSecret, sealSecret } from '../auth/session';
 import type { ExternalResource } from '../types';
 import { canonicalServerKey } from './address';
-import { aboutToExpire, absAccessToken, absTokenAfterRejecting } from './abs-session';
+import { absAccessToken, absTokenAfterRejecting, refreshOnce, tokenTimes } from './abs-session';
 import {
 	connectionToken,
 	listConnections,
@@ -26,7 +26,6 @@ import {
 import {
 	SessionExpiredError,
 	UnreachableError,
-	absRefresh,
 	clientFor,
 	type ServerAuth,
 	type ServerKind,
@@ -61,44 +60,55 @@ export async function serverHeaders(c: Connection): Promise<Record<string, strin
 /**
  * URL, token and headers for calls to this server, asked for right before
  * they're made: an Audiobookshelf token is refreshed first when about to
- * expire, and again after a 401. Null token when it can't be read back.
+ * expire, and again after a 401. Null token when it can't be read back or its
+ * session ended. Throws when an expired one can't be refreshed now, or not
+ * `within` that many ms: playback has the cloud copy to go to.
  */
-export async function serverAuth(c: Connection): Promise<ServerAuth> {
+export async function serverAuth(c: Connection, within?: number): Promise<ServerAuth> {
 	const headers = await serverHeaders(c);
 	if (c.kind !== 'audiobookshelf' || !c.refreshToken)
 		return { url: c.server?.url ?? '', token: await connectionToken(c), headers };
 	return {
 		url: c.server?.url ?? '',
-		token: await absAccessToken(c, headers),
+		token: await absAccessToken(c, headers, within),
 		headers,
-		renew: (rejected) => absTokenAfterRejecting(c.id, rejected, headers)
+		renew: (rejected) => absTokenAfterRejecting(c, rejected, headers, within)
 	};
+}
+
+const RENEWAL_INTERVAL_MS = 24 * 60 * 60_000;
+
+/**
+ * Refreshes the Audiobookshelf sessions nothing has refreshed for a day, each
+ * time the app is opened, as the phones do: a server that's saved but not
+ * listened to would otherwise ask for the password once its refresh token
+ * expired. Nobody waits for it: a server that's away is tried again next time.
+ */
+export async function renewUnusedSessions(): Promise<void> {
+	for (const c of await listServers('audiobookshelf')) {
+		const token = c.refreshToken ? await openSecret(c.token) : null;
+		const issued = token ? tokenTimes(token)?.issued : undefined;
+		if (!token || issued === undefined || Date.now() - issued < RENEWAL_INTERVAL_MS) continue;
+		void refreshOnce(c.id, token, await serverHeaders(c)).catch(() => undefined);
+	}
 }
 
 /**
  * Sign out of a server whose row is already removed or replaced, from its
  * tokens as they were: in the background, so a server that's gone or offline
- * never holds up the change here. An Audiobookshelf token about to expire is
- * refreshed first, for a logout it accepts; its refresh token ends the session.
+ * never holds up the change here. An Audiobookshelf session is ended by its
+ * refresh token, whatever the access token's age.
  */
 function endServerSession(c: Connection): void {
 	if (!isServerKind(c.kind)) return;
 	const kind = c.kind;
 	void (async () => {
-		const url = c.server?.url ?? '';
-		const headers = await serverHeaders(c);
-		let token = await connectionToken(c);
-		let refreshToken = c.refreshToken ? await openSecret(c.refreshToken) : null;
-		if (refreshToken && token && aboutToExpire(token)) {
-			try {
-				const next = await absRefresh({ url, headers }, refreshToken);
-				token = next.accessToken;
-				refreshToken = next.refreshToken ?? refreshToken;
-			} catch {
-				/* sign out with what there is */
-			}
-		}
-		await clientFor(kind).logout({ url, token, headers, refreshToken });
+		await clientFor(kind).logout({
+			url: c.server?.url ?? '',
+			token: await connectionToken(c),
+			headers: await serverHeaders(c),
+			refreshToken: c.refreshToken ? await openSecret(c.refreshToken) : null
+		});
 	})().catch(() => undefined);
 }
 
@@ -211,19 +221,13 @@ export type ServerHealth =
  */
 export async function checkServer(c: Connection): Promise<ServerHealth> {
 	if (!isServerKind(c.kind) || !c.server) return { state: 'error', detail: 'Not a media server' };
-	const auth = await serverAuth(c);
-	if (!auth.token) {
-		await markExpired(c.id);
-		return { state: 'expired' };
-	}
 	try {
+		const auth = await serverAuth(c);
+		if (!auth.token) throw new SessionExpiredError();
 		await clientFor(c.kind).libraries(auth);
 		if (c.server.expired) await updateServer(c.id, { server: { expired: false } });
 		return { state: 'online' };
 	} catch (err) {
-		// A 403 is this user's permissions: signing in again won't help.
-		if (err instanceof SessionExpiredError && err.status === 403)
-			return { state: 'error', detail: 'HTTP 403' };
 		if (err instanceof SessionExpiredError) {
 			await markExpired(c.id);
 			return { state: 'expired' };

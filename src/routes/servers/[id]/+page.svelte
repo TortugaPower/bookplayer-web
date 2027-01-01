@@ -28,7 +28,6 @@
 		SessionExpiredError,
 		UnreachableError,
 		clientFor,
-		type ServerAuth,
 		type ServerBook,
 		type ServerLibrary
 	} from '$lib/core/integrations/media-servers';
@@ -109,14 +108,8 @@
 		});
 	});
 
-	// A 403 is this user's permissions, not the sign-in: an ordinary error.
-	const isSignedOut = (err: unknown) => err instanceof SessionExpiredError && err.status !== 403;
-
 	function fail(err: unknown) {
-		if (err instanceof SessionExpiredError && err.status === 403) {
-			problem = 'error';
-			errorText = 'HTTP 403';
-		} else if (isSignedOut(err)) {
+		if (err instanceof SessionExpiredError) {
 			problem = 'expired';
 			if (server) void markExpired(server.id);
 		} else if (err instanceof UnreachableError) problem = 'unreachable';
@@ -157,10 +150,12 @@
 			if (c.server?.expired) await updateServer(c.id, { server: { expired: false } });
 			await loadMore();
 		} catch (err) {
+			// Another server was picked meanwhile: this isn't its problem.
+			if (serverId !== id) return;
 			fail(err);
 			// Signed out (a server updated to Audiobookshelf 3.0.0, a session ended):
 			// straight to the password. Cancelling leaves the notice and its button.
-			if (isSignedOut(err) && serverId === id) signInAgain();
+			if (err instanceof SessionExpiredError) signInAgain();
 		} finally {
 			loading = false;
 		}
@@ -175,37 +170,6 @@
 		await updateServer(server.id, { server: { selectedLibraryId: next } });
 		await loadMore();
 	}
-
-	/**
-	 * Covers carry the token in their link, and an Audiobookshelf token lasts an
-	 * hour: checked every minute (refreshed when about to expire), so a cover
-	 * scrolled into view later still loads, and as soon as the connection
-	 * changes (signed in again).
-	 */
-	let coverAuth = $state<ServerAuth | null>(null);
-	$effect(() => {
-		const current = id;
-		let live = true;
-		const renew = async () => {
-			const c = await getConnection(current);
-			if (!c || !isServerKind(c.kind)) return;
-			const next = await serverAuth(c);
-			// Not a late answer for the server this page showed before.
-			if (live && next.token !== coverAuth?.token) coverAuth = next;
-		};
-		void renew();
-		const timer = setInterval(() => void renew(), 60_000);
-		const off = onConnectionsChange(() => void renew());
-		return () => {
-			live = false;
-			off();
-			clearInterval(timer);
-		};
-	});
-	const coverOf = (b: ServerBook) =>
-		server && coverAuth && isServerKind(server.kind)
-			? clientFor(server.kind).coverUrl(coverAuth, b)
-			: b.coverUrl;
 
 	const done = $derived(books.length > 0 && books.length >= total);
 
@@ -276,7 +240,7 @@
 			percentCompleted: 0,
 			relativePath: b.fileName ?? b.title,
 			remoteURL: null,
-			artworkURL: coverOf(b),
+			artworkURL: b.coverUrl,
 			originalFileName: b.fileName,
 			orderRank: 0,
 			isFinished: false,
@@ -613,7 +577,7 @@
 
 <ServerBookSheet
 	bind:open={showDetail}
-	book={detail && { ...detail, coverUrl: coverOf(detail) }}
+	book={detail}
 	{server}
 	inLibrary={detail ? inLibrary(detail) : false}
 	busy={!!working}
