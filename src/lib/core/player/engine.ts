@@ -165,6 +165,8 @@ export class PlayerEngine {
 	private pausedSinceHandover = false;
 	private siblings: LibraryItem[] = [];
 	private seekingTo: number | null = null;
+	/** Counts the places asked for: a load that ends after a jump doesn't put its own back. */
+	private moves = 0;
 
 	constructor() {
 		// Edits made elsewhere (title, author, artwork, files) must show up in the
@@ -235,16 +237,13 @@ export class PlayerEngine {
 		a.preservesPitch = true;
 		a.addEventListener('timeupdate', () => this.onTimeUpdate());
 		a.addEventListener('ended', () => void this.onEnded());
-		// While a pressed book is still loading to play, the muted early start (see
-		// loadFileAt) fires these too: they leave `loading` to the load, which ends it
-		// when the book is ready. Otherwise the wave dropped out mid-load and came back.
-		const settled = () => (this.state.pendingPlay ? {} : { loading: false });
-		a.addEventListener('play', () => this.emit({ playing: true, ...settled() }));
+		a.addEventListener('play', () => this.emit({ playing: true }));
 		a.addEventListener('pause', () => this.onElementPause());
 		a.addEventListener('waiting', () => this.emit({ loading: true }));
 		a.addEventListener('playing', () => {
 			this.playedThisLoad = true;
-			this.emit(settled());
+			// WebKit says so before it has the data: then its moving ends it (onTimeUpdate).
+			if (hasDataHere(a)) this.emit({ loading: false });
 		});
 		a.addEventListener('error', () => void this.onMediaError());
 		a.addEventListener('durationchange', () => void this.healDuration());
@@ -600,8 +599,8 @@ export class PlayerEngine {
 		const t = this.state.timeline!;
 		const idx = fileIndexAt(t, position);
 		const file = t.files[idx];
+		const move = ++this.moves;
 		const a = this.ensureAudio();
-		let early: Promise<void> | null = null;
 		let src: string | null = null;
 		if (idx !== this.fileIndex || this.linkRunsOut) {
 			const loaded = idx === this.fileIndex ? this.remoteSource : null;
@@ -616,15 +615,9 @@ export class PlayerEngine {
 		if (src) {
 			this.fileIndex = idx;
 			a.src = src;
+			// WebKit lets it play later on if this comes within 5 seconds of the click. So no
+			// muted start while it finds its place: WebKit ends an MP3 that starts silent.
 			a.load();
-			// Start playing now, while the click that asked for it still counts:
-			// browsers (WebKit most strictly) refuse play() once that moment has
-			// passed, and loading and seeking a fresh file can take seconds. Muted
-			// until the seek below lands on the saved position.
-			if (autoplay && this.state.pendingPlay) {
-				a.muted = true;
-				early = a.play().catch(() => undefined);
-			}
 		}
 		a.playbackRate = this.state.speed;
 		this.applyVolume();
@@ -632,31 +625,19 @@ export class PlayerEngine {
 		this.emit({ isVideo: video });
 		if (video) void ensureVideoArtwork(file.item);
 		const local = clamp(position - file.start, 0, Math.max(0, file.duration));
-		try {
-			await this.seekElement(local);
-			await early;
-		} finally {
-			a.muted = false;
-		}
+		await this.seekElement(local, autoplay);
 		// Refused while it loaded: go on once it has a new link, if it gets one.
 		if (this.reconnecting && !(await this.reconnecting)) return;
 		if (token !== this.loadToken) return;
-		// Paused while it loaded: it stays loaded, and paused, and the early start
-		// (muted until now) stops. `playing` first, so the pause isn't taken as the
-		// browser's and saved as a play. Played pressed again meanwhile: it starts.
+		// Paused while it loaded: it stays loaded, and paused.
 		const go = this.state.pendingPlay;
-		if (!go && early) {
-			this.emit({ playing: false });
-			a.pause();
-		}
-		// Starting now: still loading until it plays (startLoaded ends it), so the wave
-		// doesn't drop out between the load and the start.
+		// Starting now: it counts as playing, and as loading until it sounds, so neither the
+		// Pause button nor the wave drops out between the load and the start.
 		const startsNow = go && autoplay;
 		this.emit({
-			...(startsNow || keepLoading ? {} : { loading: false }),
+			...(startsNow ? { playing: true } : keepLoading ? {} : { loading: false }),
 			pendingPlay: false,
-			position,
-			chapterIndex: chapterIndexAt(t, position)
+			...(move === this.moves ? { position, chapterIndex: chapterIndexAt(t, position) } : {})
 		});
 		this.updateMediaSessionMetadata();
 		// A load that plays has asked the server already (`load`): start without
@@ -665,7 +646,12 @@ export class PlayerEngine {
 		if (go) await (startsNow ? this.startLoaded() : this.play());
 	}
 
-	private seekElement(local: number): Promise<void> {
+	/**
+	 * Move the element to `local`. While its file still loads, wait until it is there, but
+	 * go on after 3 seconds: nothing tells of a move that can't be made. A book pressed to
+	 * play (`toPlay`) first gets all the time it needs to load.
+	 */
+	private seekElement(local: number, toPlay = false): Promise<void> {
 		const a = this.audio!;
 		return new Promise((resolve) => {
 			const done = () => {
@@ -677,7 +663,11 @@ export class PlayerEngine {
 			const clampToFile = (t: number) =>
 				Number.isFinite(a.duration) && t >= a.duration - 0.5 ? Math.max(0, a.duration - 1) : t;
 			const onMeta = () => {
-				a.currentTime = clampToFile(local);
+				// On its way there already (see below), unless that is past its real end.
+				const to = clampToFile(local);
+				if (Math.abs(a.currentTime - to) > 0.25) a.currentTime = to;
+				else if (!a.seeking) return done();
+				if (toPlay) setTimeout(resolve, 3000);
 			};
 			if (a.readyState >= 1) {
 				a.currentTime = clampToFile(local);
@@ -687,16 +677,20 @@ export class PlayerEngine {
 				a.addEventListener('loadedmetadata', onMeta, { once: true });
 				a.addEventListener('seeked', done, { once: true });
 				a.addEventListener('error', done, { once: true });
-				setTimeout(resolve, 3000);
+				if (!toPlay) setTimeout(resolve, 3000);
+				// Where it starts once it has loaded. WebKit can hang close to the end of an M4B
+				// that is only moved there then.
+				a.currentTime = local;
 			}
 		});
 	}
 
 	/**
 	 * play(), retried once when it was only interrupted (AbortError: a load or
-	 * a move of the element cut in) as soon as the element can play.
+	 * a move of the element cut in) as soon as the element can play. A pause, or
+	 * another book pressed, interrupts it too: that stands.
 	 */
-	private async startElement(a: HTMLMediaElement): Promise<void> {
+	private async startElement(a: HTMLMediaElement, calledOff: () => boolean): Promise<void> {
 		try {
 			await a.play();
 		} catch (err) {
@@ -706,6 +700,7 @@ export class PlayerEngine {
 					a.addEventListener('canplay', () => resolve(), { once: true });
 					setTimeout(resolve, 5000);
 				});
+			if (calledOff()) throw err;
 			await a.play();
 		}
 	}
@@ -744,13 +739,16 @@ export class PlayerEngine {
 	/** Start the loaded file. */
 	private async startLoaded(): Promise<void> {
 		if (!this.state.item || !this.audio) return;
+		const token = this.loadToken;
+		const ticket = this.playTicket;
+		const calledOff = () => ticket !== this.playTicket || token !== this.loadToken;
 		if (await (await getFiles()).storageCritical()) {
 			this.emit({ storageFull: true, playing: false, loading: false });
 			return;
 		}
-		// Loading until it plays, through the seeks below too (they keep it on), so
-		// the wave doesn't drop out and come back.
-		this.emit({ loading: true, storageFull: false });
+		// Playing from here on, and loading until it sounds, through the seeks below too
+		// (they keep it on): the button says Pause, and the wave doesn't come and go.
+		this.emit({ playing: true, loading: true, storageFull: false });
 		try {
 			if (this.state.item.isFinished && isFinishedAt(this.state.position, this.state.duration)) {
 				await this.seek(0, true);
@@ -769,17 +767,22 @@ export class PlayerEngine {
 			this.emit({ playing: false, loading: false, error: 'playback' });
 			return;
 		}
+		if (calledOff()) return;
 		this.pausedAt = null;
 		try {
 			if (this.ctx?.state === 'suspended') await this.ctx.resume();
-			await this.startElement(this.audio);
-			this.emit({ playing: true, loading: false, error: null });
+			await this.startElement(this.audio, calledOff);
+			this.emit({ playing: true, error: null });
 			this.startTicks();
 			await this.saveProgress();
 		} catch (err) {
+			// A pause or another book pressed meanwhile has the last word.
+			if (calledOff()) return;
 			console.warn('play() rejected', err);
-			// The browser wants a fresh click: stay paused, no error. Pressing play works.
-			if (err instanceof DOMException && err.name === 'NotAllowedError') {
+			// Interrupted again, or the browser wants a fresh click: it stays paused, with no
+			// error. Pressing play works. A file that broke is for onMediaError to explain.
+			const name = err instanceof DOMException ? err.name : '';
+			if (name === 'AbortError' || name === 'NotAllowedError' || this.audio.error) {
 				this.emit({ playing: false, loading: false });
 				return;
 			}
@@ -797,11 +800,12 @@ export class PlayerEngine {
 		const wasPlaying = this.state.playing;
 		this.audio.pause();
 		this.pausedAt = Date.now();
-		this.emit({ playing: false });
+		// One that had started isn't waiting for its sound any more.
+		this.emit({ playing: false, ...(wasPlaying ? { loading: false } : {}) });
 		this.stopTicks();
 		// Saved only if it played: pausing a book that sat here (the desktop app
 		// does before installing an update) mustn't stamp it as played now.
-		if (wasPlaying) await this.saveProgress(true);
+		if (wasPlaying && this.playedThisLoad) await this.saveProgress(true);
 	}
 
 	async toggle(): Promise<void> {
@@ -811,7 +815,7 @@ export class PlayerEngine {
 	}
 
 	/** Seek to a whole-book time. Crosses files inside a bound book. */
-	/** `keepLoading`: part of a start (`startLoaded`), which ends the loading itself. */
+	/** `keepLoading`: part of a start (`startLoaded`), which is loading until it sounds. */
 	async seek(position: number, keepLoading = false): Promise<void> {
 		const t = this.state.timeline;
 		if (!t || !this.audio) return;
@@ -830,10 +834,11 @@ export class PlayerEngine {
 		} finally {
 			this.seekingTo = null;
 		}
-		if (wasPlaying) {
-			await this.audio.play().catch(() => undefined);
-			this.emit({ playing: true });
-		}
+		// Another book was pressed meanwhile: the player is that one's.
+		if (token !== this.loadToken) return;
+		// Not after a pause pressed meanwhile. One pressed from here on stands too: the
+		// element says itself when it plays.
+		if (wasPlaying && this.pausedAt === null) await this.audio.play().catch(() => undefined);
 		this.checkChapterSleep();
 		// Saved and queued at once, as Android does, so closing the tab right after
 		// a seek doesn't lose it. A run of skips still costs few requests: queued
@@ -1041,7 +1046,7 @@ export class PlayerEngine {
 		reason: ProblemReason,
 		item: LibraryItem | null,
 		file: LibraryItem | null,
-		// A pressed book too: by now Chrome has paused one that can't load.
+		// A pressed book too: one that can't load never got to play.
 		autoplay = this.wantsPlay,
 		snapshot?: ReturnType<PlayerEngine['snapshot']>,
 		detail?: string
@@ -1150,7 +1155,8 @@ export class PlayerEngine {
 	private applyVolume(): void {
 		if (!this.audio) return;
 		const boost = getSettings().volume_boost;
-		this.audio.volume = this.state.volume;
+		// Never quite silent: WebKit ends an MP3 that starts at 0.
+		this.audio.volume = Math.max(this.state.volume, 0.0001);
 		if (boost) {
 			try {
 				if (!this.ctx) {
@@ -1175,12 +1181,14 @@ export class PlayerEngine {
 	private onTimeUpdate(): void {
 		if (!this.audio || !this.state.timeline || this.seekingTo !== null || this.fileIndex < 0)
 			return;
-		// Chrome says a file it can't load is at 0: that isn't your place.
+		// Firefox says an MP3 that broke is at its end: that isn't your place.
 		if (this.audio.error) return;
 		const file = this.state.timeline.files[this.fileIndex];
 		const position = file.start + this.audio.currentTime;
 		const chapterIndex = chapterIndexAt(this.state.timeline, position);
-		this.emit({ position, chapterIndex });
+		// A step, not the hair WebKit still moves after it has run out of data.
+		const moving = this.state.playing && position > this.state.position + 0.05;
+		this.emit({ position, chapterIndex, ...(moving ? { loading: false } : {}) });
 		this.checkChapterSleep();
 		if (this.state.playing && Date.now() - this.lastSaveAt > SAVE_INTERVAL_MS)
 			void this.saveProgress();
@@ -1298,7 +1306,7 @@ export class PlayerEngine {
 	 * as the newest, over another device's play.
 	 */
 	async saveBeforeLeaving(): Promise<void> {
-		if (this.state.playing) await this.saveProgress(true);
+		if (this.state.playing && this.playedThisLoad) await this.saveProgress(true);
 	}
 
 	/** Save currentTime, isFinished, percentCompleted, lastPlayDate; queue the cloud update and folder rollup. */
@@ -1471,4 +1479,11 @@ async function diagnoseRemote(url: string): Promise<{ reason: ProblemReason; det
 	} catch {
 		return { reason: 'unreachable', detail: host };
 	}
+}
+
+/** Whether the element has loaded the spot it is at. */
+function hasDataHere(a: HTMLMediaElement): boolean {
+	for (let i = 0; i < a.buffered.length; i++)
+		if (a.buffered.start(i) <= a.currentTime && a.currentTime < a.buffered.end(i)) return true;
+	return false;
 }

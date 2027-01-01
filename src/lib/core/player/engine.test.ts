@@ -19,6 +19,9 @@ const book = { uuid: 'b1', type: ItemType.BOOK, title: 'Dune' } as LibraryItem;
 /** The engine's private fields that decide whether play() reloads. */
 type Internals = { audio: unknown; fileIndex: number };
 
+/** As after the element's first `playing`. */
+const sounded = (engine: object) => Object.assign(engine, { playedThisLoad: true });
+
 describe('play()', () => {
 	let engine: InstanceType<typeof PlayerEngine>;
 	let load: ReturnType<typeof vi.spyOn>;
@@ -277,8 +280,19 @@ describe('leaving a book (another book loads, the tab closes)', () => {
 		const engine = new PlayerEngine();
 		const save = vi.spyOn(engine, 'saveProgress').mockResolvedValue(undefined);
 		engine.state = { ...engine.state, item: book, playing: true };
+		sounded(engine);
 		await engine.saveBeforeLeaving();
 		expect(save).toHaveBeenCalledWith(true);
+	});
+
+	it('saves nothing for a book that was starting and never sounded', async () => {
+		const engine = new PlayerEngine();
+		const save = vi.spyOn(engine, 'saveProgress').mockResolvedValue(undefined);
+		(engine as unknown as Internals).audio = { pause: vi.fn() };
+		engine.state = { ...engine.state, item: book, playing: true };
+		await engine.saveBeforeLeaving();
+		await engine.pause();
+		expect(save).not.toHaveBeenCalled();
 	});
 
 	it('pausing saves only a book that was playing', async () => {
@@ -289,6 +303,7 @@ describe('leaving a book (another book loads, the tab closes)', () => {
 		await engine.pause();
 		expect(save).not.toHaveBeenCalled();
 		engine.state = { ...engine.state, playing: true };
+		sounded(engine);
 		await engine.pause();
 		expect(save).toHaveBeenCalledWith(true);
 	});
@@ -297,7 +312,7 @@ describe('leaving a book (another book loads, the tab closes)', () => {
 		const engine = new PlayerEngine();
 		const save = vi.spyOn(engine, 'saveProgress').mockResolvedValue(undefined);
 		const elementPaused = () => (engine as unknown as { onElementPause(): void }).onElementPause();
-		(engine as unknown as { playedThisLoad: boolean }).playedThisLoad = true;
+		sounded(engine);
 		engine.state = { ...engine.state, item: book, playing: true };
 		elementPaused();
 		expect(engine.state.playing).toBe(false);
@@ -433,6 +448,21 @@ describe('a book streaming from a signed link', () => {
 		internals.onElementPause();
 		expect(engine.state).toMatchObject({ position: 1000, playing: false });
 		expect(save).not.toHaveBeenCalled();
+	});
+
+	it('stays paused when Pause is pressed during a jump that needs a new link', async () => {
+		const { engine, audio, sourceFor, next } = streaming(23);
+		const play = vi.fn(async () => undefined);
+		Object.assign(audio, { play, pause: vi.fn() });
+		engine.state = { ...engine.state, playing: true };
+		const server = answering(sourceFor);
+		const jump = engine.seek(2000);
+		await settled();
+		await engine.pause();
+		server.give(next);
+		await jump;
+		expect(play).not.toHaveBeenCalled();
+		expect(engine.state).toMatchObject({ position: 2000, playing: false });
 	});
 
 	it('plays on at your speed, with the sleep timer counting, once it has a new link', async () => {
@@ -695,6 +725,7 @@ describe('pressing another book', () => {
 		internals.audio = audio;
 		internals.fileIndex = 0;
 		internals.timelineItem = book.uuid;
+		sounded(engine);
 		engine.state = {
 			...engine.state,
 			item: book,
@@ -944,12 +975,280 @@ describe('play pressed during a load that did not ask the server', () => {
 	});
 });
 
+/** Lets a play through: by default a full disk stops it. */
+function withRoom() {
+	beforeEach(() => void files.storageCritical.mockResolvedValue(false));
+	afterEach(() => void files.storageCritical.mockResolvedValue(true));
+}
+
+describe('starting a pressed file', () => {
+	withRoom();
+
+	/** A file loading to play from `place`; `told` is what the element hears, in order. */
+	function press(place: number, { volume = 1, speed = 1, readyState = 1 } = {}) {
+		const engine = new PlayerEngine();
+		const told: string[] = [];
+		const audio = Object.assign(new EventTarget(), {
+			readyState,
+			duration: 100,
+			load: () => told.push('load'),
+			pause: () => told.push('pause'),
+			play: async () => void told.push('play')
+		});
+		for (const name of ['src', 'muted', 'volume', 'playbackRate', 'currentTime']) {
+			let value: unknown;
+			Object.defineProperty(audio, name, {
+				get: () => value,
+				set: (v) => void told.push(`${name} ${(value = v)}`)
+			});
+		}
+		const internals = engine as unknown as Internals & {
+			loadToken: number;
+			loadFileAt(position: number, autoplay: boolean, token: number): Promise<void>;
+		};
+		Object.assign(internals, {
+			audio,
+			fileIndex: -1,
+			sourceFor: async () => 'blob:book',
+			saveProgress: vi.fn(),
+			startTicks: vi.fn()
+		});
+		const timeline = {
+			files: [{ item: { ...book, relativePath: 'Dune.mp3' }, start: 0, duration: 100 }],
+			chapters: [],
+			duration: 100
+		};
+		const loading = { item: book, timeline, duration: 100, loading: true, pendingPlay: true };
+		engine.state = { ...engine.state, ...loading, volume, speed };
+		const done = internals.loadFileAt(place, true, internals.loadToken);
+		return { engine, audio, told, done };
+	}
+
+	it('plays once it is at its place, and never muted: WebKit ends an MP3 that starts silent', async () => {
+		const { told, done } = press(40, { speed: 1.5, volume: 0.8 });
+		await done;
+		expect(told).toEqual([
+			'src blob:book',
+			'load',
+			'playbackRate 1.5',
+			'volume 0.8',
+			'currentTime 40',
+			'play'
+		]);
+	});
+
+	it('knows its place before its file has loaded, and steps back from past its real end', async () => {
+		const { audio, told, done } = press(100, { readyState: 0 });
+		await vi.waitFor(() => expect(told).toContain('currentTime 100'));
+		expect(told).not.toContain('play');
+		audio.dispatchEvent(new Event('loadedmetadata'));
+		audio.dispatchEvent(new Event('seeked'));
+		await done;
+		expect(told.slice(-2)).toEqual(['currentTime 99', 'play']);
+	});
+
+	it('is not quite silent with the volume at 0 either', async () => {
+		const { told, done } = press(40, { volume: 0 });
+		await done;
+		const volume = told.find((t) => t.startsWith('volume'));
+		expect(Number(volume?.split(' ')[1])).toBeGreaterThan(0);
+	});
+
+	it('waits for a file that takes long to load, and a Pause pressed meanwhile holds', async () => {
+		vi.useFakeTimers();
+		const { engine, audio, told, done } = press(40, { readyState: 0 });
+		await vi.advanceTimersByTimeAsync(20_000);
+		void engine.pause();
+		audio.dispatchEvent(new Event('loadedmetadata'));
+		audio.dispatchEvent(new Event('seeked'));
+		await done;
+		vi.useRealTimers();
+		expect(told).not.toContain('play');
+	});
+
+	it('keeps a jump made while the file still loads, once it has loaded too', async () => {
+		vi.useFakeTimers();
+		const { engine, audio, done } = press(40, { readyState: 0 });
+		await vi.advanceTimersByTimeAsync(0);
+		void engine.pause();
+		void engine.seek(10);
+		await vi.advanceTimersByTimeAsync(5000);
+		audio.dispatchEvent(new Event('loadedmetadata'));
+		audio.dispatchEvent(new Event('seeked'));
+		await done;
+		vi.useRealTimers();
+		expect(engine.state.position).toBe(10);
+	});
+
+	it('plays a stream that cannot be moved to its place, which says nothing of it', async () => {
+		vi.useFakeTimers();
+		const { audio, told, done } = press(40, { readyState: 0 });
+		await vi.advanceTimersByTimeAsync(0);
+		Object.assign(audio, { seeking: true });
+		audio.dispatchEvent(new Event('loadedmetadata'));
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(told).not.toContain('play');
+		await vi.advanceTimersByTimeAsync(1000);
+		await done;
+		vi.useRealTimers();
+		expect(told.filter((t) => t.startsWith('currentTime'))).toEqual(['currentTime 40']);
+	});
+
+	it('starts a new book as soon as it has loaded: there is no move to wait for', async () => {
+		const { audio, told, done } = press(0, { readyState: 0 });
+		await vi.waitFor(() => expect(told).toContain('currentTime 0'));
+		const before = Date.now();
+		audio.dispatchEvent(new Event('loadedmetadata'));
+		await done;
+		expect(told.at(-1)).toBe('play');
+		expect(Date.now() - before).toBeLessThan(1000);
+		expect(told.at(-1)).toBe('play');
+	});
+
+	it('plays when Play follows a Pause while it still loads', async () => {
+		const { engine, audio, told, done } = press(40, { readyState: 0 });
+		await vi.waitFor(() => expect(told).toContain('load'));
+		engine.pause();
+		await engine.play();
+		audio.dispatchEvent(new Event('loadedmetadata'));
+		audio.dispatchEvent(new Event('seeked'));
+		await done;
+		expect(told.filter((t) => t === 'play' || t === 'pause').at(-1)).toBe('play');
+	});
+});
+
+describe('a play that waits for data', () => {
+	withRoom();
+
+	/** A loaded book whose play() keeps waiting, as on a slow connection. */
+	function loaded(state: object = {}) {
+		const engine = new PlayerEngine();
+		let refuse: (err: Error) => void = () => {};
+		const interrupted = () => refuse(new DOMException('interrupted', 'AbortError'));
+		const play = vi.fn(() => new Promise<void>((_, reject) => (refuse = reject)));
+		const audio = { readyState: 4, error: null as object | null, play, pause: interrupted };
+		Object.assign(engine, { audio, fileIndex: 0, saveProgress: vi.fn() });
+		engine.state = { ...engine.state, item: book, ...state };
+		return { engine, audio, play, refuse: (err: Error) => refuse(err) };
+	}
+
+	it('counts as playing, and as loading, until it has the data', async () => {
+		const { engine, play } = loaded();
+		void engine.play();
+		await vi.waitFor(() => expect(play).toHaveBeenCalled());
+		expect(engine.state).toMatchObject({ playing: true, loading: true });
+	});
+
+	it('does not start after a Pause while it still moves to where it starts', async () => {
+		const finished = { item: { ...book, isFinished: true }, position: 100, duration: 100 };
+		const { engine, play } = loaded(finished);
+		let moved = () => {};
+		vi.spyOn(engine, 'seek').mockImplementation(() => new Promise((done) => (moved = done)));
+		const done = engine.play();
+		await vi.waitFor(() => expect(engine.seek).toHaveBeenCalled());
+		await engine.pause();
+		moved();
+		await done;
+		expect(play).not.toHaveBeenCalled();
+		expect(engine.state).toMatchObject({ playing: false, loading: false });
+	});
+
+	it('is called off by a Pause, without an error', async () => {
+		const { engine, play } = loaded();
+		const done = engine.play();
+		await vi.waitFor(() => expect(play).toHaveBeenCalled());
+		await engine.pause();
+		await done;
+		expect(play).toHaveBeenCalledTimes(1);
+		expect(engine.state).toMatchObject({ playing: false, loading: false, error: null });
+	});
+
+	it('is not tried again after a Pause while it waits to be', async () => {
+		const { engine, audio, play, refuse } = loaded();
+		let canPlay = () => {};
+		const addEventListener = (_: string, go: () => void) => (canPlay = go);
+		Object.assign(audio, { readyState: 1, addEventListener });
+		const done = engine.play();
+		await vi.waitFor(() => expect(play).toHaveBeenCalled());
+		// A new link cut in, not a pause.
+		refuse(new DOMException('interrupted', 'AbortError'));
+		await new Promise((r) => setTimeout(r, 0));
+		await engine.pause();
+		canPlay();
+		await done;
+		expect(play).toHaveBeenCalledTimes(1);
+	});
+
+	it('has no error to show when two jumps in a row cut in on it', async () => {
+		const { engine, play, refuse } = loaded();
+		const done = engine.play();
+		for (const times of [1, 2]) {
+			await vi.waitFor(() => expect(play).toHaveBeenCalledTimes(times));
+			refuse(new DOMException('interrupted', 'AbortError'));
+		}
+		await done;
+		expect(engine.state.error).toBe(null);
+	});
+
+	it('stays paused when the Pause comes while a jump waits for its data', async () => {
+		const timeline = { files: [], chapters: [], duration: 100 };
+		const { engine, play } = loaded({ playing: true, timeline, duration: 100 });
+		Object.assign(engine, { loadFileAt: vi.fn() });
+		const jump = engine.seek(50);
+		await vi.waitFor(() => expect(play).toHaveBeenCalled());
+		await engine.pause();
+		await jump;
+		expect(engine.state.playing).toBe(false);
+	});
+
+	it('leaves another book alone that was pressed while a jump still loaded', async () => {
+		const timeline = { files: [], chapters: [], duration: 100 };
+		const { engine, play } = loaded({ playing: true, timeline, duration: 100 });
+		Object.assign(engine, { loadFileAt: async () => Object.assign(engine, { loadToken: 99 }) });
+		await engine.seek(50);
+		expect(play).not.toHaveBeenCalled();
+		// Nor is it saved as played now.
+		expect(engine.saveProgress).not.toHaveBeenCalled();
+	});
+
+	it('leaves another book alone that was pressed meanwhile', async () => {
+		const { engine, play, refuse } = loaded();
+		const done = engine.play();
+		await vi.waitFor(() => expect(play).toHaveBeenCalled());
+		Object.assign(engine, { loadToken: 99 });
+		engine.state = { ...engine.state, playing: true, loading: true };
+		refuse(new DOMException('interrupted', 'AbortError'));
+		await done;
+		expect(play).toHaveBeenCalledTimes(1);
+		expect(engine.state).toMatchObject({ playing: true, loading: true, error: null });
+	});
+
+	it('ends its wave with a Pause before the first sound', async () => {
+		const { engine } = loaded({ playing: true, loading: true });
+		await engine.pause();
+		expect(engine.state).toMatchObject({ playing: false, loading: false });
+	});
+
+	it('leaves a file that breaks meanwhile to the reconnect, which has its own message', async () => {
+		const { engine, audio, play, refuse } = loaded();
+		const done = engine.play();
+		await vi.waitFor(() => expect(play).toHaveBeenCalled());
+		audio.error = {};
+		refuse(new DOMException('failed', 'NotSupportedError'));
+		await done;
+		expect(engine.state.error).toBeNull();
+	});
+});
+
 describe('the loading wave through a switch', () => {
 	/** An engine whose media element is a stand-in that events can be fired on. */
-	function withElement() {
+	function withElement(loaded: [start: number, end: number]) {
 		const element = Object.assign(new EventTarget(), {
 			setAttribute: () => undefined,
-			paused: true
+			paused: true,
+			readyState: 4,
+			currentTime: 40,
+			buffered: { length: 1, start: () => loaded[0], end: () => loaded[1] }
 		});
 		vi.stubGlobal('document', { createElement: () => element });
 		const engine = new PlayerEngine();
@@ -958,18 +1257,31 @@ describe('the loading wave through a switch', () => {
 		return { engine, element };
 	}
 
-	it('keeps loading while a pressed book loads to play, whatever the early start fires', () => {
-		const { engine, element } = withElement();
-		engine.state = { ...engine.state, item: book, loading: true, pendingPlay: true };
+	it('ends with the first sound, not with the play: it may have to buffer first', () => {
+		const { engine, element } = withElement([0, 60]);
+		engine.state = { ...engine.state, item: book, loading: true };
 		element.dispatchEvent(new Event('play'));
+		expect(engine.state).toMatchObject({ playing: true, loading: true });
 		element.dispatchEvent(new Event('playing'));
-		expect(engine.state.loading).toBe(true);
+		expect(engine.state.loading).toBe(false);
 	});
 
-	it('lets play and playing end the loading otherwise (a resume, buffering)', () => {
-		const { engine, element } = withElement();
-		engine.state = { ...engine.state, item: book, loading: true, pendingPlay: false };
-		element.dispatchEvent(new Event('playing'));
+	it('lasts until the book moves when WebKit says it plays without having the data', () => {
+		const { engine, element } = withElement([0, 20]);
+		const timeline = {
+			files: [{ item: book, start: 0, duration: 100 }],
+			chapters: [],
+			duration: 100
+		};
+		engine.state = { ...engine.state, item: book, timeline, loading: true, position: 40 };
+		(engine as unknown as Internals).fileIndex = 0;
+		for (const event of ['play', 'playing', 'timeupdate']) element.dispatchEvent(new Event(event));
+		// As it does once more when a stream runs dry.
+		element.currentTime = 40.001;
+		element.dispatchEvent(new Event('timeupdate'));
+		expect(engine.state).toMatchObject({ playing: true, loading: true });
+		element.currentTime = 40.2;
+		element.dispatchEvent(new Event('timeupdate'));
 		expect(engine.state.loading).toBe(false);
 	});
 
@@ -1004,12 +1316,13 @@ describe('the loading wave through a switch', () => {
 			duration: 100
 		};
 		engine.state = { ...engine.state, item: book, timeline, loading: true, pendingPlay: true };
-		let loadingAtStart: boolean | null = null;
-		internals.startLoaded = async () => void (loadingAtStart = engine.state.loading);
+		let atStart: object | null = null;
+		internals.startLoaded = async () => void (atStart = engine.state);
 		const seen: boolean[] = [];
-		engine.onChange((s) => seen.push(s.loading));
+		engine.onChange((s) => seen.push(s.loading && (s.playing || s.pendingPlay)));
 		await internals.loadFileAt(0, true, internals.loadToken);
-		expect(loadingAtStart).toBe(true);
+		expect(atStart).toMatchObject({ loading: true, playing: true });
+		// Neither the wave nor the Pause button drops out.
 		expect(seen).not.toContain(false);
 	});
 
