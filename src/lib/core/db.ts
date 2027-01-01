@@ -6,11 +6,6 @@ import { getStore } from './storage/store';
 
 export { getStore };
 
-/** Wipe everything. Used on account deletion. */
-export async function clearDatabase(): Promise<void> {
-	await (await getStore()).clearAll();
-}
-
 export async function kvGet<T>(key: string): Promise<T | undefined> {
 	const row = await (await getStore()).get<{ key: string; value: T }>('kv', key);
 	return row?.value;
