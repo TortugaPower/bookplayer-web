@@ -52,7 +52,6 @@ export interface Store {
 	delete(table: Table, key: string): Promise<void>;
 	deleteByIndex(table: Table, index: string, value: string | number): Promise<void>;
 	clear(table: Table): Promise<void>;
-	clearAll(): Promise<void>;
 	/** Artwork blobs live outside the row tables. */
 	getBlob(id: string): Promise<Blob | null>;
 	putBlob(id: string, blob: Blob): Promise<void>;

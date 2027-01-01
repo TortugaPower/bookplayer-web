@@ -52,11 +52,6 @@ export async function createIdbStore(): Promise<Store> {
 			await tx.done;
 		},
 		clear: (t) => db.clear(t),
-		clearAll: async () => {
-			const tx = db.transaction([...ALL, BLOBS], 'readwrite');
-			await Promise.all([...ALL, BLOBS].map((t) => tx.objectStore(t).clear()));
-			await tx.done;
-		},
 		getBlob: async (id) => (await db.get(BLOBS, id))?.blob ?? null,
 		putBlob: async (id, blob) => {
 			await db.put(BLOBS, { uuid: id, blob });

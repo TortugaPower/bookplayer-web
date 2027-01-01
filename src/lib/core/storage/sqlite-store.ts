@@ -89,14 +89,6 @@ export async function createSqliteStore(): Promise<Store> {
 		clear: async (t) => {
 			await db.execute(`DELETE FROM ${q(t)}`);
 		},
-		clearAll: async () => {
-			for (const t of ALL) await db.execute(`DELETE FROM ${q(t)}`);
-			try {
-				await fs.remove('artworks', { baseDir: fs.BaseDirectory.AppData, recursive: true });
-			} catch {
-				/* nothing stored yet */
-			}
-		},
 		getBlob: async (id) => {
 			try {
 				const bytes = await fs.readFile(artworkPath(id), { baseDir: fs.BaseDirectory.AppData });

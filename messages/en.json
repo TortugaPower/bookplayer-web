@@ -277,7 +277,7 @@
 	"account_sign_out_hint": "Books you imported stay on this device.",
 	"account_passkeys_hint": "A passkey lets you sign in with Touch ID, Face ID or a security key instead of a password.",
 	"account_danger": "Danger zone",
-	"account_delete_hint": "Deletes your account and every book in the cloud. Books stored on this device are kept.",
+	"account_delete_hint": "Deletes your account and your cloud data: your library after 7 days, and your uploaded books within 90 days. Books stored on this device are kept.",
 	"account_no_passkeys": "No passkeys on this account yet.",
 	"account_added": "Added {date}",
 	"login_apple": "Continue with Apple",

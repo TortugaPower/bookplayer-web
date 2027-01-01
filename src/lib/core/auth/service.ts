@@ -3,7 +3,6 @@
  * through RevenueCat (fallback: the login response), then start the first sync.
  */
 import { authApi, type GoogleLoginResponse, type PasskeyLoginResponse } from '../api/auth';
-import { clearDatabase } from '../db';
 import { Tier, type Account } from '../types';
 import { checkCode, registerPasskey, sendCode, signInWithPasskey } from './passkey';
 import {
@@ -143,7 +142,7 @@ export const auth = {
 		return loadAccount();
 	},
 
-	/** Sign out: clear the token, account, outbox and cloud-only rows. Local files stay. */
+	/** Sign out: clear the token, the account and its queued work. The library stays. */
 	async logout(): Promise<void> {
 		cancelUploads();
 		clearToken();
@@ -155,13 +154,10 @@ export const auth = {
 		wakeQueues();
 	},
 
+	/** Delete the account, then sign out: as on iOS and Android, this device keeps its books. */
 	async deleteAccount(): Promise<void> {
 		await authApi.deleteAccount();
-		clearToken();
-		await clearDatabase();
-		// Signing out must finish even if the SDK can't be closed.
-		await resetPurchases().catch((err) => console.warn('RevenueCat reset failed', err));
-		notify(null);
+		await auth.logout();
 	}
 };
 
