@@ -22,11 +22,14 @@ export enum Tier {
 export interface LibraryItem {
 	uuid: string;
 	title: string;
-	/** Books: author. Containers: bare child count as a string. */
+	/**
+	 * Books: author. Containers: bare child count as a string, or what a phone wrote
+	 * there (a bound book's typed author, a count in its own language).
+	 */
 	author: string | null;
 	/** Seconds. Containers hold the sum of their children. */
 	duration: number;
-	/** Whole-book seconds. Containers hold the sum of their children. */
+	/** Whole-book seconds, a bound book's own. Folders hold the sum of their children. */
 	currentTime: number;
 	/** 0..1 locally. The wire uses 0..100. */
 	percentCompleted: number;

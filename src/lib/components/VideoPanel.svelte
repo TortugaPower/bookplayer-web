@@ -7,6 +7,7 @@
 	import { settings } from '$lib/state/settings.svelte';
 	import { formatDuration } from '$lib/core/time';
 	import { toast } from './toast.svelte';
+	import { authorLine } from './author-line';
 	import { m } from '$lib/paraglide/messages';
 	import { nowPlaying, openNowPlaying } from '$lib/state/now-playing.svelte';
 
@@ -116,7 +117,7 @@
 			<div class="footer">
 				<div class="meta">
 					<div class="title">{s.item?.title}</div>
-					<div class="sub">{chapter?.title ?? s.item?.author ?? ''}</div>
+					<div class="sub">{chapter?.title ?? (s.item ? authorLine(s.item) : '')}</div>
 				</div>
 				<div class="time">{formatDuration(s.position)} / {formatDuration(s.duration)}</div>
 			</div>

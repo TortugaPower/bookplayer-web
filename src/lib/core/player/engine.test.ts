@@ -97,6 +97,14 @@ describe('play()', () => {
 			expect(files.storageCritical).toHaveBeenCalledTimes(1);
 		});
 
+		it('counts as playing while it waits: a book resumed from another device leaves it alone', async () => {
+			const playing = engine.play();
+			expect(engine.state.pendingPlay).toBe(true);
+			finish(playedHere);
+			await playing;
+			expect(engine.state.pendingPlay).toBe(false);
+		});
+
 		it("doesn't play after a pause while it waits", async () => {
 			const playing = engine.play();
 			await engine.pause();

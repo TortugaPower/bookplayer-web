@@ -540,7 +540,7 @@ test('the now playing list switches between chapters and bookmarks', async ({ pa
 	await expect(panel.getByRole('heading', { name: 'Chapters' })).toBeVisible();
 });
 
-test('a bound book with no files leaves the playing book alone', async ({ page }) => {
+test('a bound book with no files says so, and leaves the playing book alone', async ({ page }) => {
 	await page.goto('/library');
 	// A normal book, and a bound book whose files we then remove from this device.
 	await page
@@ -576,9 +576,18 @@ test('a bound book with no files leaves the playing book alone', async ({ page }
 	});
 	await page.reload();
 
+	// With nothing in the player yet, so no bar to show it in. It goes with the page.
+	await page.getByRole('button', { name: /^Empty Bound,/ }).click();
+	await expect(page.getByRole('alert')).toContainText('This bound book has no files.');
+	const nav = page.getByRole('navigation', { name: 'BookPlayer' });
+	await nav.getByRole('link', { name: 'Settings' }).click();
+	await expect(page.getByRole('alert')).toBeHidden();
+	await nav.getByRole('link', { name: 'Library' }).click();
+
 	await page.getByRole('button', { name: /^Playing,/ }).click();
 	const bar = page.getByRole('region', { name: 'BookPlayer' });
 	await expectPlaying(bar);
+	await expect(page.getByRole('alert')).toBeHidden();
 
 	await page.getByRole('button', { name: /^Empty Bound,/ }).click();
 	await expect(page.getByRole('alert')).toContainText('This bound book has no files.');

@@ -12,7 +12,7 @@ import { syntheticChapter, probeDuration, type ParsedMetadata } from './metadata
 import { parseOffThread } from './metadata-thread';
 import { queueAutoMatch } from '../integrations/hardcover-sync';
 import * as repo from './repository';
-import { queueUploadMetadata } from '../sync/engine';
+import { fetchNow, queueUploadMetadata } from '../sync/engine';
 
 export type Placement =
 	| { kind: 'here' }
@@ -145,7 +145,14 @@ async function importSources(
 		target = await repo.createFolder(currentFolder, placement.name, ItemType.BOUND);
 
 	const folderPath = target?.relativePath ?? '';
-	const siblings = await repo.childrenOf(folderPath);
+	let siblings = await repo.childrenOf(folderPath);
+	// A bound book never opened on this device: its own files first. Knowing only the
+	// new ones, it would be as long as those, with its place past their end.
+	if (placement.kind === 'existingFolder' && target?.type === ItemType.BOUND && !siblings.length) {
+		onProgress?.({ total: audio.length, done: 0, current: '' });
+		await fetchNow(folderPath);
+		siblings = await repo.childrenOf(folderPath);
+	}
 	const taken = new Set(
 		siblings.map((s) => s.relativePath.slice(folderPath ? folderPath.length + 1 : 0))
 	);

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { cubicOut } from 'svelte/easing';
 	import Artwork from '$lib/components/Artwork.svelte';
+	import { authorLine } from '$lib/components/author-line';
 	import VideoSurface from '$lib/components/VideoSurface.svelte';
 	import { video } from '$lib/state/video.svelte';
 	import Icon from '$lib/components/Icon.svelte';
@@ -291,8 +292,8 @@
 					<div class="fs-title">{book.title}</div>
 					{#if playerView.currentChapter && (s.timeline?.chapters.length ?? 0) > 1}
 						<div class="fs-sub">{playerView.currentChapter.title}</div>
-					{:else if book.author}
-						<div class="fs-sub">{book.author}</div>
+					{:else if authorLine(book)}
+						<div class="fs-sub">{authorLine(book)}</div>
 					{/if}
 				</div>
 				<div class="fs-actions">
@@ -415,7 +416,7 @@
 						</div>
 						<div class="titles">
 							<h1 title={book.title}>{book.title}</h1>
-							<p class="muted" title={book.author || undefined}>{book.author ?? ''}</p>
+							<p class="muted" title={authorLine(book) || undefined}>{authorLine(book)}</p>
 						</div>
 						<!-- Always there, so the card never changes shape; dimmed and out of
 						     reach for the moment the book takes to load. -->

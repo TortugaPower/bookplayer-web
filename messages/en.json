@@ -531,7 +531,6 @@
 	"server_status_checking": "Checking…",
 	"server_status_unreachable": "Can't reach",
 	"server_details_open": "Connection details for {name}",
-	"player_error_not_here_yet": "This bound book's files haven't reached this device yet. Try again in a moment.",
 	"upgrade_title": "Upgrade BookPlayer",
 	"upgrade_title_stream": "Stream from your server",
 	"upgrade_step": "Step {n} of {total}",
