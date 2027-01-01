@@ -707,8 +707,8 @@ export class PlayerEngine {
 		if (!this.state.item) return;
 		// Nothing loaded yet, or the last load failed: an empty element's play()
 		// never settles, so load again; that load asks the server as below, then
-		// plays, or reports why it can't.
-		if (!this.audio || this.fileIndex < 0) {
+		// plays, or reports why it can't. The same for a file that broke.
+		if (!this.audio || this.fileIndex < 0 || (this.audio.error && !this.reconnecting)) {
 			// A load under way starts the book once it's ready (a pause meanwhile had
 			// called that off).
 			if (this.state.loading) {
@@ -738,14 +738,14 @@ export class PlayerEngine {
 		const token = this.loadToken;
 		const ticket = this.playTicket;
 		const calledOff = () => ticket !== this.playTicket || token !== this.loadToken;
-		if (await (await getFiles()).storageCritical()) {
-			this.emit({ storageFull: true, playing: false, loading: false });
-			return;
-		}
 		// Playing from here on, and loading until it sounds: the button says Pause, and the
 		// wave doesn't come and go.
 		this.emit({ playing: true, loading: true, storageFull: false });
 		try {
+			if (await (await getFiles()).storageCritical()) {
+				this.emit({ storageFull: true, playing: false, loading: false });
+				return;
+			}
 			if (this.state.item.isFinished && isFinishedAt(this.state.position, this.state.duration)) {
 				await this.seek(0);
 			}
@@ -757,16 +757,8 @@ export class PlayerEngine {
 			// Not moved above, which would have renewed the link.
 			if (this.linkRunsOut) await this.seek(this.state.position);
 			if (this.ctx?.state === 'suspended') await this.ctx.resume();
-		} catch (err) {
-			// A seek into a file with no source now (a bound book offline): the start
-			// ends here, and the wave with it.
-			console.warn('Could not get ready to play', err);
-			this.emit({ playing: false, loading: false, error: 'playback' });
-			return;
-		}
-		if (calledOff()) return;
-		this.pausedAt = null;
-		try {
+			if (calledOff()) return;
+			this.pausedAt = null;
 			await this.startElement(this.audio, calledOff);
 			this.emit({ playing: true, error: null });
 			this.startTicks();
@@ -774,7 +766,7 @@ export class PlayerEngine {
 		} catch (err) {
 			// A pause or another book pressed meanwhile has the last word.
 			if (calledOff()) return;
-			console.warn('play() rejected', err);
+			console.warn('Could not start', err);
 			// Interrupted again, or the browser wants a fresh click: it stays paused, with no
 			// error. Pressing play works. A file that broke is for onMediaError to explain.
 			const name = err instanceof DOMException ? err.name : '';

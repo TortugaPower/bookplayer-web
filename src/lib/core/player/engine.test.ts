@@ -42,6 +42,13 @@ describe('play()', () => {
 		expect(files.storageCritical).not.toHaveBeenCalled();
 	});
 
+	it('loads again when the file it has broke, e.g. once its server is connected', async () => {
+		(engine as unknown as Internals).audio = { error: { code: 4 } };
+		(engine as unknown as Internals).fileIndex = 0;
+		await engine.play();
+		expect(load).toHaveBeenCalledExactlyOnceWith(book, { autoplay: true });
+	});
+
 	it('loads when nothing has been loaded yet', async () => {
 		await engine.play();
 		expect(load).toHaveBeenCalledTimes(1);
@@ -1166,6 +1173,20 @@ describe('a play that waits for data', () => {
 		expect(engine.state).toMatchObject({ playing: false, loading: false });
 	});
 
+	it('does not start after a Pause while it looks at the space left', async () => {
+		let look = () => {};
+		const looked = new Promise<boolean>((done) => (look = () => done(false)));
+		files.storageCritical.mockReturnValueOnce(looked);
+		const { engine, play } = loaded();
+		const done = engine.play();
+		await vi.waitFor(() => expect(engine.state.playing).toBe(true));
+		await engine.pause();
+		look();
+		await done;
+		expect(play).not.toHaveBeenCalled();
+		expect(engine.state).toMatchObject({ playing: false, loading: false });
+	});
+
 	it('does not start after a Pause while the volume boost wakes up', async () => {
 		const { engine, play } = loaded();
 		let awake = () => {};
@@ -1245,6 +1266,20 @@ describe('a play that waits for data', () => {
 		expect(play).not.toHaveBeenCalled();
 		// Nor is it saved as played now.
 		expect(engine.saveProgress).not.toHaveBeenCalled();
+	});
+
+	it('leaves another book alone when it cannot get ready, and that one was pressed', async () => {
+		const finished = { item: { ...book, isFinished: true }, position: 100, duration: 100 };
+		const { engine } = loaded(finished);
+		let fail = () => {};
+		const moving = new Promise<void>((_, no) => (fail = () => no(new Error('offline'))));
+		const seek = vi.spyOn(engine, 'seek').mockReturnValue(moving);
+		const done = engine.play();
+		await vi.waitFor(() => expect(seek).toHaveBeenCalled());
+		Object.assign(engine, { loadToken: 99 });
+		fail();
+		await done;
+		expect(engine.state).toMatchObject({ playing: true, loading: true, error: null });
 	});
 
 	it('leaves another book alone that was pressed meanwhile', async () => {
