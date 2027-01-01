@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ItemType, type LibraryItem } from '../types';
 
 // play() checks storage before touching the element; a full disk stops it there,
@@ -179,7 +179,7 @@ describe('a book that cannot play', () => {
 			reason: string,
 			item: LibraryItem,
 			file: LibraryItem,
-			autoplay: boolean
+			autoplay?: boolean
 		): Promise<void>;
 	};
 
@@ -197,6 +197,18 @@ describe('a book that cannot play', () => {
 		expect(load).toHaveBeenCalledWith(next, { autoplay: true, silent: true, continuing: true });
 	});
 
+	it('plays the next one after a pressed book that cannot load, which Chrome pauses by then', async () => {
+		const engine = new PlayerEngine();
+		const load = vi.spyOn(engine, 'load').mockResolvedValue(undefined);
+		const internals = engine as unknown as Skipping;
+		internals.siblings = [book, missing, next];
+		internals.advanceOnFailure = true;
+		engine.state = { ...engine.state, playing: false, loading: true, pendingPlay: true };
+		await internals.reportAndSkip('refused', missing, missing);
+		await engine.dismissProblem();
+		expect(load).toHaveBeenCalledWith(next, expect.objectContaining({ autoplay: true }));
+	});
+
 	it('stays put when the problem is closed to fix it', async () => {
 		const engine = new PlayerEngine();
 		const load = vi.spyOn(engine, 'load').mockResolvedValue(undefined);
@@ -210,13 +222,18 @@ describe('a book that cannot play', () => {
 	});
 });
 
-describe('a cloud file that is not there (HTTP 404)', () => {
+describe.each([
+	['S3', 404],
+	['CloudFront', 403]
+])('a cloud file that is not there (%s: HTTP %i)', (_, status) => {
 	type Failing = {
 		remoteSource: string | null;
-		resignedFor: string | null;
+		resignedAt: { file: string; position: number } | null;
 		onMediaError(): Promise<void>;
 	};
 	const streamed = { uuid: 'b4', type: ItemType.BOOK, title: 'Walking Disaster' } as LibraryItem;
+
+	beforeEach(() => void appFetch.mockResolvedValueOnce(new Response(null, { status })));
 
 	function failOnCloud() {
 		const engine = new PlayerEngine();
@@ -224,7 +241,7 @@ describe('a cloud file that is not there (HTTP 404)', () => {
 		const internals = engine as unknown as Failing;
 		internals.remoteSource = 'https://cloud.example/file.m4b';
 		// Already signed again: straight to finding out why.
-		internals.resignedFor = streamed.uuid;
+		internals.resignedAt = { file: streamed.uuid, position: engine.state.position };
 		return engine;
 	}
 
@@ -236,13 +253,13 @@ describe('a cloud file that is not there (HTTP 404)', () => {
 		expect(engine.state.problem?.detail).toBe('audiobookshelf');
 	});
 
-	it('still reports the 404 when the server check fails', async () => {
+	it('still reports the refusal when the server check fails', async () => {
 		streamSourceFor.mockRejectedValueOnce(new Error('store closed'));
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		const engine = failOnCloud();
 		await (engine as unknown as Failing).onMediaError();
 		expect(engine.state.problem?.reason).toBe('refused');
-		expect(engine.state.problem?.detail).toBe('404');
+		expect(engine.state.problem?.detail).toBe(String(status));
 		warn.mockRestore();
 	});
 
@@ -251,7 +268,7 @@ describe('a cloud file that is not there (HTTP 404)', () => {
 		const engine = failOnCloud();
 		await (engine as unknown as Failing).onMediaError();
 		expect(engine.state.problem?.reason).toBe('refused');
-		expect(engine.state.problem?.detail).toBe('404');
+		expect(engine.state.problem?.detail).toBe(String(status));
 	});
 });
 
@@ -280,6 +297,7 @@ describe('leaving a book (another book loads, the tab closes)', () => {
 		const engine = new PlayerEngine();
 		const save = vi.spyOn(engine, 'saveProgress').mockResolvedValue(undefined);
 		const elementPaused = () => (engine as unknown as { onElementPause(): void }).onElementPause();
+		(engine as unknown as { playedThisLoad: boolean }).playedThisLoad = true;
 		engine.state = { ...engine.state, item: book, playing: true };
 		elementPaused();
 		expect(engine.state.playing).toBe(false);
@@ -296,6 +314,371 @@ describe('leaving a book (another book loads, the tab closes)', () => {
 		engine.state = { ...engine.state, item: book, playing: false };
 		await engine.saveBeforeLeaving();
 		expect(save).not.toHaveBeenCalled();
+	});
+});
+
+describe('a book streaming from a signed link', () => {
+	const link = (hoursLeft: number) =>
+		`https://library.example/Book.m4b?Expires=${Math.floor(Date.now() / 1000 + hoursLeft * 3600)}`;
+	type Streaming = Internals & {
+		remoteSource: string | null;
+		sourceFor(): Promise<string>;
+		onMediaError(): Promise<void>;
+		startLoaded(): Promise<void>;
+		seekElement(local: number): Promise<void>;
+		onEnded(): Promise<void>;
+		onElementPause(): void;
+		onTimeUpdate(): void;
+	};
+
+	// The sleep timer's clock, which starts whenever the book plays.
+	beforeEach(
+		() => void vi.stubGlobal('window', { setInterval: vi.fn(() => 7), clearInterval: vi.fn() })
+	);
+	afterEach(() => void vi.unstubAllGlobals());
+
+	/** An hour-long book at 1000 s, from a link with this long left; the server has `next` for it. */
+	function streaming(hoursLeft: number, next = link(7 * 24)) {
+		const engine = new PlayerEngine();
+		const internals = engine as unknown as Streaming;
+		const audio = { src: '', readyState: 1, currentTime: 1000, duration: 3600, ended: false };
+		const load = vi.fn();
+		internals.audio = Object.assign(audio, { load });
+		internals.fileIndex = 0;
+		const remoteSource = link(hoursLeft);
+		internals.remoteSource = remoteSource;
+		const item = { ...book, relativePath: 'Book.m4b', duration: 3600, currentTime: 1000 };
+		engine.state = {
+			...engine.state,
+			item,
+			position: 1000,
+			duration: 3600,
+			timeline: { files: [{ item, start: 0, duration: 3600 }], chapters: [], duration: 3600 }
+		} as typeof engine.state;
+		const save = vi.spyOn(engine, 'saveProgress').mockResolvedValue(undefined);
+		const sourceFor = vi.spyOn(internals, 'sourceFor').mockImplementation(async () => {
+			internals.remoteSource = next === 'the same' ? remoteSource : next;
+			return internals.remoteSource;
+		});
+		return { engine, internals, audio, load, save, sourceFor, next };
+	}
+
+	it('moves to a new link, at the spot asked for, once less than a day is left', async () => {
+		const { engine, audio, load, next } = streaming(23);
+		await engine.seek(2000);
+		expect(audio.src).toBe(next);
+		expect(load).toHaveBeenCalledTimes(1);
+		expect(audio.currentTime).toBe(2000);
+	});
+
+	it('stays on a link with more left, and on one the server has no newer link for', async () => {
+		const fine = streaming(25);
+		await fine.engine.seek(2000);
+		expect(fine.sourceFor).not.toHaveBeenCalled();
+		const offline = streaming(23, 'the same');
+		await offline.engine.seek(2000);
+		expect(offline.load).not.toHaveBeenCalled();
+		expect(offline.audio.currentTime).toBe(2000);
+		offline.sourceFor.mockRejectedValueOnce(new Error('offline'));
+		await offline.engine.seek(3000);
+		expect(offline.load).not.toHaveBeenCalled();
+		expect(offline.audio.currentTime).toBe(3000);
+	});
+
+	it('goes on following the book after a jump to a file it has no source for', async () => {
+		const { engine, internals, audio, sourceFor } = streaming(25);
+		const [file] = engine.state.timeline!.files;
+		const timeline = { files: [file, { ...file, start: 3600 }], chapters: [], duration: 7200 };
+		engine.state = { ...engine.state, duration: 7200, timeline };
+		sourceFor.mockRejectedValueOnce(new Error('No playable URL'));
+		await expect(engine.seek(5000)).rejects.toThrow('No playable URL');
+		audio.currentTime = 1001;
+		internals.onTimeUpdate();
+		expect(engine.state.position).toBe(1001);
+	});
+
+	it("isn't finished when WebKit ends it early, as it does an MP3 whose link is refused", async () => {
+		const { internals, audio, save, sourceFor } = streaming(25);
+		const playsTo = (seconds: number) => {
+			audio.currentTime = seconds;
+			internals.onTimeUpdate();
+		};
+		await internals.onEnded();
+		expect(sourceFor).toHaveBeenCalledTimes(1);
+		// It plays on with the new link, until that one is refused too.
+		playsTo(2500);
+		await internals.onEnded();
+		expect(sourceFor).toHaveBeenCalledTimes(2);
+		expect(save).not.toHaveBeenCalled();
+		// It ends there again: the file is just shorter than its stored length.
+		await internals.onEnded();
+		expect(sourceFor).toHaveBeenCalledTimes(2);
+		expect(save).toHaveBeenCalledWith(true, true);
+	});
+
+	it("isn't finished when Firefox says it ended, at its full length, right after an error", async () => {
+		const { engine, internals, audio, save } = streaming(25);
+		Object.assign(audio, { currentTime: 3600, ended: true, error: { code: 2 } });
+		internals.onTimeUpdate();
+		await internals.onEnded();
+		expect(engine.state.position).toBe(1000);
+		expect(save).not.toHaveBeenCalled();
+	});
+
+	it("keeps your place when it can't load: Chrome then says it's at 0, and pauses", () => {
+		const { engine, internals, audio, save } = streaming(25);
+		engine.state = { ...engine.state, playing: true };
+		Object.assign(audio, { currentTime: 0, error: { code: 4 } });
+		internals.onTimeUpdate();
+		internals.onElementPause();
+		expect(engine.state).toMatchObject({ position: 1000, playing: false });
+		expect(save).not.toHaveBeenCalled();
+	});
+
+	it('plays on at your speed, with the sleep timer counting, once it has a new link', async () => {
+		const { engine, internals, audio } = streaming(25);
+		const play = vi.fn(async () => undefined);
+		Object.assign(audio, { play });
+		engine.state = { ...engine.state, playing: true, speed: 1.5 };
+		await internals.onMediaError();
+		expect(audio).toMatchObject({ currentTime: 1000, playbackRate: 1.5 });
+		expect(play).toHaveBeenCalledTimes(1);
+		expect(window.setInterval).toHaveBeenCalledTimes(1);
+	});
+
+	it('gets a new link each time the stream breaks, but only one for the same place', async () => {
+		const { engine, internals, audio, sourceFor } = streaming(25);
+		Object.assign(audio, { pause: vi.fn(), removeAttribute: vi.fn() });
+		await internals.onMediaError();
+		engine.state = { ...engine.state, position: 2000 };
+		await internals.onMediaError();
+		expect(sourceFor).toHaveBeenCalledTimes(2);
+		expect(engine.state.problem).toBeNull();
+		appFetch.mockResolvedValueOnce(new Response(null, { status: 500 }));
+		await internals.onMediaError();
+		expect(sourceFor).toHaveBeenCalledTimes(2);
+		expect(engine.state.problem?.reason).toBe('refused');
+	});
+
+	it('leaves alone another book pressed while it waits for a new link, whether it gets one or not', async () => {
+		const { engine, internals, audio, load, sourceFor } = streaming(25);
+		const pressOther = () => {
+			(internals as unknown as { loadToken: number }).loadToken++;
+			engine.state = { ...engine.state, item: { ...book, uuid: 'b2' } };
+		};
+		sourceFor.mockImplementationOnce(async () => {
+			pressOther();
+			return link(7 * 24);
+		});
+		await internals.onMediaError();
+		engine.state = { ...engine.state, position: 2000 };
+		sourceFor.mockImplementationOnce(async () => {
+			pressOther();
+			throw new Error('offline');
+		});
+		await internals.onMediaError();
+		expect(audio.src).toBe('');
+		expect(load).not.toHaveBeenCalled();
+		expect(engine.state).toMatchObject({ item: { uuid: 'b2' }, problem: null });
+	});
+
+	/** Everything that can go on without the server's answer has. */
+	const settled = () => new Promise((r) => setTimeout(r, 0));
+
+	/** The server's answer for a new link, given when told. */
+	function answering(sourceFor: ReturnType<typeof streaming>['sourceFor']) {
+		let give!: (link: string) => void;
+		let fail!: (err: Error) => void;
+		sourceFor.mockImplementationOnce(
+			() => new Promise((resolve, reject) => ([give, fail] = [resolve, reject]))
+		);
+		return { give: (link: string) => give(link), fail: () => fail(new Error('offline')) };
+	}
+
+	it.each([
+		['in the same file', 2000, 0],
+		['to another file of a volume', 5000, 1]
+	])('makes a jump pressed meanwhile once it has a new link, %s', async (_, target, fileIndex) => {
+		const { engine, internals, audio, sourceFor, next } = streaming(25);
+		const play = vi.fn(async () => undefined);
+		Object.assign(audio, { play });
+		const [file] = engine.state.timeline!.files;
+		const second = { ...file, item: { ...file.item, uuid: 'b9' }, start: 3600 };
+		const timeline = { files: [file, second], chapters: [], duration: 7200 };
+		engine.state = { ...engine.state, playing: true, duration: 7200, timeline };
+		const server = answering(sourceFor);
+		const broke = internals.onMediaError();
+		internals.onElementPause(); // Chrome's, right after the error
+		const jump = engine.seek(target);
+		await settled();
+		// Not on the broken element: WebKit would end the book there.
+		expect(audio.currentTime).toBe(1000);
+		server.give(next);
+		await Promise.all([broke, jump]);
+		expect(engine.state).toMatchObject({ position: target, playing: true });
+		// Where it broke, and again where the jump landed.
+		expect(play).toHaveBeenCalledTimes(2);
+		expect(internals.fileIndex).toBe(fileIndex);
+		expect(audio.currentTime).toBe(target % 3600);
+	});
+
+	it('leaves the broken element alone when there is no new link', async () => {
+		const { engine, internals, audio, sourceFor } = streaming(25);
+		Object.assign(audio, { pause: vi.fn(), removeAttribute: vi.fn() });
+		const start = vi.spyOn(internals, 'startLoaded');
+		engine.state = { ...engine.state, playing: true };
+		const server = answering(sourceFor);
+		const broke = internals.onMediaError();
+		const pressed = [engine.seek(2000), engine.play()];
+		await settled();
+		appFetch.mockRejectedValueOnce(new TypeError('offline'));
+		server.fail();
+		await Promise.all([broke, ...pressed]);
+		expect(audio.currentTime).toBe(1000);
+		expect(start).not.toHaveBeenCalled();
+		expect(engine.state.problem?.reason).toBe('unreachable');
+	});
+
+	it('goes on with a file refused as it loads only once it has a new link', async () => {
+		const { engine, internals, audio, load, sourceFor, next } = streaming(25);
+		const play = vi.fn(async () => undefined);
+		Object.assign(audio, { play });
+		const [file] = engine.state.timeline!.files;
+		const second = { ...file, item: { ...file.item, uuid: 'b9' }, start: 3600 };
+		const timeline = { files: [file, second], chapters: [], duration: 7200 };
+		engine.state = { ...engine.state, playing: true, duration: 7200, timeline };
+		sourceFor.mockResolvedValueOnce(link(25));
+		const server = answering(sourceFor);
+		load.mockImplementationOnce(() => void internals.onMediaError());
+		const jump = engine.seek(5000);
+		await settled();
+		expect(play).not.toHaveBeenCalled();
+		server.give(next);
+		await jump;
+		expect(audio).toMatchObject({ src: next, currentTime: 1400 });
+		expect(play).toHaveBeenCalled();
+	});
+
+	it("doesn't wait for the length of a file that is refused", async () => {
+		const { internals, audio } = streaming(25);
+		const events = new EventTarget();
+		Object.assign(audio, {
+			readyState: 0,
+			addEventListener: events.addEventListener.bind(events),
+			removeEventListener: events.removeEventListener.bind(events)
+		});
+		let over = false;
+		void internals.seekElement(1000).then(() => (over = true));
+		events.dispatchEvent(new Event('error'));
+		await settled();
+		expect(over).toBe(true);
+	});
+
+	it('reports a new link that is refused too, once', async () => {
+		const { engine, internals, audio, load, sourceFor } = streaming(25);
+		Object.assign(audio, { pause: vi.fn(), removeAttribute: vi.fn() });
+		load.mockImplementation(() => {
+			Object.assign(audio, { error: { code: 4 } });
+			void internals.onMediaError();
+		});
+		appFetch.mockClear();
+		appFetch.mockResolvedValueOnce(new Response(null, { status: 403 }));
+		await internals.onMediaError();
+		await settled();
+		expect(sourceFor).toHaveBeenCalledTimes(1);
+		expect(appFetch).toHaveBeenCalledTimes(1);
+		expect(engine.state.problem).toMatchObject({ reason: 'refused', detail: '403' });
+	});
+
+	it('stays paused when Pause is pressed while it waits for a new link', async () => {
+		const { engine, internals, audio, sourceFor, next } = streaming(25);
+		const play = vi.fn(async () => undefined);
+		Object.assign(audio, { play, pause: vi.fn() });
+		engine.state = { ...engine.state, playing: true };
+		const server = answering(sourceFor);
+		const broke = internals.onMediaError();
+		await engine.pause();
+		server.give(next);
+		await broke;
+		expect(audio.src).toBe(next);
+		expect(play).not.toHaveBeenCalled();
+	});
+
+	it('takes a new link when Play is pressed in an app left open for days', async () => {
+		files.storageCritical.mockResolvedValueOnce(false);
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const { engine, audio, next } = streaming(23);
+		let playedFrom = '';
+		// Refused, as without a fresh click: the start ends here, which is all this needs.
+		const play = async () => {
+			playedFrom = audio.src;
+			throw new DOMException('', 'NotAllowedError');
+		};
+		Object.assign(audio, { play });
+		await engine.play();
+		expect(playedFrom).toBe(next);
+		warn.mockRestore();
+	});
+
+	describe('at the end of a file of a bound book', () => {
+		/** Its first file, an hour long, just ended: the element pauses right before it says so. */
+		function firstFileEnded() {
+			const s = streaming(25);
+			const play = vi.fn(async () => undefined);
+			Object.assign(s.audio, { play, pause: vi.fn(), ended: true, currentTime: 3600 });
+			const [file] = s.engine.state.timeline!.files;
+			const chapter = {
+				title: 'One',
+				start: 0,
+				duration: 3600,
+				chapterOffset: 0,
+				fileIndex: 0,
+				index: 0
+			};
+			const timeline = {
+				files: [file, { ...file, start: 3600 }],
+				chapters: [chapter, { ...chapter, start: 3600, fileIndex: 1, index: 1 }],
+				duration: 7200
+			};
+			s.engine.state = {
+				...s.engine.state,
+				playing: true,
+				position: 3600,
+				chapterIndex: 0,
+				duration: 7200,
+				timeline
+			};
+			return { ...s, play };
+		}
+
+		it.each([
+			['goes on to the next one', 'off', true],
+			['stops there when the sleep timer ends with the chapter', 'chapter', false]
+		] as const)('%s', async (_, sleep, goesOn) => {
+			const { engine, internals, save, play } = firstFileEnded();
+			engine.setSleep(sleep);
+			internals.onElementPause();
+			expect(save).not.toHaveBeenCalled();
+			await internals.onEnded();
+			expect(engine.state).toMatchObject({ position: 3600, playing: goesOn });
+			expect(play).toHaveBeenCalledTimes(goesOn ? 1 : 0);
+		});
+
+		it('stops at the next one and says so when it has no source now', async () => {
+			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+			const { engine, internals, sourceFor, save } = firstFileEnded();
+			sourceFor.mockRejectedValueOnce(new Error('No playable URL'));
+			await internals.onEnded();
+			expect(engine.state).toMatchObject({
+				position: 3600,
+				chapterIndex: 1,
+				playing: false,
+				error: 'playback'
+			});
+			expect(internals.fileIndex).toBe(-1);
+			expect(save).toHaveBeenCalledWith(true);
+			warn.mockRestore();
+		});
 	});
 });
 

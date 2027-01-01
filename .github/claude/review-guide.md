@@ -21,7 +21,7 @@ repository has one) before judging anything.
    (SQLite through `tauri-plugin-sql`, app-data files through `tauri-plugin-fs` and the asset protocol, native
    HTTP through `tauri-plugin-http` via `appFetch`). A change to one storage, file or network path usually needs
    its counterpart; check both implementations behind `Store` / `FileStore` / `appFetch`.
-5. **Sync parity:** the sync engine mirrors the Android syncing repository and the iOS client (API version
+5. **Sync parity:** the sync engine mirrors the Android syncing repository and the iOS client (app version
    header, task types, merge rules, thresholds). A payload, field, default or threshold that diverges from the
    mobile apps is a bug unless the PR says why.
 6. Comment **only on lines changed by this PR**, in changed files. Skip everything in "What to skip".
@@ -72,7 +72,7 @@ repository has one) before judging anything.
   shape in `upgrade()`, a SQLite table/column change without a path for existing databases, or a change that
   deletes or rewrites user rows, audio files (`FileStore`, keyed by item uuid) or artwork on a path a user can
   reach by accident. Users' libraries and progress live here.
-- **Sync correctness:** payload fields, task types, merge rules or the `accept-version` header diverging from the
+- **Sync correctness:** payload fields, task types, merge rules or the `x-app-version` header diverging from the
   mobile apps; outbox tasks that can be lost (not persisted before the work starts), duplicated, run out of order
   within a queue, or retried forever on a permanent error instead of parked (`ParkedError`); progress written
   back that is older than what the server has.

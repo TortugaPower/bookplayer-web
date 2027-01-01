@@ -3,6 +3,7 @@ import { defineConfig } from 'vitest/config';
 import { loadEnv } from 'vite';
 import adapter from '@sveltejs/adapter-static';
 import { sveltekit } from '@sveltejs/kit/vite';
+import pkg from './package.json' with { type: 'json' };
 
 export default defineConfig(({ mode }) => {
 	// API_PROXY_TARGET (dev only): forward /api/* to a backend, so the browser
@@ -10,6 +11,7 @@ export default defineConfig(({ mode }) => {
 	const env = loadEnv(mode, process.cwd(), '');
 	const proxyTarget = env.API_PROXY_TARGET;
 	return {
+		define: { __APP_VERSION__: JSON.stringify(pkg.version) },
 		plugins: [
 			sveltekit({
 				compilerOptions: {
