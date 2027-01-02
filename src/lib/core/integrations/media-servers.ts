@@ -632,7 +632,7 @@ export const audiobookshelf: MediaServerClient = {
 				id?: string;
 				username?: string;
 			};
-			serverSettings?: { serverName?: string; id?: string };
+			serverSettings?: { serverName?: string };
 		}>(
 			await call(auth, 'login', {
 				method: 'POST',
@@ -650,7 +650,8 @@ export const audiobookshelf: MediaServerClient = {
 			userId: r.user.id,
 			username: r.user.username ?? username,
 			name: r.serverSettings?.serverName || 'Audiobookshelf',
-			stableId: r.serverSettings?.id ?? null
+			// Its `serverSettings.id` is "server-settings" on every server: none to tell two apart by.
+			stableId: null
 		};
 	},
 

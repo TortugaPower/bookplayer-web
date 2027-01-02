@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ItemType, Tier, type ExternalResource, type LibraryItem, type SyncTask } from '../types';
 
 // What importing a server book queues, in order.
@@ -87,8 +87,8 @@ const FILES = [
 	{ path: 'api/items/abs1/file/11', name: 'Disc 1/01.mp3', duration: 100 },
 	{ path: 'api/items/abs1/file/12', name: 'Disc 2/01.mp3', duration: 200 }
 ];
-const streamFiles = vi.fn(async () => FILES);
-const reportProgress = vi.fn(async () => undefined);
+const streamFiles = vi.fn<(auth: { url: string }) => Promise<typeof FILES>>(async () => FILES);
+const reportProgress = vi.fn<(auth: { url: string }) => Promise<void>>(async () => undefined);
 vi.mock('./media-servers', () => ({
 	SessionExpiredError: class extends Error {},
 	ServerHttpError: class extends Error {
@@ -104,7 +104,7 @@ vi.mock('./media-servers', () => ({
 		importInfo: async (_: unknown, ids: string[]) =>
 			Object.fromEntries(ids.map((id) => [id, { ext: 'mp3', files: id === 'abs1' ? FILES : [] }])),
 		streamFiles,
-		fileUrl: (_: unknown, path: string) => `https://abs/${path}?token=t`,
+		fileUrl: (auth: { url: string }, path: string) => `${auth.url}${path}?token=t`,
 		fileRequest: (auth: { token: string }, path: string) => ({
 			url: `https://abs/${path}`,
 			headers: { Authorization: auth.token }
@@ -118,20 +118,22 @@ vi.mock('./media-servers', () => ({
 	})
 }));
 const markExpired = vi.fn();
-const serverAuth = vi.fn(async () => ({
+type Auth = { url: string; token: string | null; headers: object };
+const serverAuth = vi.fn<(c: { id: string }) => Promise<Auth>>(async () => ({
 	url: 'https://abs/',
-	token: 't' as string | null,
+	token: 't',
 	headers: {}
 }));
-const serverForResource = vi.fn(
-	async () => ({ id: 's1', kind: 'audiobookshelf', name: 'Home' }) as unknown
-);
+const serversForResource = vi.fn(async () => ({
+	servers: [{ id: 's1', kind: 'audiobookshelf', name: 'Home' }],
+	known: true
+}));
 vi.mock('./servers', () => ({
 	hostIdFor: () => 'host',
 	isServerKind: () => true,
 	markExpired,
 	serverAuth,
-	serverForResource,
+	serversForResource,
 	serverHeaders: async () => ({})
 }));
 
@@ -244,8 +246,145 @@ describe('a book whose server refused its sign-in', () => {
 
 	it('a server not saved here is still missing', async () => {
 		const single = (await streamBooks(server, [book('j8', 'Dune')])).added[0];
-		serverForResource.mockResolvedValueOnce(null);
+		serversForResource.mockResolvedValueOnce({ servers: [], known: false });
 		expect(await streamSourceFor(single)).toEqual({ kind: 'missing', provider: 'audiobookshelf' });
+	});
+});
+
+describe("an Audiobookshelf book whose own server isn't here", () => {
+	const abs = (id: string, name: string) => ({ id, kind: 'audiobookshelf', name });
+	const notHere = () => Promise.reject(new ServerHttpError(404, 'HTTP 404'));
+	/** What each of the two servers answers, by its id. */
+	let answers: Record<string, () => Promise<typeof FILES>>;
+	const asked: string[] = [];
+	let warn: ReturnType<typeof vi.spyOn>;
+
+	beforeEach(() => {
+		asked.length = 0;
+		markExpired.mockClear();
+		warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		serversForResource.mockResolvedValue({
+			servers: [abs('home', 'Home'), abs('friend', "Ana's")],
+			known: false
+		});
+		serverAuth.mockImplementation(async (c) => ({
+			url: `https://${c.id}/`,
+			token: 't',
+			headers: {}
+		}));
+		streamFiles.mockImplementation((auth) => {
+			const id = new URL(auth.url).hostname;
+			asked.push(id);
+			return answers[id]();
+		});
+	});
+	afterEach(() => {
+		warn.mockRestore();
+		serversForResource.mockResolvedValue({ servers: [abs('s1', 'Home')], known: true });
+		serverAuth.mockImplementation(async () => ({ url: 'https://abs/', token: 't', headers: {} }));
+		streamFiles.mockImplementation(async () => FILES);
+	});
+
+	it('plays from the one that has it, without waiting for one that is away', async () => {
+		answers = { home: () => new Promise(() => {}), friend: async () => [FILES[0]] };
+		const single = (await streamBooks(server, [book('m1', 'Dune')])).added[0];
+		expect(await streamSourceFor(single)).toEqual({
+			kind: 'url',
+			url: 'https://friend/api/items/abs1/file/11?token=t',
+			server: { id: 'friend', name: "Ana's" }
+		});
+		// By the host of its link: a Jellyfin book is asked for nowhere else.
+		expect(serversForResource).toHaveBeenLastCalledWith(
+			expect.objectContaining({ hostId: 'host' })
+		);
+	});
+
+	it("plays from the one that has it when another's sign-in ended, whose answer comes first", async () => {
+		answers = {
+			home: () => Promise.reject(new SessionExpiredError()),
+			friend: () => new Promise((resolve) => setTimeout(() => resolve([FILES[0]]), 20))
+		};
+		const single = (await streamBooks(server, [book('m2', 'Dune')])).added[0];
+		expect(await streamSourceFor(single)).toMatchObject({ kind: 'url', server: { id: 'friend' } });
+	});
+
+	it('asks only that one for the next book of a volume', async () => {
+		answers = { home: notHere, friend: async () => FILES };
+		const volume = (await streamBooks(server, [book('abs1', 'Dune: Part 2')])).added[0];
+		const parts = [...rows.values()].filter((i) => i.parentFolderUuid === volume.uuid);
+		for (const part of parts)
+			expect(await streamSourceFor(part)).toMatchObject({ server: { id: 'friend' } });
+		expect(asked).toEqual(['home', 'friend']);
+	});
+
+	it('is missing when none has it, and asks to sign in to one that may', async () => {
+		answers = { home: notHere, friend: notHere };
+		const single = (await streamBooks(server, [book('m3', 'Dune')])).added[0];
+		expect(await streamSourceFor(single)).toEqual({ kind: 'missing', provider: 'audiobookshelf' });
+		answers.friend = () => Promise.reject(new SessionExpiredError());
+		expect(await streamSourceFor(single)).toMatchObject({
+			kind: 'expired',
+			server: { id: 'friend' }
+		});
+		expect(markExpired.mock.calls).toEqual([['friend']]);
+	});
+
+	it('asks every one again while none has answered yet', async () => {
+		let [answer, renewed] = [() => {}, () => {}];
+		const home = new Promise<void>((resolve) => (answer = resolve)).then(notHere);
+		home.catch(() => {});
+		answers = { home: () => home, friend: async () => [FILES[0]] };
+		const single = (await streamBooks(server, [book('m4', 'Dune')])).added[0];
+		// The friend's token is being renewed when the book is pressed a second time.
+		const renewal = new Promise<void>((resolve) => (renewed = resolve));
+		serverAuth.mockImplementation(async (c) => {
+			if (c.id === 'friend') await renewal;
+			return { url: `https://${c.id}/`, token: 't', headers: {} };
+		});
+		const first = streamSourceFor(single);
+		await vi.waitFor(() => expect(asked).toEqual(['home']));
+		const second = streamSourceFor(single);
+		await new Promise((r) => setTimeout(r));
+		answer();
+		renewed();
+		for (const press of [first, second]) expect(await press).toMatchObject({ kind: 'url' });
+	});
+
+	describe('its place', () => {
+		const task = {
+			payload: { providerName: 'audiobookshelf', providerId: 'm1', currentTime: 10 }
+		} as unknown as SyncTask;
+		/** Each server's answer to the place, by its id. */
+		function taken(by: Record<string, () => Promise<void>>) {
+			reportProgress.mockClear();
+			reportProgress.mockImplementation((auth) => by[new URL(auth.url).hostname]());
+		}
+		const away = () => Promise.reject(new UnreachableError('home'));
+		afterEach(() => void reportProgress.mockImplementation(async () => undefined));
+
+		it('reaches the one that has it, whatever the one before says', async () => {
+			const signedOut = () => Promise.reject(new SessionExpiredError());
+			for (const home of [notHere, signedOut, away]) {
+				taken({ home: home as () => Promise<void>, friend: async () => undefined });
+				await expect(runServerTask(task)).resolves.toBeUndefined();
+				expect(reportProgress).toHaveBeenCalledTimes(2);
+			}
+			expect(markExpired.mock.calls).toEqual([['home']]);
+		});
+
+		it('is written once: the other may be another person on the same server', async () => {
+			taken({ home: async () => undefined, friend: async () => undefined });
+			await runServerTask(task);
+			expect(reportProgress.mock.calls.map(([auth]) => auth.url)).toEqual(['https://home/']);
+		});
+
+		it('waits for one that is away only when one of them is known to have it', async () => {
+			taken({ home: away, friend: notHere as unknown as () => Promise<void> });
+			await expect(runServerTask(task)).resolves.toBeUndefined();
+			const servers = [abs('home', 'Home'), abs('friend', "Ana's")];
+			serversForResource.mockResolvedValue({ servers, known: true });
+			await expect(runServerTask(task)).rejects.toBeInstanceOf(UnreachableError);
+		});
 	});
 });
 
@@ -433,9 +572,11 @@ describe('sending the place to the server', () => {
 		expect(markExpired).not.toHaveBeenCalled();
 	});
 
-	it('tries again later when the server is away with an expired token', async () => {
+	it('tries again later when the server is away with an expired token, or restarting', async () => {
 		serverAuth.mockRejectedValueOnce(new UnreachableError('https://abs/'));
 		await expect(runServerTask(task)).rejects.toBeInstanceOf(UnreachableError);
+		reportProgress.mockRejectedValueOnce(new ServerHttpError(502, 'HTTP 502'));
+		await expect(runServerTask(task)).rejects.toMatchObject({ status: 502 });
 	});
 
 	it('marks the server when it was signed out', async () => {

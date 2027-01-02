@@ -21,8 +21,15 @@ const appFetch = vi.fn<(url: string, init: RequestInit) => Promise<Response>>();
 vi.mock('../net', () => ({ appFetch }));
 vi.mock('../platform', () => ({ isTauri: () => false }));
 
-const { checkServer, removeServer, renewUnusedSessions, saveServer, serverAuth } =
-	await import('./servers');
+const {
+	checkServer,
+	hostIdFor,
+	removeServer,
+	renewUnusedSessions,
+	saveServer,
+	serverAuth,
+	serversForResource
+} = await import('./servers');
 
 /** A JWT of an hour, expiring `minutes` from now, signature unchecked. */
 function jwt(minutes: number, name = 'a'): string {
@@ -67,6 +74,56 @@ function sent(path: string) {
 beforeEach(() => {
 	rows.clear();
 	appFetch.mockReset();
+});
+
+describe('the servers that may have a book', () => {
+	/** A server saved before, when every Audiobookshelf got the same id. */
+	function saved(id: string, url: string, kind = 'audiobookshelf', stableId = 'server-settings') {
+		const c = save('t', null, kind);
+		rows.delete(c.id);
+		const row = { ...c, id, server: { ...c.server!, url, stableId } };
+		rows.set(id, row);
+		return row;
+	}
+	const ids = async (providerName: string, hostId: string | null) => {
+		const r = await serversForResource({ providerName, hostId });
+		return [r.servers.map((c) => c.id), r.known];
+	};
+
+	it('tells two Audiobookshelf servers apart by their address', async () => {
+		const home = saved('home', 'https://Home.test:443/');
+		const friend = saved('friend', 'https://friend.test/abs/');
+		expect(hostIdFor(home)).toBe('https://home.test');
+		expect(await ids('audiobookshelf', hostIdFor(home))).toEqual([['home'], true]);
+		expect(await ids('audiobookshelf', hostIdFor(friend))).toEqual([['friend'], true]);
+	});
+
+	it("are all the Audiobookshelf ones when the book's isn't here: it may have moved", async () => {
+		saved('home', 'https://home.test/');
+		saved('friend', 'https://friend.test/');
+		saved('jelly', 'https://jelly.test/', 'jellyfin', 'guid-1');
+		for (const host of ['https://old.test', null])
+			expect(await ids('audiobookshelf', host)).toEqual([['home', 'friend'], false]);
+		// A link made here when they all shared an id: one of them does have it.
+		expect(await ids('audiobookshelf', 'server-settings')).toEqual([['home', 'friend'], true]);
+	});
+
+	it("are never a second person's account on one server, whose place would be overwritten", async () => {
+		const home = saved('home', 'https://home.test/');
+		saved('bob', 'https://Home.test:443/');
+		saved('friend', 'https://friend.test/');
+		for (const host of ['server-settings', 'https://old.test'])
+			expect((await ids('audiobookshelf', host))[0]).toEqual(['home', 'friend']);
+		expect((await ids('audiobookshelf', hostIdFor(home)))[0]).toEqual(['home']);
+	});
+
+	it("are only the book's own for Jellyfin, whose ids two servers can share", async () => {
+		const jelly = saved('jelly', 'https://jelly.test/', 'jellyfin', 'GUID-1');
+		expect(hostIdFor(jelly)).toBe('GUID-1');
+		expect(await ids('jellyfin', 'guid-1')).toEqual([['jelly'], true]);
+		expect(await ids('jellyfin', 'https://jelly.test')).toEqual([['jelly'], true]);
+		expect(await ids('jellyfin', 'guid-2')).toEqual([[], false]);
+	});
 });
 
 describe('removing a server', () => {
