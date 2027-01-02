@@ -1,12 +1,13 @@
 /**
  * Saved Jellyfin and Audiobookshelf servers. Any number of each, even several
  * accounts on one server. Rules from Android (ExternalServerUpsert.kt,
- * ExternalServiceUtils.serverForResource):
+ * ExternalServiceUtils.candidates):
  *
  * - Adding the same server and account again replaces that row, keeping its
  *   id and chosen library.
- * - A link's `hostId` is the server's stable id, else its canonical URL, so
- *   any device with that server can play a streamed book.
+ * - A link's `hostId` is the server's stable id, else its canonical URL
+ *   (always, for Audiobookshelf), so any device with that server can play a
+ *   streamed book.
  * - Removing a server leaves its streamed books; they play again once a
  *   matching server is added.
  */
@@ -43,8 +44,15 @@ export async function listServers(kind?: ServerKind): Promise<Connection[]> {
 	return all.filter((c) => isServerKind(c.kind) && c.server);
 }
 
+/** What every Audiobookshelf answers as its id. Servers saved and links made before this carry it. */
+const SHARED_ABS_ID = 'server-settings';
+
+/** Audiobookshelf has none of its own. */
+const stableIdOf = (c: Connection) =>
+	c.kind === 'audiobookshelf' ? null : (c.server?.stableId ?? null);
+
 export function hostIdFor(c: Connection): string {
-	return c.server?.stableId || canonicalServerKey(c.server?.url ?? '');
+	return stableIdOf(c) || canonicalServerKey(c.server?.url ?? '');
 }
 
 export async function serverHeaders(c: Connection): Promise<Record<string, string>> {
@@ -112,16 +120,27 @@ function endServerSession(c: Connection): void {
 	})().catch(() => undefined);
 }
 
-/** The saved server a streamed book points at: stable id first, then the canonical URL. */
-export async function serverForResource(r: ExternalResource): Promise<Connection | null> {
-	if (!r.hostId || !isServerKind(r.providerName)) return null;
-	const candidates = await listServers(r.providerName);
-	const host = r.hostId.toLowerCase();
-	return (
-		candidates.find((c) => c.server?.stableId?.toLowerCase() === host) ??
-		candidates.find((c) => canonicalServerKey(c.server!.url) === r.hostId) ??
-		null
-	);
+/**
+ * The saved servers that may have a linked book, by the phones' rule: its `own`,
+ * by stable id, then by canonical URL. Without that one here, every
+ * Audiobookshelf server: its own moved, or the link is from when they all shared
+ * an id (with one server saved, that's its own). Its item ids are random, so only
+ * the one that has the book knows it. Never Jellyfin's, made from the files'
+ * paths: two servers can share one.
+ */
+export async function serversForResource(
+	r: Pick<ExternalResource, 'providerName' | 'hostId'>
+): Promise<{ servers: Connection[]; own: boolean }> {
+	if (!isServerKind(r.providerName)) return { servers: [], own: false };
+	const saved = await listServers(r.providerName);
+	const host = r.hostId?.toLowerCase();
+	const own =
+		host &&
+		(saved.find((c) => stableIdOf(c)?.toLowerCase() === host) ??
+			saved.find((c) => canonicalServerKey(c.server!.url) === r.hostId));
+	if (own) return { servers: [own], own: true };
+	if (r.providerName !== 'audiobookshelf') return { servers: [], own: false };
+	return { servers: saved, own: saved.length === 1 && host === SHARED_ABS_ID };
 }
 
 /**

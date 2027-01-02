@@ -45,7 +45,7 @@ import {
 	isServerKind,
 	markExpired,
 	serverAuth,
-	serverForResource,
+	serversForResource,
 	serverHeaders
 } from './servers';
 
@@ -527,14 +527,19 @@ const FILES_TTL_MS = 60_000;
 /** On the playback path: an unreachable home server must fall through to the cloud copy quickly. */
 const LOOKUP_TIMEOUT_MS = 5_000;
 
+function keptFiles(server: Connection, providerId: string): Promise<StreamFile[] | null> | null {
+	const hit = filesCache.get(`${server.id}:${providerId}`);
+	return hit && Date.now() - hit.at < FILES_TTL_MS ? hit.files : null;
+}
+
 function lookUpFiles(
 	server: Connection,
 	auth: ServerAuth,
 	providerId: string
 ): Promise<StreamFile[] | null> {
+	const kept = keptFiles(server, providerId);
+	if (kept) return kept;
 	const key = `${server.id}:${providerId}`;
-	const hit = filesCache.get(key);
-	if (hit && Date.now() - hit.at < FILES_TTL_MS) return hit.files;
 	const files = Promise.race([
 		clientFor(server.kind as ServerKind).streamFiles(auth, providerId),
 		new Promise<never>((_, reject) =>
@@ -564,33 +569,64 @@ async function fileForChild(
 	return files[siblings.findIndex((k) => k.uuid === child.uuid)] ?? null;
 }
 
-/** Where a book without a local file streams from, when it is a server book. */
-export async function streamSourceFor(item: LibraryItem): Promise<StreamSource> {
-	const owner = await ownerOf(item);
-	if (!owner) return { kind: 'none' };
-	const { link } = owner;
-	const server = await serverForResource(link);
-	if (!server || !isServerKind(server.kind))
-		return { kind: 'missing', provider: link.providerName };
-	const through: StreamServer = { id: server.id, name: server.name };
-	const client = clientFor(server.kind);
-	let auth: ServerAuth;
-	let files: StreamFile[] | null;
+/** A server's word on an item: its files (null: one link serves it all), or why it gave none. */
+type Answer =
+	| { kind: 'files'; server: Connection; auth: ServerAuth; files: StreamFile[] | null }
+	| Exclude<StreamSource, { kind: 'url' | 'none' }>;
+
+async function ask(server: Connection, link: ExternalResource): Promise<Answer> {
 	try {
-		auth = await serverAuth(server, LOOKUP_TIMEOUT_MS);
+		const auth = await serverAuth(server, LOOKUP_TIMEOUT_MS);
 		// Ended, or unreadable (browser data reset): signing in again is the way back.
 		if (!auth.token) throw new SessionExpiredError();
-		files = await lookUpFiles(server, auth, link.providerId);
+		return { kind: 'files', server, auth, files: await lookUpFiles(server, auth, link.providerId) };
 	} catch (err) {
 		if (err instanceof SessionExpiredError) {
 			await markExpired(server.id);
-			return { kind: 'expired', server: through };
+			return { kind: 'expired', server: { id: server.id, name: server.name } };
 		}
 		if (err instanceof ServerHttpError && err.status === 403)
 			return { kind: 'refused', status: 403 };
 		console.warn('Could not look up the files of', link.providerId, err);
 		return { kind: 'missing', provider: link.providerName };
 	}
+}
+
+/**
+ * Asks the servers that may have a book all at once: the first with files is its
+ * server, without waiting for one that's away. With none, a sign-in that ended
+ * is said first, since that server may be the one.
+ */
+async function firstWithFiles(link: ExternalResource): Promise<Answer> {
+	const { servers } = await serversForResource(link);
+	// The one that had it a moment ago, for a volume's next book.
+	const kept = servers.filter((s) => keptFiles(s, link.providerId));
+	const answers = (kept.length ? kept : servers).map((s) => ask(s, link));
+	const found = answers.map(async (a) => {
+		const answer = await a;
+		if (answer.kind !== 'files' || answer.files?.length === 0) throw answer;
+		return answer;
+	});
+	return Promise.any(found).catch(async () => {
+		const all = await Promise.all(answers);
+		return (
+			all.find((a) => a.kind === 'expired') ??
+			all.find((a) => a.kind === 'refused') ??
+			all[0] ?? { kind: 'missing', provider: link.providerName }
+		);
+	});
+}
+
+/** Where a book without a local file streams from, when it is a server book. */
+export async function streamSourceFor(item: LibraryItem): Promise<StreamSource> {
+	const owner = await ownerOf(item);
+	if (!owner) return { kind: 'none' };
+	const { link } = owner;
+	const answer = await firstWithFiles(link);
+	if (answer.kind !== 'files') return answer;
+	const { server, auth, files } = answer;
+	const client = clientFor(server.kind as ServerKind);
+	const through: StreamServer = { id: server.id, name: server.name };
 	// One URL per item (Jellyfin): only an item's own link names it.
 	if (files === null) {
 		return owner.item.uuid === item.uuid
@@ -648,28 +684,30 @@ export async function runServerTask(task: SyncTask): Promise<void> {
 		lastPlayDate?: number | null;
 	};
 	if (!p.providerName || !p.providerId || !isServerKind(p.providerName)) return;
-	const server = await serverForResource({
-		id: '',
-		libraryItemUuid: '',
+	const { servers, own } = await serversForResource({
 		providerName: p.providerName,
-		providerId: p.providerId,
-		syncStatus: 'stream',
-		lastSyncedAt: null,
-		processedFile: false,
 		hostId: p.hostId ?? null
 	});
-	if (!server || !isServerKind(server.kind)) return;
-	try {
-		await clientFor(server.kind).reportProgress(await serverAuth(server), p.providerId, {
-			currentTime: p.currentTime ?? 0,
-			percentCompleted: p.percentCompleted ?? 0,
-			isFinished: !!p.isFinished,
-			lastPlayDate: p.lastPlayDate ?? null
-		});
-	} catch (err) {
-		// Unreachable retries; anything the server refuses is final, like Android.
-		if (err instanceof UnreachableError) throw err;
-		if (err instanceof SessionExpiredError) await markExpired(server.id);
-		else if (err instanceof ServerHttpError && ![400, 403, 404].includes(err.status)) throw err;
+	for (const server of servers) {
+		try {
+			await clientFor(server.kind as ServerKind).reportProgress(
+				await serverAuth(server),
+				p.providerId,
+				{
+					currentTime: p.currentTime ?? 0,
+					percentCompleted: p.percentCompleted ?? 0,
+					isFinished: !!p.isFinished,
+					lastPlayDate: p.lastPlayDate ?? null
+				}
+			);
+			return;
+		} catch (err) {
+			if (err instanceof SessionExpiredError) await markExpired(server.id);
+			// It may not even have the book: retried, it would hold up every other's place.
+			if (!own) continue;
+			// Unreachable retries; anything the server refuses is final, like Android.
+			if (err instanceof UnreachableError) throw err;
+			if (err instanceof ServerHttpError && ![400, 403, 404].includes(err.status)) throw err;
+		}
 	}
 }

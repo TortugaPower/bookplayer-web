@@ -54,6 +54,13 @@ describe('Audiobookshelf sign-in', () => {
 		await expect(login({})).rejects.toThrow('Audiobookshelf returned no session');
 	});
 
+	it('takes no id for the server: every one answers the same', async () => {
+		appFetch.mockResolvedValueOnce(
+			reply({ user: { id: 'u1', accessToken: 'a' }, serverSettings: { id: 'server-settings' } })
+		);
+		expect((await audiobookshelf.login({ ...base, token: null }, 'ana', 'pw')).stableId).toBeNull();
+	});
+
 	it('asks for the tokens in the answer', async () => {
 		await login({ accessToken: 'a', refreshToken: 'r' });
 		expect(sent().headers['x-return-tokens']).toBe('true');
