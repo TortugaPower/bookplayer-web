@@ -327,25 +327,42 @@ describe('a bound book moving on to a file its server refuses', () => {
 		expect(engine.state).toMatchObject({ problem: null, item: { uuid: 'b1' } });
 	});
 
+	/** It was away as the book loaded, and is back now. */
+	const isBack = async (_: LibraryItem, known?: Set<string>) =>
+		known?.has('s1') ? away : link('back');
+
 	it("asks it again when it was away as the book loaded, and the cloud hasn't the file", async () => {
 		const { engine, audio } = await playingFirst();
 		Object.assign(engine, { away: new Set(['s1']) });
-		serverAway();
+		const waits = serverAway();
 		await expect(engine.seek(5000)).rejects.toThrow('No playable URL');
-		streamSourceFor.mockImplementation(async (_, known) =>
-			known?.has('s1') ? away : link('back')
-		);
+		expect(waits.times).toBe(1);
+		streamSourceFor.mockImplementation(isBack);
 		await engine.seek(5000);
 		expect(audio.src).toContain('=back');
 	});
 
+	it.each([
+		['has no link for it', () => Promise.resolve(null)],
+		['is away too', () => Promise.reject(new Error('HTTP 503'))]
+	])('goes on by itself to the next file when the cloud %s but it is back', async (_, cloud) => {
+		const { engine, internals, audio } = await playingFirst();
+		Object.assign(engine, { away: new Set(['s1']) });
+		streamSourceFor.mockImplementation(isBack);
+		freshRemoteURL.mockImplementation(cloud);
+		engine.state = { ...engine.state, position: 3600 };
+		await internals.onEnded();
+		expect(audio.src).toContain('=back');
+		expect(engine.state).toMatchObject({ playing: true, problem: null, error: null });
+	});
+
 	it('asks it again on the next try, when it was there as the book loaded', async () => {
 		const { engine, audio } = await playingFirst();
-		serverAway();
+		const waits = serverAway();
 		await expect(engine.seek(5000)).rejects.toThrow('No playable URL');
-		streamSourceFor.mockImplementation(async (_, known) =>
-			known?.has('s1') ? away : link('back')
-		);
+		// Once for a link, and once to tell a refusal from being away.
+		expect(waits.times).toBe(2);
+		streamSourceFor.mockImplementation(isBack);
 		await engine.seek(5000);
 		expect(audio.src).toContain('=back');
 	});

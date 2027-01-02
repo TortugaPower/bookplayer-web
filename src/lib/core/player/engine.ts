@@ -536,8 +536,21 @@ export class PlayerEngine {
 			return local;
 		}
 		// A connected media server comes first; BookPlayer's cloud copy is the fallback.
-		const server = await streamSourceFor(file, this.awayAtLoad);
-		const url = server.kind === 'url' ? server.url : await freshRemoteURL(file, forceResign);
+		const away = this.away;
+		let server = await streamSourceFor(file, this.awayAtLoad);
+		let url: string | null;
+		if (server.kind === 'url') url = server.url;
+		else
+			url = await freshRemoteURL(file, forceResign).catch((err) => {
+				if (away.size === 0) throw err;
+				return null;
+			});
+		if (!url && away.size > 0) {
+			// The cloud hasn't it: the servers the load couldn't reach may be back by now.
+			away.clear();
+			server = await streamSourceFor(file, away);
+			if (server.kind === 'url') url = server.url;
+		}
 		if (!url) throw new Error('No playable URL');
 		this.remoteSource = url;
 		// Our storage lets any page read it, and so does a media server the web app can talk
@@ -690,11 +703,7 @@ export class PlayerEngine {
 		if (idx !== this.fileIndex || this.linkRunsOut) {
 			const loaded = idx === this.fileIndex ? this.remoteSource : null;
 			src = await this.sourceFor(file.item).catch(async (err) => {
-				if (!loaded && !(await this.reportRefusal(file.item))) {
-					// Nor from the cloud: the next try asks the server again.
-					if (token === this.loadToken) this.away.clear();
-					throw err;
-				}
+				if (!loaded && !(await this.reportRefusal(file.item))) throw err;
 				return loaded;
 			});
 			if (token !== this.loadToken) return;
