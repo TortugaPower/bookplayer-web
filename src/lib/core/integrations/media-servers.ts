@@ -5,7 +5,9 @@
  *
  * The browser difference: an <audio> or <img> element cannot send headers, so
  * media and cover links carry the token in the query (`api_key` for Jellyfin,
- * `token` for Audiobookshelf) where Android sends it as a header.
+ * `token` for Audiobookshelf) where Android sends it as a header. Those links
+ * are built right before use: an Audiobookshelf access token lasts an hour
+ * (abs-session.ts).
  */
 import { appFetch } from '../net';
 import { isTauri } from '../platform';
@@ -18,8 +20,16 @@ export const CLIENT_VERSION = '1.0.0';
 export interface ServerAuth {
 	/** Base URL with a trailing slash. */
 	url: string;
+	/** Replaced in place when `renew` hands back a new one. */
 	token: string | null;
 	headers: Record<string, string>;
+	/** Audiobookshelf's session (2.26.0+), on the device only: sent to end it on logout. */
+	refreshToken?: string | null;
+	/**
+	 * After the server refused `rejected` (a 401): a new token, or null when
+	 * there's no session to refresh or the server ended it.
+	 */
+	renew?: (rejected: string) => Promise<string | null>;
 }
 
 export interface ServerProbe {
@@ -34,6 +44,8 @@ export interface ServerProbe {
 
 export interface ServerLogin {
 	token: string;
+	/** Audiobookshelf 2.26.0 and later: renews `token`, which then expires. */
+	refreshToken?: string | null;
 	userId: string;
 	username: string;
 	name: string | null;
@@ -147,26 +159,49 @@ export function sanitizeHeaders(headers: Record<string, string>): Record<string,
 async function call(
 	auth: ServerAuth,
 	path: string,
-	init: { method?: string; body?: unknown; authorization?: string | null; authed?: boolean } = {}
+	init: {
+		method?: string;
+		body?: unknown;
+		/** A function of the token, to sign the retry after a renewal. */
+		authorization?: string | null | ((token: string | null) => string | null);
+		authed?: boolean;
+		headers?: Record<string, string>;
+		signal?: AbortSignal;
+	} = {}
 ): Promise<Response> {
-	const headers: Record<string, string> = {
-		...sanitizeHeaders(auth.headers),
-		Accept: 'application/json'
+	const send = async (token: string | null) => {
+		const headers: Record<string, string> = {
+			...sanitizeHeaders(auth.headers),
+			Accept: 'application/json',
+			...init.headers
+		};
+		const authorization =
+			typeof init.authorization === 'function' ? init.authorization(token) : init.authorization;
+		if (authorization) headers.Authorization = authorization;
+		if (init.body !== undefined) headers['Content-Type'] = 'application/json';
+		try {
+			return await appFetch(auth.url + path, {
+				method: init.method ?? 'GET',
+				headers,
+				body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+				signal: init.signal
+			});
+		} catch (err) {
+			console.warn(`[media server] ${init.method ?? 'GET'} ${auth.url + path} failed`, err);
+			throw new UnreachableError(auth.url, describe(err));
+		}
 	};
-	if (init.authorization) headers.Authorization = init.authorization;
-	if (init.body !== undefined) headers['Content-Type'] = 'application/json';
-	let res: Response;
-	try {
-		res = await appFetch(auth.url + path, {
-			method: init.method ?? 'GET',
-			headers,
-			body: init.body !== undefined ? JSON.stringify(init.body) : undefined
-		});
-	} catch (err) {
-		console.warn(`[media server] ${init.method ?? 'GET'} ${auth.url + path} failed`, err);
-		throw new UnreachableError(auth.url, describe(err));
+	let res = await send(auth.token);
+	// An expired Audiobookshelf token: renew it and send once more (iOS).
+	if (init.authed && res.status === 401 && auth.token && auth.renew) {
+		const next = await auth.renew(auth.token);
+		if (next) {
+			auth.token = next;
+			res = await send(next);
+		}
 	}
-	if (init.authed && (res.status === 401 || res.status === 403)) throw new SessionExpiredError();
+	// Not a 403: signed in, but this user can't open that item. Signing in again won't help.
+	if (init.authed && res.status === 401) throw new SessionExpiredError();
 	if (!res.ok) throw await httpError(res);
 	return res;
 }
@@ -470,6 +505,46 @@ export const jellyfin: MediaServerClient & {
 
 const bearer = (token: string | null) => (token ? `Bearer ${token}` : null);
 
+const present = (s: unknown): string | null => (typeof s === 'string' && s ? s : null);
+
+/**
+ * The tokens an Audiobookshelf sign-in or refresh answers: `accessToken` (and,
+ * asked with `x-return-tokens`, `refreshToken`) since 2.26.0, else the legacy
+ * `token` that never expires, which 3.0.0 removed.
+ */
+export function absSignInTokens(user: {
+	token?: unknown;
+	accessToken?: unknown;
+	refreshToken?: unknown;
+}): { accessToken: string; refreshToken: string | null } | null {
+	const accessToken = present(user.accessToken) ?? present(user.token);
+	return accessToken ? { accessToken, refreshToken: present(user.refreshToken) } : null;
+}
+
+/** A server whose disks were asleep may take a while, and it has replaced the refresh token by the time it answers. */
+const ABS_REFRESH_TIMEOUT_MS = 15_000;
+
+/**
+ * `POST /auth/refresh` with the refresh token: a new pair (the refresh token
+ * rotates). Throws `ServerHttpError` 401 when the server ended the session,
+ * `UnreachableError` when it didn't answer in time.
+ */
+export async function absRefresh(
+	auth: Pick<ServerAuth, 'url' | 'headers'>,
+	refreshToken: string
+): Promise<{ accessToken: string; refreshToken: string | null }> {
+	const r = await json<{ user?: Record<string, unknown> }>(
+		await call({ ...auth, token: null }, 'auth/refresh', {
+			method: 'POST',
+			headers: { 'x-refresh-token': refreshToken },
+			signal: AbortSignal.timeout(ABS_REFRESH_TIMEOUT_MS)
+		})
+	);
+	const tokens = r.user ? absSignInTokens(r.user) : null;
+	if (!tokens) throw new ServerHttpError(500, 'Audiobookshelf returned no session');
+	return tokens;
+}
+
 export interface AbsItem {
 	id: string;
 	media?: {
@@ -550,18 +625,28 @@ export const audiobookshelf: MediaServerClient = {
 
 	async login(auth, username, password) {
 		const r = await json<{
-			user?: { token?: string; id?: string; username?: string };
+			user?: {
+				token?: string;
+				accessToken?: string;
+				refreshToken?: string;
+				id?: string;
+				username?: string;
+			};
 			serverSettings?: { serverName?: string; id?: string };
 		}>(
 			await call(auth, 'login', {
 				method: 'POST',
+				// The refresh token in the answer, not only in a cookie this app can't use.
+				headers: { 'x-return-tokens': 'true' },
 				body: { username: username.trim(), password: password.trim() }
 			})
 		);
-		if (!r.user?.token || !r.user.id)
+		const tokens = r.user ? absSignInTokens(r.user) : null;
+		if (!tokens || !r.user?.id)
 			throw new ServerHttpError(500, 'Audiobookshelf returned no session');
 		return {
-			token: r.user.token,
+			token: tokens.accessToken,
+			refreshToken: tokens.refreshToken,
 			userId: r.user.id,
 			username: r.user.username ?? username,
 			name: r.serverSettings?.serverName || 'Audiobookshelf',
@@ -571,7 +656,7 @@ export const audiobookshelf: MediaServerClient = {
 
 	async libraries(auth) {
 		const r = await json<{ libraries?: { id: string; name: string; mediaType?: string }[] }>(
-			await call(auth, 'api/libraries', { authorization: bearer(auth.token), authed: true })
+			await call(auth, 'api/libraries', { authorization: bearer, authed: true })
 		);
 		return (r.libraries ?? [])
 			.filter((l) => l.mediaType === 'book')
@@ -588,7 +673,7 @@ export const audiobookshelf: MediaServerClient = {
 		});
 		const r = await json<{ results?: AbsItem[]; total?: number }>(
 			await call(auth, `api/libraries/${libraryId}/items?${q}`, {
-				authorization: bearer(auth.token),
+				authorization: bearer,
 				authed: true
 			})
 		);
@@ -604,6 +689,8 @@ export const audiobookshelf: MediaServerClient = {
 						i.media?.metadata?.title || (fileName ? fileName.replace(/\.[^.]+$/, '') : '') || '',
 					author: i.media?.metadata?.authorName ?? null,
 					duration: i.media?.duration ?? 0,
+					// The token is for servers before 2.17.0, whose tokens never expire: later ones
+					// give covers to anyone, so a link kept past its hour still works.
 					coverUrl: i.media?.coverPath ? `${auth.url}api/items/${i.id}/cover?token=${token}` : null,
 					path: null,
 					fileName,
@@ -618,7 +705,7 @@ export const audiobookshelf: MediaServerClient = {
 		const r = await json<{ libraryItems?: AbsItem[] }>(
 			await call(auth, 'api/items/batch/get', {
 				method: 'POST',
-				authorization: bearer(auth.token),
+				authorization: bearer,
 				authed: true,
 				body: { libraryItemIds: ids }
 			})
@@ -637,7 +724,7 @@ export const audiobookshelf: MediaServerClient = {
 	async streamFiles(auth, id) {
 		const item = await json<AbsItem>(
 			await call(auth, `api/items/${id}?expanded=1`, {
-				authorization: bearer(auth.token),
+				authorization: bearer,
 				authed: true
 			})
 		);
@@ -669,7 +756,7 @@ export const audiobookshelf: MediaServerClient = {
 	async reportProgress(auth, id, p) {
 		await call(auth, `api/me/progress/${id}`, {
 			method: 'PATCH',
-			authorization: bearer(auth.token),
+			authorization: bearer,
 			authed: true,
 			body: {
 				progress: p.percentCompleted,
@@ -680,8 +767,13 @@ export const audiobookshelf: MediaServerClient = {
 		});
 	},
 
+	/** With a session, its refresh token ends it; without, it would live on until it expires. */
 	async logout(auth) {
-		await call(auth, 'logout', { method: 'POST', authorization: bearer(auth.token) });
+		await call(auth, 'logout', {
+			method: 'POST',
+			authorization: bearer(auth.token),
+			headers: auth.refreshToken ? { 'x-refresh-token': auth.refreshToken } : {}
+		});
 	}
 };
 

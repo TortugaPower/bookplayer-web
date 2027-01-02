@@ -24,7 +24,8 @@ import {
 import { serverPlayIsNewer } from '../sync/last-played';
 import { parseRemote, syntheticChapter } from '../library/metadata';
 import { onProgressSaved } from '../integrations/progress';
-import { streamSourceFor } from '../integrations/media-sync';
+import { streamLinkEnds } from '../integrations/abs-session';
+import { streamSourceFor, type StreamSource } from '../integrations/media-sync';
 import {
 	buildTimeline,
 	chapterIndexAt,
@@ -51,7 +52,9 @@ export type ProblemReason =
 	| 'refused'
 	| 'unreachable'
 	/** A server book whose Jellyfin or Audiobookshelf server isn't connected here. */
-	| 'server_missing';
+	| 'server_missing'
+	/** A server book whose server is connected here, but refused its sign-in. */
+	| 'server_expired';
 
 export interface PlaybackProblem {
 	/** The book that was being loaded. */
@@ -59,8 +62,12 @@ export interface PlaybackProblem {
 	/** The file that failed (differs from `item` inside a bound book). */
 	file: LibraryItem;
 	reason: ProblemReason;
-	/** HTTP status for `refused`, host for `unreachable`, provider for `server_missing`. */
+	/** HTTP status for `refused`, host for `unreachable`, provider for `server_missing`, the server's name for `server_expired`. */
 	detail?: string;
+	/** The connection to sign in to again, for `server_expired`. */
+	serverId?: string;
+	/** The list the book was pressed in, to play it from there once it's fixed. */
+	siblings: LibraryItem[];
 	/** True when playback moved on to the next book. */
 	skipped: boolean;
 }
@@ -377,14 +384,16 @@ export class PlayerEngine {
 			if (f.hasLocalFile) await repo.putItem({ ...f, hasLocalFile: false });
 			const server = await streamSourceFor(f);
 			if (token !== this.loadToken) return;
-			if (server.kind === 'missing' && !hasCloudCopy) {
+			const problem = serverProblem(server);
+			if (problem && !hasCloudCopy) {
 				await this.reportAndSkip(
-					'server_missing',
+					problem.reason,
 					item,
 					f,
 					opts.autoplay ?? false,
 					snapshot,
-					server.provider
+					problem.detail,
+					problem.serverId
 				);
 				return;
 			}
@@ -514,9 +523,13 @@ export class PlayerEngine {
 		return url;
 	}
 
-	/** Whether the link the element plays from runs out soon, as in an app left open for days. */
+	/**
+	 * Whether the link the element plays from runs out soon, as in an app left open for
+	 * days, or an hour for Audiobookshelf's. WebKit is silent for seconds on a refused one.
+	 */
 	private get linkRunsOut(): boolean {
-		return this.remoteSource !== null && !linkLasts(this.remoteSource);
+		const link = this.remoteSource;
+		return link !== null && (!linkLasts(link) || streamLinkEnds(link));
 	}
 
 	/** Whether the stream broke at this same place before: then it isn't the link, or the connection. */
@@ -548,20 +561,18 @@ export class PlayerEngine {
 		}
 		let reason: ProblemReason = code === 4 ? 'unsupported' : 'playback';
 		let detail: string | undefined;
+		let serverId: string | undefined;
 		if (this.remoteSource) {
 			const diag = await diagnoseRemote(this.remoteSource);
 			reason = diag.reason;
 			detail = diag.detail;
-			// A book streamed from a media server on another device was never
-			// uploaded: the cloud has no file for it (S3 answers 404, CloudFront 403).
-			// Point at the server to connect.
-			if (reason === 'refused' && (detail === '404' || detail === '403') && file) {
+			// A book streamed from a media server was never uploaded: the cloud has no
+			// file for it (S3 answers 404, CloudFront 403). Point at the server to connect,
+			// or to sign in to again, as when the server itself refuses the sign-in (401).
+			if (reason === 'refused' && ['401', '403', '404'].includes(detail ?? '') && file) {
 				try {
-					const server = await streamSourceFor(file);
-					if (server.kind === 'missing') {
-						reason = 'server_missing';
-						detail = server.provider;
-					}
+					const problem = serverProblem(await streamSourceFor(file), detail === '401');
+					if (problem) ({ reason, detail, serverId } = problem);
 				} catch (err) {
 					// Only a better message: the refusal is still reported.
 					console.warn('Could not check the server a book streams from', err);
@@ -571,7 +582,7 @@ export class PlayerEngine {
 		// Another book was pressed meanwhile: this isn't its problem.
 		if (token !== this.loadToken) return;
 		if (this.state.playing && this.playedThisLoad) this.advanceOnFailure = true;
-		await this.reportAndSkip(reason, this.state.item, file, undefined, undefined, detail);
+		await this.reportAndSkip(reason, this.state.item, file, undefined, undefined, detail, serverId);
 	}
 
 	/** Go on at the same place from a new link. False when there is none, or it's refused too. */
@@ -600,6 +611,26 @@ export class PlayerEngine {
 		}
 	}
 
+	/**
+	 * A bound book has no source for the file it moves to: if its server refused, say so and
+	 * stop there. False for one that's only away: the book stays loaded, to try again.
+	 */
+	private async reportRefusal(file: LibraryItem): Promise<boolean> {
+		const token = this.loadToken;
+		const problem = serverProblem(await streamSourceFor(file));
+		if (!problem || problem.reason === 'server_missing') return false;
+		if (token !== this.loadToken) return true;
+		// What asked for the file goes no further.
+		this.loadToken++;
+		// Opening the book isn't listening to it: only a jump, or a file that ended, is a place to keep.
+		if (this.fileIndex >= 0) await this.saveProgress(true);
+		// A play loads it again from there, not the file it was in.
+		this.fileIndex = -1;
+		const { reason, detail, serverId } = problem;
+		await this.reportAndSkip(reason, this.state.item, file, undefined, undefined, detail, serverId);
+		return true;
+	}
+
 	private async loadFileAt(position: number, autoplay: boolean, token: number): Promise<void> {
 		const t = this.state.timeline!;
 		const idx = fileIndexAt(t, position);
@@ -609,8 +640,8 @@ export class PlayerEngine {
 		let src: string | null = null;
 		if (idx !== this.fileIndex || this.linkRunsOut) {
 			const loaded = idx === this.fileIndex ? this.remoteSource : null;
-			src = await this.sourceFor(file.item).catch((err) => {
-				if (!loaded) throw err;
+			src = await this.sourceFor(file.item).catch(async (err) => {
+				if (!loaded && !(await this.reportRefusal(file.item))) throw err;
 				return loaded;
 			});
 			if (token !== this.loadToken) return;
@@ -1042,7 +1073,8 @@ export class PlayerEngine {
 	/**
 	 * Surface a playback problem. When there is a next book, playback moves on
 	 * to it once the user closes the problem (`dismissProblem`), so a run of
-	 * missing books shows one problem at a time instead of racing past them.
+	 * missing books shows one problem at a time instead of racing past them. Not
+	 * from a sign-in that ended: the next ones may well be on the same server.
 	 */
 	private async reportAndSkip(
 		reason: ProblemReason,
@@ -1051,14 +1083,24 @@ export class PlayerEngine {
 		// A pressed book too: one that can't load never got to play.
 		autoplay = this.wantsPlay,
 		snapshot?: ReturnType<PlayerEngine['snapshot']>,
-		detail?: string
+		detail?: string,
+		serverId?: string
 	): Promise<void> {
 		if (!item) return;
 		const playable = this.siblings.filter((s) => s.type !== ItemType.FOLDER);
 		const i = playable.findIndex((s) => s.uuid === item.uuid);
-		const next = i === -1 || !this.advanceOnFailure ? null : (playable[i + 1] ?? null);
+		const advance = this.advanceOnFailure && reason !== 'server_expired';
+		const next = i === -1 || !advance ? null : (playable[i + 1] ?? null);
 		this.emit({
-			problem: { item, file: file ?? item, reason, detail, skipped: !!next },
+			problem: {
+				item,
+				file: file ?? item,
+				reason,
+				detail,
+				serverId,
+				siblings: this.siblings,
+				skipped: !!next
+			},
 			loading: false,
 			pendingPlay: false,
 			error: null
@@ -1473,6 +1515,21 @@ async function filesOf(item: LibraryItem): Promise<LibraryItem[]> {
 	return (await repo.childrenOf(item.relativePath))
 		.filter((c) => c.type === ItemType.BOOK)
 		.sort((a, b) => a.orderRank - b.orderRank);
+}
+
+/**
+ * Why a book's media server won't play it, or null. `refused`: its link was answered 401,
+ * which for Jellyfin only the stream tells: its files aren't looked up first.
+ */
+function serverProblem(
+	server: StreamSource,
+	refused = false
+): Pick<PlaybackProblem, 'reason' | 'detail' | 'serverId'> | null {
+	if (server.kind === 'missing') return { reason: 'server_missing', detail: server.provider };
+	if (server.kind === 'refused') return { reason: 'refused', detail: String(server.status) };
+	if (server.kind === 'expired' || (server.kind === 'url' && refused))
+		return { reason: 'server_expired', detail: server.server.name, serverId: server.server.id };
+	return null;
 }
 
 /** Why a remote file failed: the server refused it, it was unreachable, or it loaded but cannot be decoded. */

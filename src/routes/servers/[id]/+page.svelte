@@ -77,6 +77,13 @@
 	let detail = $state<ServerBook | null>(null);
 	let showDetail = $state(false);
 	let showReauth = $state(false);
+	// The server as it was when the sheet opened: the live one is replaced on every
+	// connection change (a token refresh), which would reset the form mid-password.
+	let reauthServer = $state<Connection | null>(null);
+	function signInAgain() {
+		reauthServer = server;
+		showReauth = true;
+	}
 	let working = $state<string | null>(null);
 	let sentinel = $state<HTMLElement>();
 
@@ -131,7 +138,9 @@
 			const client = clientFor(c.kind);
 			const auth = await serverAuth(c);
 			if (!auth.token) throw new SessionExpiredError();
-			libraries = await client.libraries(auth);
+			const found = await client.libraries(auth);
+			if (serverId !== id) return;
+			libraries = found;
 			if (!libraries.length) {
 				problem = 'no-libraries';
 				return;
@@ -143,7 +152,12 @@
 			if (c.server?.expired) await updateServer(c.id, { server: { expired: false } });
 			await loadMore();
 		} catch (err) {
+			// Another server was picked meanwhile: this isn't its problem.
+			if (serverId !== id) return;
 			fail(err);
+			// Signed out (a server updated to Audiobookshelf 3.0.0, a session ended):
+			// straight to the password. Cancelling leaves the notice and its button.
+			if (err instanceof SessionExpiredError) signInAgain();
 		} finally {
 			loading = false;
 		}
@@ -481,9 +495,7 @@
 	{#if problem === 'expired'}
 		<div class="notice">
 			<p>{m.server_session_expired({ name: server?.name ?? '' })}</p>
-			<button type="button" class="btn primary" onclick={() => (showReauth = true)}
-				>{m.server_sign_in()}</button
-			>
+			<button type="button" class="btn primary" onclick={signInAgain}>{m.server_sign_in()}</button>
 		</div>
 	{:else if problem === 'unreachable'}
 		<div class="notice">
@@ -574,7 +586,7 @@
 	onstream={(b) => act('stream', [b])}
 	ondownload={(b) => act('download', [b])}
 />
-<AddServerSheet bind:open={showReauth} reauth={server} />
+<AddServerSheet bind:open={showReauth} reauth={reauthServer} />
 <ServerPlacementSheet bind:open={showPlacement} items={placed} />
 
 <style>

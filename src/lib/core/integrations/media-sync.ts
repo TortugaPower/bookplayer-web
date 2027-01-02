@@ -40,7 +40,14 @@ import {
 } from './media-servers';
 import { sanitize, splitExtension, volumeChildFileNames } from './media-names';
 import type { Connection } from './connections';
-import { hostIdFor, isServerKind, markExpired, serverAuth, serverForResource } from './servers';
+import {
+	hostIdFor,
+	isServerKind,
+	markExpired,
+	serverAuth,
+	serverForResource,
+	serverHeaders
+} from './servers';
 
 /** Every server-backed link, by `<provider>:<providerId>`, to mark books already in the library. */
 export async function linkedServerItems(): Promise<Set<string>> {
@@ -68,8 +75,7 @@ function safeFileName(name: string): string {
 async function fetchCover(c: Connection, book: ServerBook): Promise<Blob | null> {
 	if (!book.coverUrl) return null;
 	try {
-		const auth = await serverAuth(c);
-		const res = await appFetch(book.coverUrl, { headers: auth.headers });
+		const res = await appFetch(book.coverUrl, { headers: await serverHeaders(c) });
 		if (!res.ok) return null;
 		const blob = await res.blob();
 		return blob.type.startsWith('image/') ? blob : null;
@@ -263,7 +269,7 @@ async function downloadToStore(req: {
 	} catch {
 		throw new UnreachableError(req.url);
 	}
-	if (res.status === 401 || res.status === 403) throw new SessionExpiredError();
+	if (res.status === 401) throw new SessionExpiredError();
 	if (!res.ok) throw new ServerHttpError(res.status, `HTTP ${res.status}`);
 	if (!res.body || /zip/i.test(res.headers.get('content-type') ?? '')) {
 		await res.body?.cancel().catch(() => {});
@@ -307,7 +313,7 @@ async function downloadNatively(
 		if (message.startsWith('io: ')) throw new Error(message.slice(4), { cause: err });
 		throw new UnreachableError(req.url, message);
 	}
-	if (r.status === 401 || r.status === 403) throw new SessionExpiredError();
+	if (r.status === 401) throw new SessionExpiredError();
 	if (r.status < 200 || r.status >= 300) throw new ServerHttpError(r.status, `HTTP ${r.status}`);
 	if (/zip/i.test(r.contentType ?? '')) throw new MultiFileError();
 	if (r.written === 0 || isZip(r.head)) {
@@ -392,7 +398,9 @@ async function download(
 		const keys: string[] = [];
 		try {
 			if (parts.length > 1) {
-				for (const f of parts) keys.push(await downloadToStore(client.fileRequest(auth, f.path)));
+				// A token per file, current when it starts: a long download outlives it.
+				for (const f of parts)
+					keys.push(await downloadToStore(client.fileRequest(await serverAuth(c), f.path)));
 				const { volume } = await buildVolume(b, parts);
 				await repo.putItem(volume);
 				// Parent first: the server files the books under the volume's path.
@@ -426,9 +434,10 @@ async function download(
 				result.added.push((await repo.getItem(volume.uuid)) ?? volume);
 			} else {
 				// Audiobookshelf's item download is a zip for a book stored in a folder: ask for its file.
+				const now = await serverAuth(c);
 				const req = parts[0]
-					? client.fileRequest(auth, parts[0].path)
-					: client.downloadRequest(auth, b.id);
+					? client.fileRequest(now, parts[0].path)
+					: client.downloadRequest(now, b.id);
 				keys.push(await downloadToStore(req));
 				const imported = await importStored([{ key: keys[0], name }], null, { kind: 'here' });
 				for (const item of imported.imported) {
@@ -462,8 +471,24 @@ async function download(
 
 // ---------- playback ----------
 
+/**
+ * Where a book streams from: a server link; `missing`, a server this device
+ * hasn't connected (or no file on it); `expired`, a connected server that
+ * refused its sign-in, to sign in again; `refused`, signed in but not allowed
+ * to open it (a 403); `none`, not a server book.
+ */
 export type StreamSource =
-	{ kind: 'url'; url: string } | { kind: 'missing'; provider: string } | { kind: 'none' };
+	| { kind: 'url'; url: string; server: StreamServer }
+	| { kind: 'missing'; provider: string }
+	| { kind: 'expired'; server: StreamServer }
+	| { kind: 'refused'; status: number }
+	| { kind: 'none' };
+
+/** The connection a book streams through, by its name here. */
+export interface StreamServer {
+	id: string;
+	name: string;
+}
 
 const streams = (r: ExternalResource) =>
 	isServerKind(r.providerName) && (r.syncStatus === 'stream' || r.syncStatus === 'downloaded');
@@ -547,21 +572,29 @@ export async function streamSourceFor(item: LibraryItem): Promise<StreamSource> 
 	const server = await serverForResource(link);
 	if (!server || !isServerKind(server.kind))
 		return { kind: 'missing', provider: link.providerName };
-	const auth = await serverAuth(server);
-	if (!auth.token) return { kind: 'missing', provider: link.providerName };
+	const through: StreamServer = { id: server.id, name: server.name };
 	const client = clientFor(server.kind);
+	let auth: ServerAuth;
 	let files: StreamFile[] | null;
 	try {
+		auth = await serverAuth(server, LOOKUP_TIMEOUT_MS);
+		// Ended, or unreadable (browser data reset): signing in again is the way back.
+		if (!auth.token) throw new SessionExpiredError();
 		files = await lookUpFiles(server, auth, link.providerId);
 	} catch (err) {
-		if (err instanceof SessionExpiredError) await markExpired(server.id);
-		else console.warn('Could not look up the files of', link.providerId, err);
+		if (err instanceof SessionExpiredError) {
+			await markExpired(server.id);
+			return { kind: 'expired', server: through };
+		}
+		if (err instanceof ServerHttpError && err.status === 403)
+			return { kind: 'refused', status: 403 };
+		console.warn('Could not look up the files of', link.providerId, err);
 		return { kind: 'missing', provider: link.providerName };
 	}
 	// One URL per item (Jellyfin): only an item's own link names it.
 	if (files === null) {
 		return owner.item.uuid === item.uuid
-			? { kind: 'url', url: client.mediaUrl(auth, link.providerId) }
+			? { kind: 'url', url: client.mediaUrl(auth, link.providerId), server: through }
 			: { kind: 'missing', provider: link.providerName };
 	}
 	// A book plays one file; a volume's book plays its own.
@@ -572,7 +605,7 @@ export async function streamSourceFor(item: LibraryItem): Promise<StreamSource> 
 				: null
 			: await fileForChild(item, owner.item, files);
 	return file
-		? { kind: 'url', url: client.fileUrl(auth, file.path) }
+		? { kind: 'url', url: client.fileUrl(auth, file.path), server: through }
 		: { kind: 'missing', provider: link.providerName };
 }
 
@@ -637,6 +670,6 @@ export async function runServerTask(task: SyncTask): Promise<void> {
 		// Unreachable retries; anything the server refuses is final, like Android.
 		if (err instanceof UnreachableError) throw err;
 		if (err instanceof SessionExpiredError) await markExpired(server.id);
-		else if (err instanceof ServerHttpError && ![400, 404].includes(err.status)) throw err;
+		else if (err instanceof ServerHttpError && ![400, 403, 404].includes(err.status)) throw err;
 	}
 }
