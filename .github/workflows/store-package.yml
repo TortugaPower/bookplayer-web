@@ -239,7 +239,7 @@ jobs:
             app[key]?.Id ?? app[key]?.id ?? ""
           ' <<< "$app")"
           if [ -n "$pending" ]; then
-            echo "::error::Partner Center has a submission in progress ($pending). In certification: wait until it's published. A draft, or one that failed: submit or delete it there. Then run Store package by hand for the newest tag, with publish on."
+            echo "::error::Partner Center has a submission in progress ($pending). In certification: wait until it's published. Left by a run that failed: delete it there, since it can still hold the old package. A draft of yours: submit or delete it there. Then run Store package by hand for the newest tag, with publish on."
             exit 1
           fi
 
