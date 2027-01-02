@@ -5,8 +5,14 @@ const appFetch = vi.fn<(url: string, init: RequestInit) => Promise<Response>>();
 vi.mock('../net', () => ({ appFetch }));
 vi.mock('../platform', () => ({ isTauri: () => false }));
 
-const { SessionExpiredError, UnreachableError, absRefresh, absSignInTokens, audiobookshelf } =
-	await import('./media-servers');
+const {
+	SessionExpiredError,
+	UnreachableError,
+	absRefresh,
+	absSignInTokens,
+	audiobookshelf,
+	jellyfin
+} = await import('./media-servers');
 
 const reply = (body: unknown, status = 200) =>
 	new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -151,4 +157,10 @@ describe('signing out', () => {
 		await audiobookshelf.logout({ ...base, token: 'legacy' });
 		expect(sent().headers['x-refresh-token']).toBeUndefined();
 	});
+});
+
+it('streams from Jellyfin 12 too', () => {
+	expect(jellyfin.mediaUrl({ ...base, token: 'key' }, 'dune')).toBe(
+		'https://abs.test/Items/dune/Download?ApiKey=key'
+	);
 });
