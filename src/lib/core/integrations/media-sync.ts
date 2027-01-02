@@ -699,8 +699,8 @@ export async function runServerTask(task: SyncTask): Promise<void> {
 		hostId: p.hostId ?? null
 	});
 	let away: unknown;
-	// In turn, until one takes it, as on the phones. Never all at once: two of them may be
-	// two people's accounts on one server, and this place is only the first one's.
+	// In turn, until one takes it, as on the phones. Never all at once: one server can be
+	// saved at two addresses, for two people, and this place is only the first one's.
 	for (const server of servers) {
 		try {
 			await clientFor(server.kind as ServerKind).reportProgress(

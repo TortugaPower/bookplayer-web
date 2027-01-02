@@ -108,6 +108,15 @@ describe('the servers that may have a book', () => {
 		expect(await ids('audiobookshelf', 'server-settings')).toEqual([['home', 'friend'], true]);
 	});
 
+	it("are never a second person's account on one server, whose place would be overwritten", async () => {
+		const home = saved('home', 'https://home.test/');
+		saved('bob', 'https://Home.test:443/');
+		saved('friend', 'https://friend.test/');
+		for (const host of ['server-settings', 'https://old.test'])
+			expect((await ids('audiobookshelf', host))[0]).toEqual(['home', 'friend']);
+		expect((await ids('audiobookshelf', hostIdFor(home)))[0]).toEqual(['home']);
+	});
+
 	it("are only the book's own for Jellyfin, whose ids two servers can share", async () => {
 		const jelly = saved('jelly', 'https://jelly.test/', 'jellyfin', 'GUID-1');
 		expect(hostIdFor(jelly)).toBe('GUID-1');

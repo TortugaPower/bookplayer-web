@@ -142,7 +142,11 @@ export async function serversForResource(
 			saved.find((c) => canonicalServerKey(c.server!.url) === r.hostId));
 	if (own) return { servers: [own], known: true };
 	if (r.providerName !== 'audiobookshelf') return { servers: [], known: false };
-	return { servers: saved, known: host === SHARED_ABS_ID };
+	// One account per address, the first as above: another one there is somebody else's,
+	// and a place sent to it would overwrite theirs.
+	const byAddress = new Map<string, Connection>();
+	for (const c of saved) if (!byAddress.has(hostIdFor(c))) byAddress.set(hostIdFor(c), c);
+	return { servers: [...byAddress.values()], known: host === SHARED_ABS_ID };
 }
 
 /**
