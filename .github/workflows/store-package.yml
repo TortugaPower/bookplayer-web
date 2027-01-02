@@ -180,6 +180,9 @@ jobs:
     needs: pack
     if: inputs.publish
     runs-on: windows-latest
+    # msstore waits for Partner Center with no limit of its own, and can hang there for hours.
+    # The next release waits for this run to end, direct downloads included.
+    timeout-minutes: 30
     environment: store
     defaults:
       run:
