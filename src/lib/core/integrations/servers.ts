@@ -127,7 +127,8 @@ function endServerSession(c: Connection): void {
  * ids are random, so only the one that has the book knows it. Never Jellyfin's,
  * made from the files' paths: two servers can share one.
  *
- * `known`: one of them does have it, as with the shared id, whose link was made here.
+ * `known`: worth waiting for one that's away. Its own server is, and so is any of them
+ * for a link with the shared id, most likely made here.
  */
 export async function serversForResource(
 	r: Pick<ExternalResource, 'providerName' | 'hostId'>

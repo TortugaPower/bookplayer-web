@@ -698,12 +698,14 @@ export async function runServerTask(task: SyncTask): Promise<void> {
 		providerName: p.providerName,
 		hostId: p.hostId ?? null
 	});
-	const { providerId } = p;
-	const sends = servers.map(async (server) => {
+	let away: unknown;
+	// In turn, until one takes it, as on the phones. Never all at once: two of them may be
+	// two people's accounts on one server, and this place is only the first one's.
+	for (const server of servers) {
 		try {
 			await clientFor(server.kind as ServerKind).reportProgress(
 				await serverAuth(server),
-				providerId,
+				p.providerId,
 				{
 					currentTime: p.currentTime ?? 0,
 					percentCompleted: p.percentCompleted ?? 0,
@@ -711,20 +713,17 @@ export async function runServerTask(task: SyncTask): Promise<void> {
 					lastPlayDate: p.lastPlayDate ?? null
 				}
 			);
+			return;
 		} catch (err) {
 			if (err instanceof SessionExpiredError) await markExpired(server.id);
-			throw err;
-		}
-	});
-	// The book's server takes it, and any other answers that it has no such item.
-	await Promise.any(sends).catch(({ errors }: AggregateError) => {
-		// Unreachable retries; anything the server refuses is final, like Android. So is a
-		// server that may not have the book: retried, it would hold up every other's place.
-		const away = errors.find(
-			(err) =>
+			else if (
 				err instanceof UnreachableError ||
 				(err instanceof ServerHttpError && ![400, 403, 404].includes(err.status))
-		);
-		if (known && away) throw away;
-	});
+			)
+				away ??= err;
+		}
+	}
+	// Unreachable retries; anything the server refuses is final, like Android. So is one that
+	// may not have the book: retried, it would hold up every other's place.
+	if (known && away) throw away;
 }

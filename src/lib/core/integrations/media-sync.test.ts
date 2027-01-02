@@ -362,14 +362,20 @@ describe("an Audiobookshelf book whose own server isn't here", () => {
 		const away = () => Promise.reject(new UnreachableError('home'));
 		afterEach(() => void reportProgress.mockImplementation(async () => undefined));
 
-		it('reaches the one that has it, whatever the other says, or when it says nothing', async () => {
+		it('reaches the one that has it, whatever the one before says', async () => {
 			const signedOut = () => Promise.reject(new SessionExpiredError());
-			for (const home of [notHere, signedOut, away, () => new Promise<void>(() => {})]) {
+			for (const home of [notHere, signedOut, away]) {
 				taken({ home: home as () => Promise<void>, friend: async () => undefined });
 				await expect(runServerTask(task)).resolves.toBeUndefined();
 				expect(reportProgress).toHaveBeenCalledTimes(2);
 			}
 			expect(markExpired.mock.calls).toEqual([['home']]);
+		});
+
+		it('is written once: the other may be another person on the same server', async () => {
+			taken({ home: async () => undefined, friend: async () => undefined });
+			await runServerTask(task);
+			expect(reportProgress.mock.calls.map(([auth]) => auth.url)).toEqual(['https://home/']);
 		});
 
 		it('waits for one that is away only when one of them is known to have it', async () => {
