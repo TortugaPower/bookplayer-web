@@ -232,6 +232,10 @@ jobs:
     with:
       tag: ${{ github.ref_name }}
       publish: true
+    # Without this the store environment's secrets arrive empty: a called workflow only gets
+    # what its caller passes. The repository has no secrets outside its environments, and the
+    # pack job names none, so it still gets nothing.
+    secrets: inherit
 
   publish:
     name: Publish
