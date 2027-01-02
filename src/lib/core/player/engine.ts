@@ -11,7 +11,7 @@ import { clamp } from '../time';
 import * as repo from '../library/repository';
 import { getFiles } from '../storage/files';
 import { appFetch } from '../net';
-import { isIOS, isTauri } from '../platform';
+import { isIOS, isTauri, isWebKit } from '../platform';
 import { audioExists, audioOpen, audioUrl } from '../library/audio';
 import { ensureVideoArtwork } from '../library/thumbnail';
 import {
@@ -265,7 +265,7 @@ export class PlayerEngine {
 		a.addEventListener('playing', () => {
 			this.playedThisLoad = true;
 			// WebKit says so before it has the data: then its moving ends it (onTimeUpdate).
-			if (hasDataHere(a)) this.emit({ loading: false });
+			if (loadedUntil(a)) this.emit({ loading: false });
 		});
 		a.addEventListener('error', () => void this.onMediaError());
 		a.addEventListener('durationchange', () => void this.healDuration());
@@ -568,6 +568,28 @@ export class PlayerEngine {
 	private get linkRunsOut(): boolean {
 		const link = this.remoteSource;
 		return link !== null && (!linkLasts(link) || streamLinkEnds(link));
+	}
+
+	/**
+	 * In WebKit, a book that plays on gets a new link minutes before an Audiobookshelf one
+	 * ends: refused, WebKit asks again without a pause for as long as its loaded sound lasts.
+	 * Other browsers ask once and get one then (`onMediaError`), so they skip this: a new link
+	 * is a short silence, and an MP3 with a varying bit rate goes on a little off its place.
+	 */
+	private async renewServerLink(): Promise<void> {
+		const a = this.audio!;
+		const file = this.currentFile();
+		if (!isWebKit() || !file || !this.remoteSource || !streamLinkEnds(this.remoteSource)) return;
+		// Loaded to its end, a file asks for nothing more, and the next one brings its own link.
+		if (loadedUntil(a) > a.duration - 1) return;
+		const moves = this.moves;
+		const server = await streamSourceFor(file.item);
+		// None to be had now, or one that ends as soon (the sign-in couldn't be renewed yet, or
+		// this device's clock is wrong): play on.
+		if (server.kind !== 'url' || streamLinkEnds(server.url)) return;
+		// A move to the place it has reached takes the new link, as Play does. Not after a pause,
+		// a jump or another book pressed meanwhile: each of those gets one by itself.
+		if (this.state.playing && moves === this.moves) await this.seek(this.state.position);
 	}
 
 	/** Whether the stream broke at this same place before: then it isn't the link, or the connection. */
@@ -1268,8 +1290,10 @@ export class PlayerEngine {
 		const moving = this.state.playing && position > this.state.position + 0.05;
 		this.emit({ position, chapterIndex, ...(moving ? { loading: false } : {}) });
 		this.checkChapterSleep();
-		if (this.state.playing && Date.now() - this.lastSaveAt > SAVE_INTERVAL_MS)
+		if (this.state.playing && Date.now() - this.lastSaveAt > SAVE_INTERVAL_MS) {
 			void this.saveProgress();
+			void this.renewServerLink();
+		}
 	}
 
 	/**
@@ -1583,9 +1607,10 @@ async function diagnoseRemote(url: string): Promise<{ reason: ProblemReason; det
 	}
 }
 
-/** Whether the element has loaded the spot it is at. */
-function hasDataHere(a: HTMLMediaElement): boolean {
+/** Up to where the element has loaded from the spot it is at; 0 when it hasn't that spot. */
+function loadedUntil(a: HTMLMediaElement): number {
 	for (let i = 0; i < a.buffered.length; i++)
-		if (a.buffered.start(i) <= a.currentTime && a.currentTime < a.buffered.end(i)) return true;
-	return false;
+		if (a.buffered.start(i) <= a.currentTime && a.currentTime < a.buffered.end(i))
+			return a.buffered.end(i);
+	return 0;
 }
