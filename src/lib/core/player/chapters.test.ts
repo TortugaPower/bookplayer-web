@@ -13,9 +13,10 @@ vi.mock('../library/audio', () => ({
 	audioExists: vi.fn(),
 	audioUrl: vi.fn()
 }));
-vi.mock('../integrations/media-sync', () => ({
-	streamSourceFor: vi.fn(async () => ({ kind: 'none' }))
+const streamSourceFor = vi.fn<(...a: unknown[]) => Promise<unknown>>(async () => ({
+	kind: 'none'
 }));
+vi.mock('../integrations/media-sync', () => ({ streamSourceFor }));
 vi.mock('../sync/engine', () => ({
 	freshRemoteURL: vi.fn(async () => 'https://bucket.s3.amazonaws.com/book.m4b?sig'),
 	queueUpdate: vi.fn(),
@@ -64,6 +65,13 @@ describe('chapters of a cloud book', () => {
 		const got = await chaptersFor(new PlayerEngine());
 		expect(got.map((c) => c.title)).toEqual(['One', 'Two']);
 		expect(stored.get('b1')?.map((c) => c.title)).toEqual(['One', 'Two']);
+	});
+
+	it("doesn't wait again for a server the load found away", async () => {
+		parseRemote.mockResolvedValue(parsed);
+		const engine = Object.assign(new PlayerEngine(), { away: new Set(['home']) });
+		await chaptersFor(engine as unknown as InstanceType<typeof PlayerEngine>);
+		expect(streamSourceFor).toHaveBeenLastCalledWith(book, new Set(['home']));
 	});
 
 	it("plays with one chapter when they can't be read, without storing it", async () => {

@@ -154,6 +154,11 @@ export class PlayerEngine {
 	 * the wrong file, or end the book.
 	 */
 	private reconnecting: Promise<boolean> | null = null;
+	/**
+	 * Media servers the load couldn't reach: it waits for each once, not for every file, and
+	 * the book goes on from its cloud copy. The next load asks again.
+	 */
+	private away = new Set<string>();
 	private lastSaveAt = 0;
 	/**
 	 * What a play waits for first (the sync engine's waitForPlay, set by the app):
@@ -343,6 +348,7 @@ export class PlayerEngine {
 		const token = ++this.loadToken;
 		this.resignedAt = null;
 		this.reconnecting = null;
+		this.away = new Set();
 		if (!opts.adopting) await this.saveBeforeLeaving();
 		this.clearSleepIfChapterArmed(item);
 		this.emit({
@@ -390,7 +396,7 @@ export class PlayerEngine {
 			if (token !== this.loadToken) return;
 			const hasCloudCopy = !!f.remoteURL || f.synced;
 			if (f.hasLocalFile) await repo.putItem({ ...f, hasLocalFile: false });
-			const server = await streamSourceFor(f);
+			const server = await streamSourceFor(f, this.away);
 			if (token !== this.loadToken) return;
 			const problem = serverProblem(server);
 			if (problem && !hasCloudCopy) {
@@ -491,7 +497,7 @@ export class PlayerEngine {
 				if (meta.artwork && !(await repo.getArtwork(file.uuid)))
 					await repo.putArtwork(file.uuid, meta.artwork);
 			} else {
-				const server = await streamSourceFor(file);
+				const server = await streamSourceFor(file, this.away);
 				const url = server.kind === 'url' ? server.url : await freshRemoteURL(file);
 				const meta = url ? await parseRemote(url, file.duration) : null;
 				// Unread (offline, a refused link): play with one chapter for now, but don't
@@ -514,6 +520,11 @@ export class PlayerEngine {
 		return chapters;
 	}
 
+	/** A copy: a server that drops out once the book plays is asked again on the next try. */
+	private get awayAtLoad(): Set<string> {
+		return new Set(this.away);
+	}
+
 	private async sourceFor(file: LibraryItem, forceResign = false): Promise<string> {
 		const files = await getFiles();
 		const local = await audioUrl(file);
@@ -525,8 +536,21 @@ export class PlayerEngine {
 			return local;
 		}
 		// A connected media server comes first; BookPlayer's cloud copy is the fallback.
-		const server = await streamSourceFor(file);
-		const url = server.kind === 'url' ? server.url : await freshRemoteURL(file, forceResign);
+		const away = this.away;
+		let server = await streamSourceFor(file, this.awayAtLoad);
+		let url: string | null;
+		if (server.kind === 'url') url = server.url;
+		else
+			url = await freshRemoteURL(file, forceResign).catch((err) => {
+				if (away.size === 0) throw err;
+				return null;
+			});
+		if (!url && away.size > 0) {
+			// The cloud hasn't it: the servers the load couldn't reach may be back by now.
+			away.clear();
+			server = await streamSourceFor(file, away);
+			if (server.kind === 'url') url = server.url;
+		}
 		if (!url) throw new Error('No playable URL');
 		this.remoteSource = url;
 		// Our storage lets any page read it, and so does a media server the web app can talk
@@ -609,7 +633,10 @@ export class PlayerEngine {
 			// or to sign in to again, as when the server itself refuses the sign-in (401).
 			if (reason === 'refused' && ['401', '403', '404'].includes(detail ?? '') && file) {
 				try {
-					const problem = serverProblem(await streamSourceFor(file), detail === '401');
+					const problem = serverProblem(
+						await streamSourceFor(file, this.awayAtLoad),
+						detail === '401'
+					);
 					if (problem) ({ reason, detail, serverId } = problem);
 				} catch (err) {
 					// Only a better message: the refusal is still reported.
@@ -653,7 +680,7 @@ export class PlayerEngine {
 	 */
 	private async reportRefusal(file: LibraryItem): Promise<boolean> {
 		const token = this.loadToken;
-		const problem = serverProblem(await streamSourceFor(file));
+		const problem = serverProblem(await streamSourceFor(file, this.awayAtLoad));
 		if (!problem || problem.reason === 'server_missing') return false;
 		if (token !== this.loadToken) return true;
 		// What asked for the file goes no further.
