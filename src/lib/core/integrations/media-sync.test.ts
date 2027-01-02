@@ -244,6 +244,28 @@ describe('a book whose server refused its sign-in', () => {
 		warn.mockRestore();
 	});
 
+	it("isn't asked again in the same play once it couldn't be reached", async () => {
+		const books = [book('j12', 'Dune'), book('j13', 'Emma'), book('j14', 'Ubik')];
+		const [first, second, third] = (await streamBooks(server, books)).added;
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		streamFiles.mockClear();
+		streamFiles.mockRejectedValueOnce(new UnreachableError('https://abs/'));
+		const away = new Set<string>();
+		for (const file of [first, second])
+			expect(await streamSourceFor(file, away)).toMatchObject({ kind: 'missing' });
+		expect(streamFiles).toHaveBeenCalledTimes(1);
+		// The next play asks, and finds it back.
+		await streamSourceFor(second, new Set());
+		expect(streamFiles).toHaveBeenCalledTimes(2);
+
+		// One that answers, if only to refuse, is there.
+		streamFiles.mockRejectedValueOnce(new ServerHttpError(502, 'HTTP 502'));
+		const answered = new Set<string>();
+		await streamSourceFor(third, answered);
+		expect(answered.size).toBe(0);
+		warn.mockRestore();
+	});
+
 	it('a server not saved here is still missing', async () => {
 		const single = (await streamBooks(server, [book('j8', 'Dune')])).added[0];
 		serversForResource.mockResolvedValueOnce({ servers: [], known: false });

@@ -584,7 +584,12 @@ type Answer =
 	| { kind: 'files'; server: Connection; auth: ServerAuth; files: StreamFile[] | null }
 	| Exclude<StreamSource, { kind: 'url' | 'none' }>;
 
-async function ask(server: Connection, link: ExternalResource): Promise<Answer> {
+async function ask(
+	server: Connection,
+	link: ExternalResource,
+	away?: Set<string>
+): Promise<Answer> {
+	if (away?.has(server.id)) return { kind: 'missing', provider: link.providerName };
 	try {
 		const auth = await serverAuth(server, LOOKUP_TIMEOUT_MS);
 		// Ended, or unreadable (browser data reset): signing in again is the way back.
@@ -597,6 +602,7 @@ async function ask(server: Connection, link: ExternalResource): Promise<Answer> 
 		}
 		if (err instanceof ServerHttpError && err.status === 403)
 			return { kind: 'refused', status: 403 };
+		if (err instanceof UnreachableError) away?.add(server.id);
 		console.warn('Could not look up the files of', link.providerId, err);
 		return { kind: 'missing', provider: link.providerName };
 	}
@@ -607,11 +613,11 @@ async function ask(server: Connection, link: ExternalResource): Promise<Answer> 
  * server, without waiting for one that's away. With none, a sign-in that ended
  * is said first, since that server may be the one.
  */
-async function firstWithFiles(link: ExternalResource): Promise<Answer> {
+async function firstWithFiles(link: ExternalResource, away?: Set<string>): Promise<Answer> {
 	const { servers } = await serversForResource(link);
 	// The one that had it a moment ago, for a volume's next book.
 	const kept = servers.filter((s) => keptFiles(s, link.providerId)?.found);
-	const answers = (kept.length ? kept : servers).map((s) => ask(s, link));
+	const answers = (kept.length ? kept : servers).map((s) => ask(s, link, away));
 	const found = answers.map(async (a) => {
 		const answer = await a;
 		if (answer.kind !== 'files' || answer.files?.length === 0) throw answer;
@@ -627,12 +633,19 @@ async function firstWithFiles(link: ExternalResource): Promise<Answer> {
 	});
 }
 
-/** Where a book without a local file streams from, when it is a server book. */
-export async function streamSourceFor(item: LibraryItem): Promise<StreamSource> {
+/**
+ * Where a book without a local file streams from, when it is a server book. `away`
+ * keeps the servers that couldn't be reached, and they aren't asked again: one play
+ * asks for each of a book's files, and each would wait as long as the first.
+ */
+export async function streamSourceFor(
+	item: LibraryItem,
+	away?: Set<string>
+): Promise<StreamSource> {
 	const owner = await ownerOf(item);
 	if (!owner) return { kind: 'none' };
 	const { link } = owner;
-	const answer = await firstWithFiles(link);
+	const answer = await firstWithFiles(link, away);
 	if (answer.kind !== 'files') return answer;
 	const { server, auth, files } = answer;
 	const client = clientFor(server.kind as ServerKind);

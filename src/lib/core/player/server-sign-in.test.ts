@@ -5,7 +5,7 @@ import type { StreamSource } from '../integrations/media-sync';
 vi.mock('../storage/files', () => ({
 	getFiles: async () => ({ storageCritical: async () => false })
 }));
-const streamSourceFor = vi.fn<(item: LibraryItem) => Promise<StreamSource>>();
+const streamSourceFor = vi.fn<(item: LibraryItem, away?: Set<string>) => Promise<StreamSource>>();
 vi.mock('../integrations/media-sync', () => ({ streamSourceFor }));
 vi.mock('../integrations/progress', () => ({ onProgressSaved: vi.fn() }));
 const appFetch = vi.fn<() => Promise<Response>>();
@@ -122,6 +122,32 @@ describe('pressing a book streamed from a media server', () => {
 		await engine.load(ilium, { autoplay: true });
 		expect(engine.state.problem).toMatchObject({ reason: 'refused', detail: '403' });
 		expect(engine.state.problem?.serverId).toBeUndefined();
+	});
+});
+
+/** The server can't be reached. Counts the times that is waited for: not when it's known already. */
+function serverAway() {
+	const waits = { times: 0 };
+	streamSourceFor.mockImplementation(async (_, known) => {
+		if (!known?.has('s1')) waits.times++;
+		known?.add('s1');
+		return away;
+	});
+	return waits;
+}
+
+describe('a server that is away', () => {
+	it('is waited for once before the cloud copy plays, and asked again by the next play', async () => {
+		const waits = serverAway();
+		freshRemoteURL.mockResolvedValue(cloud);
+		const { engine, audio } = player();
+		const uploaded = { ...ilium, synced: true };
+		await engine.load(uploaded, { autoplay: true });
+		expect(audio.src).toBe(cloud);
+		expect(waits.times).toBe(1);
+
+		await engine.load(uploaded, { autoplay: true });
+		expect(waits.times).toBe(2);
 	});
 });
 
@@ -299,5 +325,16 @@ describe('a bound book moving on to a file its server refuses', () => {
 		streamSourceFor.mockResolvedValue(away);
 		await expect(engine.seek(5000)).rejects.toThrow('No playable URL');
 		expect(engine.state).toMatchObject({ problem: null, item: { uuid: 'b1' } });
+	});
+
+	it('asks it again on the next try, when it was there as the book loaded', async () => {
+		const { engine, audio } = await playingFirst();
+		serverAway();
+		await expect(engine.seek(5000)).rejects.toThrow('No playable URL');
+		streamSourceFor.mockImplementation(async (_, known) =>
+			known?.has('s1') ? away : link('back')
+		);
+		await engine.seek(5000);
+		expect(audio.src).toContain('=back');
 	});
 });
