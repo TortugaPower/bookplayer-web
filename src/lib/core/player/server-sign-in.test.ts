@@ -37,12 +37,15 @@ vi.mock('../sync/engine', () => ({
 }));
 
 const { PlayerEngine } = await import('./engine');
+type Engine = InstanceType<typeof PlayerEngine>;
 
 const link = (token: string, file = 1): StreamSource => ({
 	kind: 'url',
 	url: `https://abs.test/api/items/i1/file/${file}?token=${token}`,
 	server: { id: 's1', name: 'Home' }
 });
+const jwt = (minutes: number) =>
+	`h.${btoa(JSON.stringify({ exp: Date.now() / 1000 + minutes * 60 }))}.s`;
 const expired: StreamSource = { kind: 'expired', server: { id: 's1', name: 'Home' } };
 const away: StreamSource = { kind: 'missing', provider: 'audiobookshelf' };
 const cloud = 'https://library.example/Ilium.mp3?Expires=9999999999';
@@ -181,8 +184,6 @@ describe('a book that plays from a media server', () => {
 	});
 
 	it('gets a new link before a jump once its token is about to run out, not after it fails', async () => {
-		const jwt = (minutes: number) =>
-			`h.${btoa(JSON.stringify({ exp: Date.now() / 1000 + minutes * 60 }))}.s`;
 		streamSourceFor.mockResolvedValue(link(jwt(30)));
 		const { engine, audio } = player();
 		await engine.load(ilium, { autoplay: true });
@@ -224,6 +225,110 @@ describe('a book that plays from a media server', () => {
 		await engine.load(item, { autoplay: true });
 		expect(audio).toMatchObject({ src: expect.stringContaining('=new'), currentTime: 1000 });
 		expect(engine.state).toMatchObject({ playing: true, problem: null });
+	});
+});
+
+describe('a book that plays on in Safari while its token runs out', () => {
+	const settled = () => new Promise((r) => setTimeout(r));
+	beforeEach(() => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		vi.stubGlobal('navigator', { vendor: 'Apple Computer, Inc.' });
+	});
+	afterEach(() => void vi.useRealTimers());
+
+	/** Playing at 1000 s, with 4 minutes left on the token of its link. The server has a new one. */
+	async function playing(from = link(jwt(4))) {
+		streamSourceFor.mockResolvedValue(from);
+		const p = player();
+		await p.engine.load(ilium, { autoplay: true });
+		streamSourceFor.mockReset().mockResolvedValue(link(jwt(60)));
+		p.audio.load.mockClear();
+		/** The book has come to `position`. Its link is looked at every 10 seconds. */
+		const reaches = (position: number, seconds = 11) => {
+			vi.setSystemTime(Date.now() + seconds * 1000);
+			p.audio.currentTime = position;
+			p.internals.onTimeUpdate();
+			return settled();
+		};
+		return { ...p, first: p.audio.src, reaches };
+	}
+	/** The server takes its time: call what this returns for its answer. */
+	function slowAnswer() {
+		let answer!: (s: StreamSource) => void;
+		streamSourceFor.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+		return () => (answer(link(jwt(60))), settled());
+	}
+
+	it('gets a new link once, and goes on from the place it has reached by then', async () => {
+		const { engine, audio, first, reaches } = await playing();
+		const answer = slowAnswer();
+		await reaches(1011);
+		await reaches(1015, 4);
+		expect(audio).toMatchObject({ src: first, currentTime: 1015 });
+		await answer();
+		expect(audio.src).not.toBe(first);
+		expect(audio.currentTime).toBe(1015);
+		expect(engine.state).toMatchObject({ playing: true, problem: null });
+		await reaches(1026);
+		expect(audio.load).toHaveBeenCalledOnce();
+	});
+
+	it('plays on when its server is away, and asks again in 10 seconds', async () => {
+		const { audio, first, reaches } = await playing();
+		streamSourceFor.mockResolvedValue(away);
+		freshRemoteURL.mockResolvedValue(cloud);
+		await reaches(1011);
+		expect(audio).toMatchObject({ src: first, currentTime: 1011 });
+		streamSourceFor.mockResolvedValue(link(jwt(60)));
+		await reaches(1022);
+		expect(audio.load).toHaveBeenCalledOnce();
+	});
+
+	it("isn't loaded over and over when the clock is an hour ahead: every token seems over", async () => {
+		const { audio, reaches } = await playing();
+		streamSourceFor.mockImplementation(async () => link(jwt(0)));
+		await reaches(1011);
+		await reaches(1022);
+		expect(audio.load).not.toHaveBeenCalled();
+	});
+
+	it.each<[string, () => StreamSource, (audio: object) => void]>([
+		['a link that lasts', () => link(jwt(30)), () => undefined],
+		['a link that never ends', () => link('legacy'), () => undefined],
+		[
+			'a file that has loaded to its end',
+			() => link(jwt(4)),
+			(audio) =>
+				Object.assign(audio, {
+					duration: 3600,
+					buffered: { length: 1, start: () => 900, end: () => 3600 }
+				})
+		],
+		[
+			'other browsers: they ask an ended link once',
+			() => link(jwt(4)),
+			() => vi.stubGlobal('navigator', { vendor: 'Google Inc.' })
+		]
+	])('leaves alone %s', async (_, from, given) => {
+		const { audio, reaches } = await playing(from());
+		given(audio);
+		await reaches(1011);
+		expect(streamSourceFor).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		['a pause', (e: Engine) => e.pause(), 1011, 0],
+		['a jump, which gets one by itself', (e: Engine) => e.seek(2000), 2000, 1],
+		['another book', (e: Engine) => e.load({ ...ilium, uuid: 'b2' }, { autoplay: true }), 1000, 1]
+	])('leaves it to %s, pressed while the server is asked', async (_, press, place, loads) => {
+		const { engine, audio, reaches } = await playing();
+		const answer = slowAnswer();
+		await reaches(1011);
+		const pressed = press(engine);
+		await answer();
+		await pressed;
+		expect(engine.state.position).toBe(place);
+		expect(audio.load).toHaveBeenCalledTimes(loads);
 	});
 });
 

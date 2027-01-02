@@ -3,12 +3,14 @@ export function isTauri(): boolean {
 	return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
-/**
- * True in a browser on an iPhone or iPad. They all run on Safari's engine, which
- * reports no touch screen on a Mac, not even on one that has it.
- */
+/** True in Safari, in every browser on an iPhone or iPad, and in the Mac and Linux apps: all of them run on Safari's engine. */
+export function isWebKit(): boolean {
+	return /^Apple/.test(navigator.vendor);
+}
+
+/** True in a browser on an iPhone or iPad. Safari reports no touch screen on a Mac, not even on one that has it. */
 export function isIOS(): boolean {
-	return /^Apple/.test(navigator.vendor) && navigator.maxTouchPoints > 1;
+	return isWebKit() && navigator.maxTouchPoints > 1;
 }
 
 /**
