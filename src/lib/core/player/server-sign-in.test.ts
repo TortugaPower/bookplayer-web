@@ -327,6 +327,18 @@ describe('a bound book moving on to a file its server refuses', () => {
 		expect(engine.state).toMatchObject({ problem: null, item: { uuid: 'b1' } });
 	});
 
+	it("asks it again when it was away as the book loaded, and the cloud hasn't the file", async () => {
+		const { engine, audio } = await playingFirst();
+		Object.assign(engine, { away: new Set(['s1']) });
+		serverAway();
+		await expect(engine.seek(5000)).rejects.toThrow('No playable URL');
+		streamSourceFor.mockImplementation(async (_, known) =>
+			known?.has('s1') ? away : link('back')
+		);
+		await engine.seek(5000);
+		expect(audio.src).toContain('=back');
+	});
+
 	it('asks it again on the next try, when it was there as the book loaded', async () => {
 		const { engine, audio } = await playingFirst();
 		serverAway();

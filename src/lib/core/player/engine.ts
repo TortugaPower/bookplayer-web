@@ -690,7 +690,11 @@ export class PlayerEngine {
 		if (idx !== this.fileIndex || this.linkRunsOut) {
 			const loaded = idx === this.fileIndex ? this.remoteSource : null;
 			src = await this.sourceFor(file.item).catch(async (err) => {
-				if (!loaded && !(await this.reportRefusal(file.item))) throw err;
+				if (!loaded && !(await this.reportRefusal(file.item))) {
+					// Nor from the cloud: the next try asks the server again.
+					if (token === this.loadToken) this.away.clear();
+					throw err;
+				}
 				return loaded;
 			});
 			if (token !== this.loadToken) return;
