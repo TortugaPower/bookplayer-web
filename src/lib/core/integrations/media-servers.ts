@@ -4,7 +4,7 @@
  * AudiobookshelfService.kt, ExternalServiceUtils.kt).
  *
  * The browser difference: an <audio> or <img> element cannot send headers, so
- * media and cover links carry the token in the query (`api_key` for Jellyfin,
+ * media and cover links carry the token in the query (`ApiKey` for Jellyfin,
  * `token` for Audiobookshelf) where Android sends it as a header. Those links
  * are built right before use: an Audiobookshelf access token lasts an hour
  * (abs-session.ts).
@@ -452,11 +452,13 @@ export const jellyfin: MediaServerClient & {
 	},
 
 	mediaUrl(auth, id) {
-		return `${auth.url}Items/${id}/Download?api_key=${encodeURIComponent(auth.token ?? '')}`;
+		// Not `api_key`, which Jellyfin 12 doesn't read. Releases up to 0.2.11 streamed by that link
+		// without asking to read the file: Chrome may keep the answer, and refuse the same link now.
+		return `${auth.url}Items/${id}/Download?ApiKey=${encodeURIComponent(auth.token ?? '')}`;
 	},
 
 	fileUrl(auth, path) {
-		return `${auth.url}${path}?api_key=${encodeURIComponent(auth.token ?? '')}`;
+		return `${auth.url}${path}?ApiKey=${encodeURIComponent(auth.token ?? '')}`;
 	},
 
 	fileRequest(auth, path) {
