@@ -121,26 +121,27 @@ function endServerSession(c: Connection): void {
 }
 
 /**
- * The saved servers that may have a linked book, by the phones' rule: its `own`,
- * by stable id, then by canonical URL. Without that one here, every
- * Audiobookshelf server: its own moved, or the link is from when they all shared
- * an id (with one server saved, that's its own). Its item ids are random, so only
- * the one that has the book knows it. Never Jellyfin's, made from the files'
- * paths: two servers can share one.
+ * The saved servers that may have a linked book, by the phones' rule: its own, by
+ * stable id, then by canonical URL. Without that one here, every Audiobookshelf
+ * server: its own moved, or the link is from when they all shared an id. Its item
+ * ids are random, so only the one that has the book knows it. Never Jellyfin's,
+ * made from the files' paths: two servers can share one.
+ *
+ * `known`: one of them does have it, as with the shared id, whose link was made here.
  */
 export async function serversForResource(
 	r: Pick<ExternalResource, 'providerName' | 'hostId'>
-): Promise<{ servers: Connection[]; own: boolean }> {
-	if (!isServerKind(r.providerName)) return { servers: [], own: false };
+): Promise<{ servers: Connection[]; known: boolean }> {
+	if (!isServerKind(r.providerName)) return { servers: [], known: false };
 	const saved = await listServers(r.providerName);
 	const host = r.hostId?.toLowerCase();
 	const own =
 		host &&
 		(saved.find((c) => stableIdOf(c)?.toLowerCase() === host) ??
 			saved.find((c) => canonicalServerKey(c.server!.url) === r.hostId));
-	if (own) return { servers: [own], own: true };
-	if (r.providerName !== 'audiobookshelf') return { servers: [], own: false };
-	return { servers: saved, own: saved.length === 1 && host === SHARED_ABS_ID };
+	if (own) return { servers: [own], known: true };
+	if (r.providerName !== 'audiobookshelf') return { servers: [], known: false };
+	return { servers: saved, known: host === SHARED_ABS_ID };
 }
 
 /**

@@ -126,7 +126,7 @@ const serverAuth = vi.fn<(c: { id: string }) => Promise<Auth>>(async () => ({
 }));
 const serversForResource = vi.fn(async () => ({
 	servers: [{ id: 's1', kind: 'audiobookshelf', name: 'Home' }],
-	own: true
+	known: true
 }));
 vi.mock('./servers', () => ({
 	hostIdFor: () => 'host',
@@ -246,7 +246,7 @@ describe('a book whose server refused its sign-in', () => {
 
 	it('a server not saved here is still missing', async () => {
 		const single = (await streamBooks(server, [book('j8', 'Dune')])).added[0];
-		serversForResource.mockResolvedValueOnce({ servers: [], own: false });
+		serversForResource.mockResolvedValueOnce({ servers: [], known: false });
 		expect(await streamSourceFor(single)).toEqual({ kind: 'missing', provider: 'audiobookshelf' });
 	});
 });
@@ -265,7 +265,7 @@ describe("an Audiobookshelf book whose own server isn't here", () => {
 		warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		serversForResource.mockResolvedValue({
 			servers: [abs('home', 'Home'), abs('friend', "Ana's")],
-			own: false
+			known: false
 		});
 		serverAuth.mockImplementation(async (c) => ({
 			url: `https://${c.id}/`,
@@ -280,7 +280,7 @@ describe("an Audiobookshelf book whose own server isn't here", () => {
 	});
 	afterEach(() => {
 		warn.mockRestore();
-		serversForResource.mockResolvedValue({ servers: [abs('s1', 'Home')], own: true });
+		serversForResource.mockResolvedValue({ servers: [abs('s1', 'Home')], known: true });
 		serverAuth.mockImplementation(async () => ({ url: 'https://abs/', token: 't', headers: {} }));
 		streamFiles.mockImplementation(async () => FILES);
 	});
@@ -329,28 +329,56 @@ describe("an Audiobookshelf book whose own server isn't here", () => {
 		expect(markExpired.mock.calls).toEqual([['friend']]);
 	});
 
-	it('sends the place to each until one takes it, and holds up no other when none does', async () => {
+	it('asks every one again while none has answered yet', async () => {
+		let [answer, renewed] = [() => {}, () => {}];
+		const home = new Promise<void>((resolve) => (answer = resolve)).then(notHere);
+		home.catch(() => {});
+		answers = { home: () => home, friend: async () => [FILES[0]] };
+		const single = (await streamBooks(server, [book('m4', 'Dune')])).added[0];
+		// The friend's token is being renewed when the book is pressed a second time.
+		const renewal = new Promise<void>((resolve) => (renewed = resolve));
+		serverAuth.mockImplementation(async (c) => {
+			if (c.id === 'friend') await renewal;
+			return { url: `https://${c.id}/`, token: 't', headers: {} };
+		});
+		const first = streamSourceFor(single);
+		await vi.waitFor(() => expect(asked).toEqual(['home']));
+		const second = streamSourceFor(single);
+		await new Promise((r) => setTimeout(r));
+		answer();
+		renewed();
+		for (const press of [first, second]) expect(await press).toMatchObject({ kind: 'url' });
+	});
+
+	describe('its place', () => {
 		const task = {
 			payload: { providerName: 'audiobookshelf', providerId: 'm1', currentTime: 10 }
 		} as unknown as SyncTask;
-		const sentTo = () => reportProgress.mock.calls.map(([auth]) => new URL(auth.url).hostname);
-		for (const answer of [new ServerHttpError(404, 'HTTP 404'), new SessionExpiredError()]) {
+		/** Each server's answer to the place, by its id. */
+		function taken(by: Record<string, () => Promise<void>>) {
 			reportProgress.mockClear();
-			reportProgress.mockRejectedValueOnce(answer);
-			await runServerTask(task);
-			expect(sentTo()).toEqual(['home', 'friend']);
+			reportProgress.mockImplementation((auth) => by[new URL(auth.url).hostname]());
 		}
-		expect(markExpired.mock.calls).toEqual([['home']]);
+		const away = () => Promise.reject(new UnreachableError('home'));
+		afterEach(() => void reportProgress.mockImplementation(async () => undefined));
 
-		// Away with an expired token, it isn't even asked.
-		reportProgress.mockClear();
-		serverAuth.mockRejectedValueOnce(new UnreachableError('home'));
-		await runServerTask(task);
-		expect(sentTo()).toEqual(['friend']);
+		it('reaches the one that has it, whatever the other says, or when it says nothing', async () => {
+			const signedOut = () => Promise.reject(new SessionExpiredError());
+			for (const home of [notHere, signedOut, away, () => new Promise<void>(() => {})]) {
+				taken({ home: home as () => Promise<void>, friend: async () => undefined });
+				await expect(runServerTask(task)).resolves.toBeUndefined();
+				expect(reportProgress).toHaveBeenCalledTimes(2);
+			}
+			expect(markExpired.mock.calls).toEqual([['home']]);
+		});
 
-		reportProgress.mockRejectedValueOnce(new UnreachableError('home'));
-		reportProgress.mockRejectedValueOnce(new ServerHttpError(404, 'HTTP 404'));
-		await expect(runServerTask(task)).resolves.toBeUndefined();
+		it('waits for one that is away only when one of them is known to have it', async () => {
+			taken({ home: away, friend: notHere as unknown as () => Promise<void> });
+			await expect(runServerTask(task)).resolves.toBeUndefined();
+			const servers = [abs('home', 'Home'), abs('friend', "Ana's")];
+			serversForResource.mockResolvedValue({ servers, known: true });
+			await expect(runServerTask(task)).rejects.toBeInstanceOf(UnreachableError);
+		});
 	});
 });
 

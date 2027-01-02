@@ -87,7 +87,7 @@ describe('the servers that may have a book', () => {
 	}
 	const ids = async (providerName: string, hostId: string | null) => {
 		const r = await serversForResource({ providerName, hostId });
-		return [r.servers.map((c) => c.id), r.own];
+		return [r.servers.map((c) => c.id), r.known];
 	};
 
 	it('tells two Audiobookshelf servers apart by their address', async () => {
@@ -98,18 +98,14 @@ describe('the servers that may have a book', () => {
 		expect(await ids('audiobookshelf', hostIdFor(friend))).toEqual([['friend'], true]);
 	});
 
-	it("are all the Audiobookshelf ones when the book's isn't here: it moved, or shared an id", async () => {
+	it("are all the Audiobookshelf ones when the book's isn't here: it may have moved", async () => {
 		saved('home', 'https://home.test/');
 		saved('friend', 'https://friend.test/');
 		saved('jelly', 'https://jelly.test/', 'jellyfin', 'guid-1');
-		for (const host of ['server-settings', 'https://old.test', null])
+		for (const host of ['https://old.test', null])
 			expect(await ids('audiobookshelf', host)).toEqual([['home', 'friend'], false]);
-	});
-
-	it('is its own with the shared id when only one is saved: its place waits for it', async () => {
-		saved('home', 'https://home.test/');
-		expect(await ids('audiobookshelf', 'server-settings')).toEqual([['home'], true]);
-		expect(await ids('audiobookshelf', 'https://other.test')).toEqual([['home'], false]);
+		// A link made here when they all shared an id: one of them does have it.
+		expect(await ids('audiobookshelf', 'server-settings')).toEqual([['home', 'friend'], true]);
 	});
 
 	it("are only the book's own for Jellyfin, whose ids two servers can share", async () => {

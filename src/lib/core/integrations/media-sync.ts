@@ -522,14 +522,20 @@ export async function streamingLink(item: LibraryItem): Promise<ExternalResource
  * An item's files, looked up when about to play and kept a minute: a volume
  * checks every book before playing, which would otherwise be one request each.
  */
-const filesCache = new Map<string, { at: number; files: Promise<StreamFile[] | null> }>();
+interface KeptFiles {
+	at: number;
+	files: Promise<StreamFile[] | null>;
+	/** It answered, with files. */
+	found?: boolean;
+}
+const filesCache = new Map<string, KeptFiles>();
 const FILES_TTL_MS = 60_000;
 /** On the playback path: an unreachable home server must fall through to the cloud copy quickly. */
 const LOOKUP_TIMEOUT_MS = 5_000;
 
-function keptFiles(server: Connection, providerId: string): Promise<StreamFile[] | null> | null {
+function keptFiles(server: Connection, providerId: string): KeptFiles | null {
 	const hit = filesCache.get(`${server.id}:${providerId}`);
-	return hit && Date.now() - hit.at < FILES_TTL_MS ? hit.files : null;
+	return hit && Date.now() - hit.at < FILES_TTL_MS ? hit : null;
 }
 
 function lookUpFiles(
@@ -538,7 +544,7 @@ function lookUpFiles(
 	providerId: string
 ): Promise<StreamFile[] | null> {
 	const kept = keptFiles(server, providerId);
-	if (kept) return kept;
+	if (kept) return kept.files;
 	const key = `${server.id}:${providerId}`;
 	const files = Promise.race([
 		clientFor(server.kind as ServerKind).streamFiles(auth, providerId),
@@ -546,9 +552,13 @@ function lookUpFiles(
 			setTimeout(() => reject(new UnreachableError(auth.url)), LOOKUP_TIMEOUT_MS)
 		)
 	]);
-	filesCache.set(key, { at: Date.now(), files });
-	// A failed lookup is asked again next time.
-	files.catch(() => filesCache.delete(key));
+	const entry: KeptFiles = { at: Date.now(), files };
+	filesCache.set(key, entry);
+	files.then(
+		(f) => (entry.found = f?.length !== 0),
+		// A failed lookup is asked again next time.
+		() => filesCache.delete(key)
+	);
 	return files;
 }
 
@@ -600,7 +610,7 @@ async function ask(server: Connection, link: ExternalResource): Promise<Answer> 
 async function firstWithFiles(link: ExternalResource): Promise<Answer> {
 	const { servers } = await serversForResource(link);
 	// The one that had it a moment ago, for a volume's next book.
-	const kept = servers.filter((s) => keptFiles(s, link.providerId));
+	const kept = servers.filter((s) => keptFiles(s, link.providerId)?.found);
 	const answers = (kept.length ? kept : servers).map((s) => ask(s, link));
 	const found = answers.map(async (a) => {
 		const answer = await a;
@@ -684,15 +694,16 @@ export async function runServerTask(task: SyncTask): Promise<void> {
 		lastPlayDate?: number | null;
 	};
 	if (!p.providerName || !p.providerId || !isServerKind(p.providerName)) return;
-	const { servers, own } = await serversForResource({
+	const { servers, known } = await serversForResource({
 		providerName: p.providerName,
 		hostId: p.hostId ?? null
 	});
-	for (const server of servers) {
+	const { providerId } = p;
+	const sends = servers.map(async (server) => {
 		try {
 			await clientFor(server.kind as ServerKind).reportProgress(
 				await serverAuth(server),
-				p.providerId,
+				providerId,
 				{
 					currentTime: p.currentTime ?? 0,
 					percentCompleted: p.percentCompleted ?? 0,
@@ -700,14 +711,20 @@ export async function runServerTask(task: SyncTask): Promise<void> {
 					lastPlayDate: p.lastPlayDate ?? null
 				}
 			);
-			return;
 		} catch (err) {
 			if (err instanceof SessionExpiredError) await markExpired(server.id);
-			// It may not even have the book: retried, it would hold up every other's place.
-			if (!own) continue;
-			// Unreachable retries; anything the server refuses is final, like Android.
-			if (err instanceof UnreachableError) throw err;
-			if (err instanceof ServerHttpError && ![400, 403, 404].includes(err.status)) throw err;
+			throw err;
 		}
-	}
+	});
+	// The book's server takes it, and any other answers that it has no such item.
+	await Promise.any(sends).catch(({ errors }: AggregateError) => {
+		// Unreachable retries; anything the server refuses is final, like Android. So is a
+		// server that may not have the book: retried, it would hold up every other's place.
+		const away = errors.find(
+			(err) =>
+				err instanceof UnreachableError ||
+				(err instanceof ServerHttpError && ![400, 403, 404].includes(err.status))
+		);
+		if (known && away) throw away;
+	});
 }
