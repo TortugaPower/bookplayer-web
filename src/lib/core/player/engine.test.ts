@@ -1075,7 +1075,7 @@ describe('starting a pressed file', () => {
 			pause: () => told.push('pause'),
 			play: async () => void told.push('play')
 		});
-		for (const name of ['src', 'muted', 'volume', 'playbackRate', 'currentTime']) {
+		for (const name of ['crossOrigin', 'src', 'muted', 'volume', 'playbackRate', 'currentTime']) {
 			let value: unknown;
 			Object.defineProperty(audio, name, {
 				get: () => value,
@@ -1108,6 +1108,7 @@ describe('starting a pressed file', () => {
 		const { told, done } = press(40, { speed: 1.5, volume: 0.8 });
 		await done;
 		expect(told).toEqual([
+			'crossOrigin anonymous',
 			'src blob:book',
 			'load',
 			'playbackRate 1.5',
@@ -1242,20 +1243,6 @@ describe('a play that waits for data', () => {
 		await vi.waitFor(() => expect(engine.state.playing).toBe(true));
 		await engine.pause();
 		look();
-		await done;
-		expect(play).not.toHaveBeenCalled();
-		expect(engine.state).toMatchObject({ playing: false, loading: false });
-	});
-
-	it('does not start after a Pause while the volume boost wakes up', async () => {
-		const { engine, play } = loaded();
-		let awake = () => {};
-		const resume = vi.fn(() => new Promise<void>((done) => (awake = done)));
-		Object.assign(engine, { ctx: { state: 'suspended', resume } });
-		const done = engine.play();
-		await vi.waitFor(() => expect(resume).toHaveBeenCalled());
-		await engine.pause();
-		awake();
 		await done;
 		expect(play).not.toHaveBeenCalled();
 		expect(engine.state).toMatchObject({ playing: false, loading: false });

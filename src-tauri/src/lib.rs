@@ -25,6 +25,7 @@ pub fn run() {
     .plugin(tauri_plugin_deep_link::init())
     .plugin(tauri_plugin_opener::init())
     // API, presigned uploads and RevenueCat go out natively, so no server has to allow the app's origin.
+    // Only our file storage does: the player asks for cloud books from the page.
     .plugin(tauri_plugin_http::init())
     .plugin(tauri_plugin_sql::Builder::default().build())
     .plugin(tauri_plugin_fs::init())

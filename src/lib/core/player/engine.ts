@@ -11,6 +11,7 @@ import { clamp } from '../time';
 import * as repo from '../library/repository';
 import { getFiles } from '../storage/files';
 import { appFetch } from '../net';
+import { isIOS, isTauri } from '../platform';
 import { audioExists, audioOpen, audioUrl } from '../library/audio';
 import { ensureVideoArtwork } from '../library/thumbnail';
 import {
@@ -143,6 +144,8 @@ export class PlayerEngine {
 	private playedThisLoad = false;
 	/** The remote URL the element is playing, or null for a local file. */
 	private remoteSource: string | null = null;
+	/** Whether the page may read the file to load: the boost turns one it may not into silence. */
+	private readable = true;
 	/** Where the stream last broke and got a new link, in this load. */
 	private resignedAt: { file: string; position: number } | null = null;
 	/**
@@ -236,7 +239,8 @@ export class PlayerEngine {
 	/**
 	 * The one media element. It is a <video> so video books can show their
 	 * picture; the UI moves it between a hidden stash, the floating panel and
-	 * the book page without interrupting playback.
+	 * the book page without interrupting playback. Ask for it each time: the
+	 * desktop app may swap it (`setSource`).
 	 */
 	get media(): HTMLVideoElement {
 		return this.ensureAudio();
@@ -251,7 +255,11 @@ export class PlayerEngine {
 		a.preservesPitch = true;
 		a.addEventListener('timeupdate', () => this.onTimeUpdate());
 		a.addEventListener('ended', () => void this.onEnded());
-		a.addEventListener('play', () => this.emit({ playing: true }));
+		a.addEventListener('play', () => {
+			this.emit({ playing: true });
+			// With its mixer: one made for a book put back at launch has been asleep until now.
+			void this.ctx?.resume();
+		});
 		a.addEventListener('pause', () => this.onElementPause());
 		a.addEventListener('waiting', () => this.emit({ loading: true }));
 		a.addEventListener('playing', () => {
@@ -513,6 +521,7 @@ export class PlayerEngine {
 			if (this.objectUrl) files.releaseUrl(this.objectUrl);
 			this.objectUrl = local;
 			this.remoteSource = null;
+			this.readable = true;
 			return local;
 		}
 		// A connected media server comes first; BookPlayer's cloud copy is the fallback.
@@ -520,7 +529,36 @@ export class PlayerEngine {
 		const url = server.kind === 'url' ? server.url : await freshRemoteURL(file, forceResign);
 		if (!url) throw new Error('No playable URL');
 		this.remoteSource = url;
+		// Our storage lets any page read it, and so does a media server the web app can talk
+		// to. The desktop app also streams from ones that don't (Audiobookshelf).
+		this.readable = server.kind !== 'url' || !isTauri();
 		return url;
+	}
+
+	/** Load a file into the element, at your speed and volume. */
+	private setSource(url: string): void {
+		// An element can't leave the boost's mixer again: another one takes its place. Safari
+		// wouldn't let that play by itself, but only the desktop app gets here, where it may.
+		if (this.gain && !this.readable) {
+			const old = this.audio!;
+			void this.ctx?.close();
+			this.audio = this.ctx = this.gain = null;
+			old.replaceWith(this.ensureAudio());
+			old.removeAttribute('src');
+			old.load();
+		}
+		const a = this.ensureAudio();
+		// What lets the boost read it, also when that is switched on later: Chrome keeps the answer
+		// to a link that didn't ask, and then refuses the same link to one that does.
+		a.crossOrigin = this.readable ? 'anonymous' : null;
+		a.src = url;
+		// WebKit lets it play later on if this comes within 5 seconds of the click. So no
+		// muted start while it finds its place: WebKit ends an MP3 that starts silent.
+		a.load();
+		a.playbackRate = this.state.speed;
+		this.applyVolume();
+		// The boost's mixer wakes only within those 5 seconds too.
+		void this.ctx?.resume();
 	}
 
 	/**
@@ -593,10 +631,8 @@ export class PlayerEngine {
 		try {
 			const url = await this.sourceFor(file, true);
 			if (token !== this.loadToken) return false;
+			this.setSource(url);
 			const a = this.ensureAudio();
-			a.src = url;
-			a.load();
-			a.playbackRate = this.state.speed;
 			await this.seekElement(Math.max(0, position - start));
 			if (a.error) return false;
 			// Not after a pause, or another book, was pressed meanwhile.
@@ -636,7 +672,6 @@ export class PlayerEngine {
 		const idx = fileIndexAt(t, position);
 		const file = t.files[idx];
 		const move = ++this.moves;
-		const a = this.ensureAudio();
 		let src: string | null = null;
 		if (idx !== this.fileIndex || this.linkRunsOut) {
 			const loaded = idx === this.fileIndex ? this.remoteSource : null;
@@ -650,13 +685,8 @@ export class PlayerEngine {
 		}
 		if (src) {
 			this.fileIndex = idx;
-			a.src = src;
-			// WebKit lets it play later on if this comes within 5 seconds of the click. So no
-			// muted start while it finds its place: WebKit ends an MP3 that starts silent.
-			a.load();
+			this.setSource(src);
 		}
-		a.playbackRate = this.state.speed;
-		this.applyVolume();
 		const video = isVideoFile(file.item.originalFileName ?? file.item.relativePath);
 		this.emit({ isVideo: video });
 		if (video) void ensureVideoArtwork(file.item);
@@ -802,7 +832,6 @@ export class PlayerEngine {
 			}
 			// Not moved above, which would have renewed the link.
 			if (this.linkRunsOut) await this.seek(this.state.position);
-			if (this.ctx?.state === 'suspended') await this.ctx.resume();
 			if (calledOff()) return;
 			this.pausedAt = null;
 			await this.startElement(this.audio, calledOff);
@@ -1197,27 +1226,32 @@ export class PlayerEngine {
 	}
 
 	private applyVolume(): void {
-		if (!this.audio) return;
-		const boost = getSettings().volume_boost;
+		const a = this.audio;
+		if (!a) return;
 		// Never quite silent: WebKit ends an MP3 that starts at 0.
-		this.audio.volume = Math.max(this.state.volume, 0.0001);
-		if (boost) {
+		const volume = Math.max(this.state.volume, 0.0001);
+		a.volume = volume;
+		const boost = getSettings().volume_boost;
+		// Not on iOS: under a locked screen the mixer sleeps and the book runs on in silence. Told to
+		// stay awake, it's a second player there, and Pause on the lock screen can stop it instead
+		// of the book.
+		if (boost && !this.gain && a.crossOrigin && !isIOS()) {
 			try {
-				if (!this.ctx) {
-					this.ctx = new AudioContext();
-					const src = this.ctx.createMediaElementSource(this.audio);
-					this.gain = this.ctx.createGain();
-					src.connect(this.gain).connect(this.ctx.destination);
-				}
-				// +10 dB
-				this.gain!.gain.value = Math.pow(10, 10 / 20);
+				this.ctx = new AudioContext();
+				const gain = this.ctx.createGain();
+				this.ctx.createMediaElementSource(a).connect(gain).connect(this.ctx.destination);
+				this.gain = gain;
+				// WebKit forgets the volume when a book that plays joins the mixer, and setting the
+				// same one again does nothing.
+				a.volume = volume / 2;
+				a.volume = volume;
 			} catch (err) {
-				// Cross-origin media without CORS cannot be boosted; silent no-op.
+				// Safari's Lockdown Mode has no Web Audio: the book plays at your volume.
 				console.warn('Volume boost unavailable', err);
 			}
-		} else if (this.gain) {
-			this.gain.gain.value = 1;
 		}
+		// +10 dB
+		if (this.gain) this.gain.gain.value = boost ? Math.pow(10, 10 / 20) : 1;
 	}
 
 	// ---------- ticks, saves, end ----------

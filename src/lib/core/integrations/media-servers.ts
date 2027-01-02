@@ -452,7 +452,8 @@ export const jellyfin: MediaServerClient & {
 	},
 
 	mediaUrl(auth, id) {
-		// Not `api_key`, which Jellyfin 12 doesn't read.
+		// Not `api_key`, which Jellyfin 12 doesn't read. Releases up to 0.2.11 streamed by that link
+		// without asking to read the file: Chrome may keep the answer, and refuse the same link now.
 		return `${auth.url}Items/${id}/Download?ApiKey=${encodeURIComponent(auth.token ?? '')}`;
 	},
 

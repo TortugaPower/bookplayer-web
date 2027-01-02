@@ -120,7 +120,6 @@
 	"settings_smart_rewind": "Smart rewind",
 	"settings_smart_rewind_hint": "Rewind a little after a pause, up to {limit} seconds.",
 	"settings_boost": "Volume boost",
-	"settings_boost_hint": "Adds 10 dB. Needs the file to be stored on this device.",
 	"settings_quick_speeds": "Quick speed buttons",
 	"settings_quick_speed_n": "Speed {n}",
 	"settings_list_button": "List shows",

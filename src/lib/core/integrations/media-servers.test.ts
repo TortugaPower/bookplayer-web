@@ -159,7 +159,7 @@ describe('signing out', () => {
 	});
 });
 
-it('streams from Jellyfin 12 too', () => {
+it('streams from Jellyfin 12 too, by another link than releases up to 0.2.11: Chrome may still keep their answer', () => {
 	expect(jellyfin.mediaUrl({ ...base, token: 'key' }, 'dune')).toBe(
 		'https://abs.test/Items/dune/Download?ApiKey=key'
 	);

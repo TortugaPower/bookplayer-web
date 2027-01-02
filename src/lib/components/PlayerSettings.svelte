@@ -7,6 +7,7 @@
 	import { settings } from '$lib/state/settings.svelte';
 	import { SKIP_INTERVALS } from '$lib/core/settings';
 	import { player } from '$lib/state/player.svelte';
+	import { isIOS } from '$lib/core/platform';
 	import { m } from '$lib/paraglide/messages';
 
 	/** In a sheet: no cards, tighter rows. */
@@ -56,13 +57,15 @@
 	</div>
 	<p class="hint">{m.settings_smart_rewind_desc({ limit: s.smart_rewind_limit })}</p>
 
-	<div class="group" class:card={!compact}>
-		<div class="row">
-			<label for="{uid}-boost">{m.settings_boost()}</label>
-			<Switch id="{uid}-boost" checked={s.volume_boost} onchange={(v) => player.setBoost(v)} />
+	{#if !isIOS()}
+		<div class="group" class:card={!compact}>
+			<div class="row">
+				<label for="{uid}-boost">{m.settings_boost()}</label>
+				<Switch id="{uid}-boost" checked={s.volume_boost} onchange={(v) => player.setBoost(v)} />
+			</div>
 		</div>
-	</div>
-	<p class="hint">{m.settings_boost_desc()}</p>
+		<p class="hint">{m.settings_boost_desc()}</p>
+	{/if}
 
 	<div class="group" class:card={!compact}>
 		<div class="row">

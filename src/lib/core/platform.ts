@@ -4,6 +4,14 @@ export function isTauri(): boolean {
 }
 
 /**
+ * True in a browser on an iPhone or iPad. They all run on Safari's engine, which
+ * reports no touch screen on a Mac, not even on one that has it.
+ */
+export function isIOS(): boolean {
+	return /^Apple/.test(navigator.vendor) && navigator.maxTouchPoints > 1;
+}
+
+/**
  * Open a page outside the app, such as a billing or store subscriptions page:
  * the system browser on desktop, a new tab on the web. Only https: some of
  * these URLs come from RevenueCat's answers, never a `javascript:` one.
