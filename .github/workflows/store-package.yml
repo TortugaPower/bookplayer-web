@@ -1,21 +1,34 @@
 # Every `uses:` is pinned to a commit SHA (version in the trailing comment).
 #
 # Packs a release's Windows build as an MSIX for the Microsoft Store, kept as the
-# BookPlayer-msix workflow artifact to upload in Partner Center by hand. The Store signs it,
-# so this needs no secrets. The app sees it runs from a package (installed_from_store in
-# lib.rs) and leaves updates to the Store.
+# BookPlayer-msix workflow artifact, and (publish job) submits it to the Store for
+# certification. The Store signs it, so packing needs no secrets. The app sees it runs from a
+# package (installed_from_store in lib.rs) and leaves updates to the Store.
 #
 # Two ways in:
 #   - desktop-release.yml calls it after its build, with that run's exe.
 #   - By hand (Actions → Store package → Run workflow), with a release tag: it packs the exe
-#     that tag's release run already built, with the manifest and variables as they are on the
-#     branch you run it from. For a Store-only fix (a name, an icon, the manifest), with no
+#     that tag's release run already built, with the manifest, notes and variables as they are on
+#     the branch you run it from. For a Store-only fix (a name, an icon, the manifest), with no
 #     rebuild and no new release. The exe is kept 90 days after its release.
 #
 # The values from Partner Center (Product identity) are repository variables, kept out of the
 # repo so a fork never packs as BookPlayer. They aren't secrets: every installed copy carries
 # them. MSIX_IDENTITY_NAME, MSIX_PUBLISHER, MSIX_PUBLISHER_DISPLAY_NAME, and MSIX_DISPLAY_NAME
-# (the app name you reserved).
+# (the app name you reserved), and MSSTORE_APP_ID (the Store ID, e.g. 9N...).
+#
+# Publishing uses a Microsoft Entra app that has the Manager role in Partner Center (Account
+# settings → User management → Microsoft Entra applications). Its values are secrets in the
+# store environment, which only lets v* tags and main deploy: MSSTORE_TENANT_ID,
+# MSSTORE_CLIENT_ID, MSSTORE_CLIENT_SECRET (expires: renew it before it does) and
+# MSSTORE_SELLER_ID (Account settings → Legal info). Guard them like the signing keys: Manager
+# covers the whole Partner Center account except tax and payout settings, not only this app's
+# updates. The update signing key and Apple certificate stay in production.
+#
+# The submission copies the last published one (listing, pricing, markets) with this package
+# in place of the old and this version's "What's new", from distribution/whatsnew/<version>.txt.
+# Change the rest in Partner Center, not here. The first submission of the app has to be made in
+# Partner Center: the API can only update an app already in the Store.
 name: Store package
 
 on:
@@ -25,12 +38,22 @@ on:
         description: The release tag being built, e.g. v0.2.5
         required: true
         type: string
+      publish:
+        description: Submit the package to the Store
+        required: false
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       tag:
         description: Release tag whose Windows build to pack, e.g. v0.2.5
         required: true
         type: string
+      publish:
+        description: Also submit it to the Store (otherwise only the artifact, to upload by hand)
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -144,9 +167,124 @@ jobs:
           # Unsigned: the Store signs what it publishes.
           winapp pack msix --manifest msix/Package.appxmanifest --no-sign \
             --output "out/BookPlayer_${MSIX_VERSION}_x64.msix"
+
+      - name: What's new
+        # A version with no notes file gets a general text: the submission starts as a copy of the
+        # last published one, so it would repeat that version's notes.
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("fs");
+            const file = `distribution/whatsnew/${process.env.TAG.slice(1)}.txt`;
+            let notes = "Improvements and fixes";
+            if (fs.existsSync(file)) notes = fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n").trim();
+            else console.log(`::warning::No ${file}: the Store will say "${notes}"`);
+            if (!notes || notes.length > 1500) {
+              console.error(`::error::${file} has ${notes.length} characters, and the Store takes 1 to 1500. Fix it on main, then run Store package by hand for this tag, with publish on.`);
+              process.exit(1);
+            }
+            fs.writeFileSync("out/whats-new.txt", notes);
+          '
           ls -la out
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: BookPlayer-msix
-          path: out/*.msix
+          path: out/
           if-no-files-found: error
+
+  publish:
+    # Only the package from the job above reaches the Store, with the store environment's
+    # secrets. Nothing here runs the app's npm packages or build scripts.
+    name: Submit to the Store
+    needs: pack
+    if: inputs.publish
+    runs-on: windows-latest
+    # msstore waits for Partner Center with no limit of its own, and can hang there for hours.
+    # The next release waits for this run to end, direct downloads included.
+    timeout-minutes: 30
+    environment: store
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: BookPlayer-msix
+          path: msix
+
+      - uses: microsoft/setup-msstore-cli@cc9910a8d59f2eb55cbb83df0a3800cf3b5300e0 # v1.4
+        with:
+          version: v0.4.5 # the first with --replacePackages
+
+      - name: Sign in to Partner Center
+        env:
+          TENANT_ID: ${{ secrets.MSSTORE_TENANT_ID }}
+          SELLER_ID: ${{ secrets.MSSTORE_SELLER_ID }}
+          CLIENT_ID: ${{ secrets.MSSTORE_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.MSSTORE_CLIENT_SECRET }}
+          APP_ID: ${{ vars.MSSTORE_APP_ID }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for k in TENANT_ID SELLER_ID CLIENT_ID CLIENT_SECRET; do
+            [ -n "${!k}" ] || missing+=("MSSTORE_$k")
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::No ${missing[*]}: set them in the store environment, and run from main or a v* tag (see store-package.yml)"
+            exit 1
+          fi
+          if [ -z "$APP_ID" ]; then
+            echo "::error::Set the MSSTORE_APP_ID repository variable (the Store ID in Partner Center)"
+            exit 1
+          fi
+          # reconfigure first: until it has saved an account, every other msstore command fails.
+          msstore reconfigure --tenantId "$TENANT_ID" --sellerId "$SELLER_ID" \
+            --clientId "$CLIENT_ID" --clientSecret "$CLIENT_SECRET"
+          msstore settings --enableTelemetry false
+
+      - name: No submission in progress
+        # An app has one submission at a time, and a version in certification counts as one.
+        # msstore publish starts by deleting it: that could pull a version out of certification,
+        # and it fails on a draft made in Partner Center, which only Partner Center can delete.
+        # Stop first and say what to do.
+        env:
+          APP_ID: ${{ vars.MSSTORE_APP_ID }}
+        run: |
+          set -euo pipefail
+          app="$(msstore apps get "$APP_ID")"
+          pending="$(node -p '
+            const app = JSON.parse(require("fs").readFileSync(0, "utf8"));
+            const key = Object.keys(app).find((k) => k.toLowerCase() === "pendingapplicationsubmission");
+            app[key]?.Id ?? app[key]?.id ?? ""
+          ' <<< "$app")"
+          if [ -n "$pending" ]; then
+            echo "::error::Partner Center has a submission in progress ($pending). In certification: wait until it's published. Left by a run that failed: delete it there, since it can still hold the old package. A draft of yours: submit or delete it there. Then run Store package by hand for the newest tag, with publish on."
+            exit 1
+          fi
+
+      - name: Submit
+        # msstore publish can't set "What's new", so: a draft with the package, the notes put in
+        # it, then the submission. --replacePackages: the draft keeps only this package, not the
+        # last one's. The draft's JSON has a link that lets anyone replace the upload, so it must
+        # never reach the log, which is public.
+        env:
+          APP_ID: ${{ vars.MSSTORE_APP_ID }}
+        run: |
+          set -euo pipefail
+          msstore publish "$(ls msix/*.msix)" --appId "$APP_ID" --replacePackages --noCommit
+          msstore submission get "$APP_ID" > draft.json
+          node -e '
+            const fs = require("fs");
+            const draft = JSON.parse(fs.readFileSync("draft.json", "utf8"));
+            const notes = fs.readFileSync("msix/whats-new.txt", "utf8");
+            for (const { BaseListing } of Object.values(draft.Listings)) BaseListing.ReleaseNotes = notes;
+            fs.writeFileSync("draft.json", JSON.stringify(draft));
+          '
+          msstore submission updateMetadata "$APP_ID" draft.json > /dev/null
+          # Each once more if it fails: the first real run got a server error from Microsoft on the
+          # submission, and one failed status read would fail the job with the version submitted.
+          twice() { "$@" || { sleep 60; "$@"; }; }
+          twice msstore submission publish "$APP_ID"
+          twice msstore submission poll "$APP_ID"
