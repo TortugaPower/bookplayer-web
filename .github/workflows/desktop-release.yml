@@ -10,8 +10,8 @@
 # What guards the secrets lives in GitHub settings, where a branch can't change them:
 #   - the production environment deploys only from v* tags (Deployment branches and tags,
 #     with no branch listed), so a job from a branch gets none of its secrets;
-#   - anyone with write access can push a v* tag, so write access is the real gate: tag
-#     rulesets need GitHub Pro or a public repository, which this one isn't.
+#   - anyone with write access can push a v* tag, so write access is the real gate. A tag
+#     ruleset could narrow that, now that the repository is public.
 #
 # Files land in the DESKTOP_RELEASE_BUCKET bucket under desktop/, served at
 # https://download.bookplayer.app/desktop/ (that path skips the host's app-store redirect):

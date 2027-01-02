@@ -8,8 +8,8 @@
 # Two ways in:
 #   - desktop-release.yml calls it after its build, with that run's exe.
 #   - By hand (Actions → Store package → Run workflow), with a release tag: it packs the exe
-#     that tag's release run already built, with the manifest and variables as they are on the
-#     branch you run it from. For a Store-only fix (a name, an icon, the manifest), with no
+#     that tag's release run already built, with the manifest, notes and variables as they are on
+#     the branch you run it from. For a Store-only fix (a name, an icon, the manifest), with no
 #     rebuild and no new release. The exe is kept 90 days after its release.
 #
 # The values from Partner Center (Product identity) are repository variables, kept out of the
@@ -26,8 +26,9 @@
 # updates. The update signing key and Apple certificate stay in production.
 #
 # The submission copies the last published one (listing, pricing, markets) with this package
-# in place of the old. Change those in Partner Center, not here. The first submission of the
-# app has to be made in Partner Center: the API can only update an app already in the Store.
+# in place of the old and this version's "What's new", from distribution/whatsnew/<version>.txt.
+# Change the rest in Partner Center, not here. The first submission of the app has to be made in
+# Partner Center: the API can only update an app already in the Store.
 name: Store package
 
 on:
@@ -166,11 +167,31 @@ jobs:
           # Unsigned: the Store signs what it publishes.
           winapp pack msix --manifest msix/Package.appxmanifest --no-sign \
             --output "out/BookPlayer_${MSIX_VERSION}_x64.msix"
+
+      - name: What's new
+        # A version with no notes file gets a general text: the submission starts as a copy of the
+        # last published one, so it would repeat that version's notes.
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("fs");
+            const file = `distribution/whatsnew/${process.env.TAG.slice(1)}.txt`;
+            let notes = "Improvements and fixes";
+            if (fs.existsSync(file)) notes = fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n").trim();
+            else console.log(`::warning::No ${file}: the Store will say "${notes}"`);
+            if (!notes || notes.length > 1500) {
+              console.error(`::error::${file} has ${notes.length} characters, and the Store takes 1 to 1500. Fix it on main, then run Store package by hand for this tag, with publish on.`);
+              process.exit(1);
+            }
+            fs.writeFileSync("out/whats-new.txt", notes);
+          '
           ls -la out
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: BookPlayer-msix
-          path: out/*.msix
+          path: out/
           if-no-files-found: error
 
   publish:
@@ -244,9 +265,26 @@ jobs:
           fi
 
       - name: Submit
-        # --replacePackages: the new submission keeps only this package, not the last one's.
+        # msstore publish can't set "What's new", so: a draft with the package, the notes put in
+        # it, then the submission. --replacePackages: the draft keeps only this package, not the
+        # last one's. The draft's JSON has a link that lets anyone replace the upload, so it must
+        # never reach the log, which is public.
         env:
           APP_ID: ${{ vars.MSSTORE_APP_ID }}
         run: |
           set -euo pipefail
-          msstore publish "$(ls msix/*.msix)" --appId "$APP_ID" --replacePackages
+          msstore publish "$(ls msix/*.msix)" --appId "$APP_ID" --replacePackages --noCommit
+          msstore submission get "$APP_ID" > draft.json
+          node -e '
+            const fs = require("fs");
+            const draft = JSON.parse(fs.readFileSync("draft.json", "utf8"));
+            const notes = fs.readFileSync("msix/whats-new.txt", "utf8");
+            for (const { BaseListing } of Object.values(draft.Listings)) BaseListing.ReleaseNotes = notes;
+            fs.writeFileSync("draft.json", JSON.stringify(draft));
+          '
+          msstore submission updateMetadata "$APP_ID" draft.json > /dev/null
+          # Each once more if it fails: the first real run got a server error from Microsoft on the
+          # submission, and one failed status read would fail the job with the version submitted.
+          twice() { "$@" || { sleep 60; "$@"; }; }
+          twice msstore submission publish "$APP_ID"
+          twice msstore submission poll "$APP_ID"

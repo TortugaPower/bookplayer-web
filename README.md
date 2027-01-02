@@ -84,6 +84,12 @@ Apple, Google and passkeys only work on a registered HTTPS domain, which a packa
 - The desktop app sends API, upload and RevenueCat requests through Tauri's HTTP plugin (`src/lib/core/net.ts`), so servers need no CORS rule for its origin. A relative `PUBLIC_API_BASE_URL` such as `/api/v1` resolves against `PUBLIC_WEB_APP_URL` there, which only works when that is a dev server proxying `/api`: the hosted web app has no `/api` proxy, so release builds use the full API URL.
 - The link currently carries the API token. Once the backend has a one-time code exchange, only `buildHandoffUrl` and the desktop listener change.
 
+### Releasing
+
+Pushing a `v*` tag deploys the web app (`.github/workflows/deploy.yml`) and publishes the desktop apps, then sends the Windows one to the Microsoft Store (`desktop-release.yml`, `store-package.yml`). Merging to `main` releases nothing.
+
+Before tagging, set the version in `package.json`, `package-lock.json`, `src-tauri/Cargo.toml` and `src-tauri/Cargo.lock`, and write the Store's "What's new" in `distribution/whatsnew/<version>.txt`, e.g. `0.2.12.txt`: plain text, up to 1,500 characters. Without that file the Store says "Improvements and fixes".
+
 ## Code signing policy
 
 Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
