@@ -74,8 +74,8 @@ export async function absAccessToken(
 /**
  * After the server refused `rejected` (a 401): a new token, or null when
  * there's no session or it ended. Another caller's refresh since counts.
- * Throws when it couldn't refresh now (unreachable, a 5xx): the session may
- * be fine, so that's not a sign-in to ask for again.
+ * Throws `UnreachableError` when it couldn't refresh now (a 5xx too): the
+ * session may be fine, so that's not a sign-in to ask for again.
  */
 export async function absTokenAfterRejecting(
 	c: Connection,
@@ -137,7 +137,9 @@ async function refresh(
 			return null;
 		}
 		console.warn('Could not refresh the Audiobookshelf session', err);
-		throw err;
+		// One kind of failure, to try again later (iOS): a proxy's 403 here would read as
+		// the server refusing the book, and a place waiting to be sent would be dropped.
+		throw new UnreachableError(c.server.url, err instanceof Error ? err.message : String(err));
 	}
 	const sealed = {
 		token: await sealSecret(next.accessToken),

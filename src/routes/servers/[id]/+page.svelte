@@ -138,7 +138,9 @@
 			const client = clientFor(c.kind);
 			const auth = await serverAuth(c);
 			if (!auth.token) throw new SessionExpiredError();
-			libraries = await client.libraries(auth);
+			const found = await client.libraries(auth);
+			if (serverId !== id) return;
+			libraries = found;
 			if (!libraries.length) {
 				problem = 'no-libraries';
 				return;

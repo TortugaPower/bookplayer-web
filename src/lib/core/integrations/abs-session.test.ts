@@ -180,7 +180,7 @@ describe('the token for a call', () => {
 	])('fails for an expired one when the server is %s, and keeps the session', async (_, answer) => {
 		const old = jwt(-10);
 		appFetch.mockImplementationOnce(answer);
-		await expect(absAccessToken(save(old), headers)).rejects.toThrow();
+		await expect(absAccessToken(save(old), headers)).rejects.toBeInstanceOf(UnreachableError);
 		expect(rows.get('s1')).toMatchObject({ token: old, refreshToken: 'r1' });
 		expect(rows.get('s1')?.server?.expired).toBeUndefined();
 	});
@@ -216,9 +216,8 @@ describe('after a 401', () => {
 	it("throws when it couldn't refresh now: the session may be fine", async () => {
 		const c = save(jwt(1));
 		appFetch.mockResolvedValueOnce(reply({}, 502));
-		await expect(absTokenAfterRejecting(c, jwt(1), headers)).rejects.toMatchObject({
-			status: 502
-		});
+		const renewed = absTokenAfterRejecting(c, jwt(1), headers);
+		await expect(renewed).rejects.toBeInstanceOf(UnreachableError);
 		expect(rows.get('s1')?.refreshToken).toBe('r1');
 		expect(rows.get('s1')?.server?.expired).toBeUndefined();
 	});
